@@ -37,6 +37,7 @@ def read_page(import_dir: Path, pdf_page: int) -> dict:
     )
 
     return {
+        "evidence": page_evidence,  # 新增：保留完整证据及原文定位
         "pdf_page": pdf_page,
         "text": page_evidence["text_layer"]["content"],
         "image_path": image_path,

@@ -32,9 +32,17 @@ def create_client() -> tuple[OpenAI, str]:
     return client, model
 
 if __name__ == "__main__":
-    client, model = create_client()
+    from .model_usage import (
+        format_token_usage, recorded_completion, summarize_usage,
+    )
 
-    response = client.chat.completions.create(
+    client, model = create_client()
+    usage_records = []
+
+    response = recorded_completion(
+        client,
+        stage="client_demo",
+        usage_records=usage_records,
         model=model,
         messages=[
             {
@@ -42,8 +50,9 @@ if __name__ == "__main__":
                 "content": "请用一句话说明什么是论文证据定位。",
             }
         ],
-        max_tokens=200,
+        max_tokens=2000,
     )
 
     print(response.choices[0].message.content)
+    print(format_token_usage(summarize_usage(usage_records)))
 

@@ -10,7 +10,6 @@ class Region:
     y1: float
     coordinate_system: str = "image_pixel_top_left"
 
-
 @dataclass
 class RegionAnnotation:
     paper_id: str

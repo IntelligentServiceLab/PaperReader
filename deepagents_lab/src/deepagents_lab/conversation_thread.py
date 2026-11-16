@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Literal
+
+from .region_annotation import RegionAnnotation
 
 """进行AI问答消息处理"""
 
@@ -22,9 +25,8 @@ class Message:
 class ConversationThread:
     thread_id: str
     paper_id: str
-    pdf_page: int
     question: str
-    selected_text: str
+    origin: RegionAnnotation | None = None
     evidence_ids: list[str] = field(default_factory=list)
     messages: list[Message] = field(default_factory=list)
     status: ThreadStatus = "open"
@@ -35,22 +37,22 @@ class ConversationThread:
 def start_thread(
     thread_id: str,
     paper_id: str,
-    pdf_page: int,
     question: str,
-    selected_text: str,
+    origin: RegionAnnotation | None = None,
 ) -> ConversationThread:
-    if pdf_page < 1:
-        raise ValueError("pdf_page 必须从 1 开始")
-
+    """创建论文内的会话；原始选区可为空，不约束后续关注位置。"""
     if not question.strip():
         raise ValueError("question 不能为空")
+
+    if origin is not None and origin.paper_id != paper_id:
+        raise ValueError("原始选区与会话不属于同一篇论文")
 
     thread = ConversationThread(
         thread_id=thread_id,
         paper_id=paper_id,
-        pdf_page=pdf_page,
         question=question,
-        selected_text=selected_text,
+        # 保存创建时的副本，避免阅读器后续改变选区时改写原始锚点。
+        origin=deepcopy(origin),
     )
 
     thread.messages.append(

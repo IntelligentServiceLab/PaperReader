@@ -1,18 +1,24 @@
 from pathlib import Path
 
-from image_input import load_page_image
-from llm_client import create_client
+from .image_input import load_page_image
+from .llm_client import create_client
+from .model_usage import recorded_completion
 
 
 def transcribe_formula(
     image_path: Path,
     formula_number: str,
+    *,
+    usage_records: list[dict] | None = None,
 ) -> dict:
     """从原页图像转录指定公式，尚不判断数学推导是否正确。"""
     image = load_page_image(image_path)
     client, model = create_client()
 
-    response = client.chat.completions.create(
+    response = recorded_completion(
+        client,
+        stage="formula",
+        usage_records=usage_records,
         model=model,
         messages=[
             {
@@ -39,7 +45,7 @@ def transcribe_formula(
                 ],
             }
         ],
-        max_tokens=6000,
+        max_tokens=60000,
     )
 
     if not response.choices:
