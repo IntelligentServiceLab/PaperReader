@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from .image_input import load_page_image
-from .llm_client import create_client
-from .model_usage import format_token_usage, summarize_usage
+from .llm.images import load_page_image
+from .llm.client import create_client
+from .llm.usage import format_token_usage, summarize_usage
 
 
 project_root = Path(__file__).resolve().parents[2]
@@ -12,7 +12,7 @@ image_path = (
 )
 
 
-from .formula_verifier import transcribe_formula
+from .llm.formula import transcribe_formula
 
 usage_records = []
 result = transcribe_formula(

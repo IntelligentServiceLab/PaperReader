@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from deepagents_lab.paper_access import read_paper_pages
+from deepagents_lab.documents.access import read_paper_pages
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
         print("论文 ID：", span["paper_id"])
         print("PDF 页码：", span["pdf_page"])
         print("\n页面原始文本：")
-        print(span["text_layer"]["content"])
+        print(span["text"])
 
 
 if __name__ == "__main__":

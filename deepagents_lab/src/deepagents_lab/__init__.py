@@ -3,6 +3,6 @@
 
 def main() -> None:
     """保留原命令入口，转到 PDF 导入命令。"""
-    from .import_pdf import main as import_main
+    from .documents.importer import main as import_main
 
     import_main()
