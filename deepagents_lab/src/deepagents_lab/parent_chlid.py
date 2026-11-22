@@ -1,15 +1,12 @@
-"""从已保存的 DocMind 解析结果构建带来源信息的正文父子块。"""
-
-import re
+"""从已保存的 MinerU 解析结果构建带来源信息的正文父子块。"""
 
 from langchain_core.documents import Document
 from langchain_core.stores import InMemoryStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
-# HEADING 匹配 Markdown 首行的标题标记，捕获组只保存标题文字。
-# `#` 的数量不决定父子层级；当前只用标题标记章节边界。
-HEADING = re.compile(r"^#{1,6}[ \t]+(.+)$")
+from .mineru import MinerUDocument
+
 
 # PARENT_MAX_CHARS 和 CHILD_MAX_CHARS 都以 Python len() 的字符数计，
 # 不是模型 token 数。父块的上限包含拼接正文片段时添加的空行。
@@ -19,31 +16,21 @@ PARENT_SEPARATOR = "\n\n"
 
 
 def build_parent_child(
-    result: dict, paper_id: str
+    result: MinerUDocument, paper_id: str
 ) -> tuple[InMemoryStore, list[Document]]:
     """保留章节边界，构建限长父块与可回查原文的子块。
 
     参数：
-        result：控制台保存的完整 DocMind JSON 对象，要求任务已成功完成。
-            正文来自 Data.layouts[].markdownContent，来源页码从 0 开始。
+        result：从官方结果加载的文档，正文来自 content_list，页码从 1 开始。
         paper_id：论文标识，用于区分本次构建生成的父块和子块。
 
     返回：
         按 parent_id 保存的父块，以及按原文顺序排列的子块列表。
         父块 ID 只在本次构建中使用；子块 ID 不承诺跨解析或切分配置稳定。
     """
-    if result.get("Status") != "Success" or result.get("Completed") is not True:
-        raise ValueError("DocMind 解析尚未成功完成。")
-
-    # layouts 是按页、再按页内序号排列的解析块；block 是其中一个原始块。
-    layouts = sorted(
-        result["Data"]["layouts"],
-        key=lambda block: (block["pageNum"], block["index"]),
-    )
-
     # separators 是 LangChain 优先尝试的文本边界；找不到合适边界时按字符切。
     separators = ["\n\n", "\n", "。", " ", ""]
-    # parent_splitter 只拆单个超过父块上限的 DocMind 正文块。
+    # parent_splitter 只拆单个超过父块上限的 MinerU 正文块。
     # 多个普通块能否放在同一个父块里，由下方的暂存长度检查决定。
     parent_splitter = RecursiveCharacterTextSplitter(
         chunk_size=PARENT_MAX_CHARS,
@@ -71,9 +58,6 @@ def build_parent_child(
     section = "篇首正文"
     # parent_count 是已保存的非空父块数，用于给下一个父块编号。
     parent_count = 0
-    # next_child_index 按来源块 ID 记录下一条子块的序号，起点是 0。
-    # 同一个超长来源块可以分到多个父块，换父块时不能把子块序号归零。
-    next_child_index: dict[str, int] = {}
 
     def flush() -> None:
         """保存暂存区的父块并切出它的子块，然后清空暂存区，不切换章节。"""
@@ -155,25 +139,17 @@ def build_parent_child(
         pending.clear()
         pending_chars = 0
 
-    for block in layouts:
-        # markdown 是当前块的正文或标题副本；不修改原始解析结果。
-        markdown = (block.get("markdownContent") or "").strip()
+    for index, block in enumerate(result.blocks):
+        if block["type"] != "text":
+            continue
+        markdown = block.get("text", "").strip()
         if not markdown:
             continue
-
-        # heading 是首行的标题匹配结果；None 表示没有匹配到 Markdown 标记。
-        heading = HEADING.match(markdown.splitlines()[0])
-        if block["type"] == "title" and heading:
-            if block.get("subType") != "doc_title":
-                # 先用旧章节名提交当前正文，再切换到新章节。
-                flush()
-                section = heading.group(1).strip()
-        elif block["type"] == "text":
-            # source 是当前 DocMind 正文块的来源信息；拆分后仍用同一来源。
-            source = {
-                "pdf_page": block["pageNum"] + 1,
-                "source_block_id": block["uniqueId"],
-            }
+        if block.get("text_level", 0) > 0:
+            flush()
+            section = markdown
+        else:
+            source = result.source(index)
             # parts 是准备加入父块的片段列表；普通正文块原样作为一个片段。
             parts = (
                 [markdown]
@@ -198,27 +174,36 @@ def build_parent_child(
 
 
 def attach_object_children(
-    result: dict,
+    result: MinerUDocument,
     parents: InMemoryStore,
     object_children: list[Document],
 ) -> None:
-    """按原始阅读位置关联对象子块，不改写父块正文。
+    """按原始阅读位置关联对象子块；落空时退化为同章节最近父块。
 
     参数：
-        result：构建正文父块时使用的同一份 DocMind 解析结果。
+        result：构建正文父块时使用的同一份 MinerU 解析结果。
         parents：按 parent_id 保存的正文父块存储。
         object_children：图、表、公式子块；sources 中 role 为 object 的项
-            才参与归属判断。只在所有本体块落入唯一父块时建立关联。
+            才参与归属判断。
     """
-    # positions 用原始块 ID 查阅读位置，元组依次是 PDF 页码、页内 index。
-    positions = {
-        block["uniqueId"]: (block["pageNum"] + 1, block["index"])
-        for block in result["Data"]["layouts"]
-    }
+    # positions 用原始块 ID 查阅读位置，元组依次是 PDF 页码（从 1 起）、扁平下标（从 0 起）。
+    positions: dict[str, tuple[int, int]] = {}
+    block_sections: dict[str, str] = {}
+    current_section = "篇首正文"
+    for index, block in enumerate(result.blocks):
+        if block.get("type") == "text" and block.get("text_level", 0) > 0:
+            heading = (block.get("text") or "").strip()
+            if heading:
+                current_section = heading
+        block_id = result.block_id(index)
+        positions[block_id] = (block["page_idx"] + 1, index)
+        block_sections[block_id] = current_section
+
     # ranges 保存正文的首尾位置；members 是本次构建挂入对象后的成员列表。
     parent_ids = list(parents.yield_keys())
     parent_docs = parents.mget(parent_ids)
     ranges: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
+    parent_sections: dict[str, str] = {}
     members: dict[str, list[str]] = {parent_id: [] for parent_id in parent_ids}
     for parent_id, parent in zip(parent_ids, parent_docs, strict=True):
         if parent is None:
@@ -226,6 +211,7 @@ def attach_object_children(
         locations = [positions[block_id] for block_id in parent.metadata["source_block_ids"]]
         if locations:
             ranges[parent_id] = (min(locations), max(locations))
+            parent_sections[parent_id] = parent.metadata.get("section", "")
 
     for child in object_children:
         # sources 只取对象本体，不让题注、组截图范围或同页邻居决定归属。
@@ -237,13 +223,31 @@ def attach_object_children(
             for location, source in zip(locations, sources, strict=True)
         ):
             continue
-        # matches 是完整覆盖该对象的父块；落在边界间或跨父块时不强绑。
-        matches = [parent_id for parent_id, (start, end) in ranges.items()
-                   if start <= min(locations) and max(locations) <= end]
+
+        obj_start, obj_end = min(locations), max(locations)
+        # 优先归属完整覆盖该对象的唯一父块。
+        matches = [
+            parent_id for parent_id, (start, end) in ranges.items()
+            if start <= obj_start and obj_end <= end
+        ]
         if len(matches) == 1:
             parent_id = matches[0]
-            child.metadata["parent_id"] = parent_id
-            members[parent_id].append(child.metadata["child_id"])
+        else:
+            # 落在章节首尾或父块边界时，退化为同章节内阅读下标距离最近的父块。
+            obj_section = block_sections.get(sources[0]["source_block_id"])
+            same_section = [
+                pid for pid in ranges
+                if parent_sections.get(pid) == obj_section
+            ]
+            if not same_section:
+                continue
+            parent_id = min(
+                same_section,
+                key=lambda pid: max(0, ranges[pid][0][1] - obj_end[1], obj_start[1] - ranges[pid][1][1]),
+            )
+
+        child.metadata["parent_id"] = parent_id
+        members[parent_id].append(child.metadata["child_id"])
 
     for parent_id, parent in zip(parent_ids, parent_docs, strict=True):
         parent.metadata["object_child_ids"] = members[parent_id]

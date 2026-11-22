@@ -2,14 +2,14 @@
 
 from langchain_core.documents import Document
 from langchain_core.stores import InMemoryStore
-from langchain_core.vectorstores import InMemoryVectorStore
+from langchain_core.vectorstores import VectorStore
 
 from .bm25_search import BM25Search
 
 def search_hybrid(
     query: str,
     bm25: BM25Search,
-    vector_store: InMemoryVectorStore,
+    vector_store: VectorStore,
     *,
     k: int = 5,
 ) -> list[tuple[Document, float, dict[str, int]]]:

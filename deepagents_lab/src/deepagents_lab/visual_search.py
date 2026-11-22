@@ -1,250 +1,246 @@
-"""对正文、图、表和公式统一进行混合检索，再回查原始证据。"""
+"""从同一份 MinerU 结果统一检索正文、图、表和公式。"""
 
 import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Literal
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.stores import InMemoryStore
 
 from .bm25_search import BM25Search
-from .figure_lookup import resolve_catalog_image
 from .hybrid_search import search_hybrid
-from .parent_chlid import attach_object_children
+from .mineru import MinerUDocument
+from .object_catalog import VisualKind, iter_objects
+from .parent_chlid import attach_object_children, build_parent_child
 from .vector_search import build_vector_store
-
-# VisualKind 区分图和表；两类共享召回算法，但回答所需的原始材料不同。
-VisualKind = Literal["figure", "table"]
-
-
-def _index_entry(paper_id: str, kind: VisualKind, record: dict) -> tuple[Document, dict]:
-    """从一条目录记录拆出召回文档和回答证据。
-
-    参数：
-        paper_id：当前论文的稳定标识。
-        kind：目录对象类型，figure 或 table。
-        record：图表生成器保存的原始目录行。
-    """
-    # page 是主来源页；refs 在增强目录中还保留跨页图块和题注的实际页码。
-    page = record["pdf_page"]
-    refs = record.get("figure_blocks") if kind == "figure" else None
-    # block_ids 只含图或表本体，不含题注，用来生成稳定的目录回查键。
-    block_ids = ([ref["source_block_id"] for ref in refs] if refs else
-                 record.get("image_source_block_ids") or [record["source_block_id"]])
-    object_id = f"{paper_id}:{kind}:{','.join(sorted(set(block_ids)))}"
-    sources = [{**ref, "role": "object"} for ref in (refs or [
-        {"pdf_page": page, "source_block_id": block_id} for block_id in block_ids
-    ])]
-    sources.extend({**ref, "role": "caption"} for ref in (record.get("caption_blocks") or [
-        {"pdf_page": page, "source_block_id": block_id}
-        for block_id in record.get("caption_source_block_ids", [])
-    ]))
-
-    # number 只使用目录已关联的编号；规则候选可协助召回，但不是确认题注。
-    number = record.get(f"{kind}_number")
-    caption = record.get("caption_text")
-    status = record.get("caption_status")
-    candidates = record.get("caption_candidates", []) if status == "adjacent_candidate" else []
-    candidate_text = "\n".join((row.get("text") or row.get("markdown") or "").strip() for row in candidates).strip()
-    sources.extend({"pdf_page": page, "source_block_id": row["source_block_id"], "role": "caption_candidate"}
-                   for row in candidates)
-    description = (record.get("visible_description") or record.get("visual_description")) if kind == "figure" else None
-    # search_text 是目录保存的表格召回文字；增强版已把表题加在开头，不重复加权。
-    search_text = (record.get("search_text") or "") if kind == "table" else ""
-    standalone_caption = None if caption and (search_text == caption or search_text.startswith(caption + "\n\n")) else caption
-    # text 用于召回；表的 Markdown/cells 仍分开保存，不用召回文本替代原表。
-    label = "图" if kind == "figure" else "表"
-    text = "\n\n".join(filter(None, (
-        f"{label} {number}" if number else None,
-        standalone_caption,
-        f"题注候选（未确认）：{candidate_text}" if candidate_text else None,
-        description,
-        search_text,
-    )))
-    evidence = {
-        "kind": kind, "object_id": object_id, "paper_id": paper_id,
-        "number": number, "caption_text": caption, "caption_status": status,
-        "caption_candidates": candidates,
-        "pdf_pages": sorted({source["pdf_page"] for source in sources}),
-        "sources": sources,
-    }
-    if kind == "figure":
-        evidence["visible_description"] = description
-    else:
-        evidence.update(markdown=record.get("markdown", ""), cells=record.get("cells", []))
-    # doc 是待检索子块；元数据保留父块关联所需的本体来源，但不放原表数据。
-    doc = Document(page_content=text, metadata={
-        "child_id": object_id, "kind": kind, "paper_id": paper_id,
-        "parent_id": None, "pdf_pages": evidence["pdf_pages"], "sources": sources,
-    })
-    return doc, evidence
-
-
-
-def _formula_children(paper_id: str, result: dict) -> list[Document]:
-    """把每个非空公式块原样登记为独立子块，不推断式号。
-
-    参数：
-        paper_id：当前论文标识，用于区分不同论文的子块 ID。
-        result：含 Data.layouts 的 DocMind 成功解析结果。
-    """
-    # formulas 保存完整公式；多行共用一个原始块时不拆开。
-    formulas: list[Document] = []
-    for block in result["Data"]["layouts"]:
-        if block["type"] != "formula":
-            continue
-        latex = block.get("markdownContent") or block.get("text") or ""
-        if not latex.strip():
-            continue
-        # page 转为从 1 开始的 PDF 页码；block_id 指向原始公式布局块。
-        page = block["pageNum"] + 1
-        block_id = block["uniqueId"]
-        formulas.append(Document(page_content=latex, metadata={
-            "child_id": f"{paper_id}:formula:{block_id}", "kind": "formula",
-            "paper_id": paper_id, "parent_id": None, "pdf_pages": [page],
-            "sources": [{"pdf_page": page, "source_block_id": block_id, "role": "object"}],
-        }))
-    return formulas
 
 
 class VisualIndex:
-    """单篇论文的统一混合索引；构建一次后可反复查询。"""
+    """对同一份来源建立内存索引；无向量配置时只走本地 BM25。"""
 
-    def __init__(
-        self,
-        paper_id: str,
-        embeddings: Embeddings,
-        *,
-        text_children: list[Document] | None = None,
-        docmind_result: dict | None = None,
-        parents: InMemoryStore | None = None,
-        figure_catalog: Path | None = None,
-        table_catalog: Path | None = None,
-    ) -> None:
-        """从同一批子块构建 BM25 和向量索引，不打开或上传截图。
+    def __init__(self, paper_id: str, result: MinerUDocument, embeddings: Embeddings | None = None, *,
+                 text_children: list[Document] | None = None, parents: InMemoryStore | None = None,
+                 enriched_summaries: dict[str, str] | None = None) -> None:
+        """登记对象原始证据并构建检索索引，不读取或上传图片。
 
         参数：
-            paper_id：当前论文的统一标识，所有输入都须属于这篇论文。
-            embeddings：与正文共用的文本向量实现，可用测试替身。
-            text_children：已有的正文子块，省略时不索引正文。
-            docmind_result：正文同源的解析缓存，用于提取公式和定位图表；可省略。
-            parents：同一次分块的父块存储；传入时需要同时提供 docmind_result。
-            figure_catalog：图目录 JSON 路径，省略时不索引图。
-            table_catalog：表目录 JSON 路径，省略时不索引表。
+            paper_id：当前论文标识，与正文子块的 paper_id 一致。
+            result：构建正文分块时使用的同一份 MinerU 结果。
+            embeddings：可选文本向量实现；省略时使用离线 BM25。
+            text_children：已有正文子块；省略时仅索引图、表和公式。
+            parents：同一次分块的正文父块存储；省略时不关联对象归属。
+            enriched_summaries：按 source_block_id 映射的可选语义摘要，仅拼接用于检索，
+                不覆盖原始对象记录。
         """
-        if parents is not None and docmind_result is None:
-            raise ValueError("关联父块需要同源的 DocMind 解析结果。")
-        # documents 是两路检索共享的文档；复制正文元数据，不改写原子块。
+        self.paper_id = paper_id
+        self._result = result
+        self._entries: dict[str, dict] = {}
+        self.parents = parents
         documents = [Document(page_content=child.page_content, metadata={**child.metadata, "kind": "text"})
                      for child in (text_children or [])]
-        text_count = len(documents)
-        self._entries: dict[str, tuple[dict, dict, Path]] = {}
-        catalogs: tuple[tuple[VisualKind, Path | None], ...] = (("figure", figure_catalog), ("table", table_catalog))
-        for kind, path in catalogs:
-            if path is None:
-                continue
-            # catalog_path 锚定本次构建的目录，后续不受进程工作目录切换影响。
-            catalog_path = path.resolve()
-            records = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
-            if not isinstance(records, list):
-                raise ValueError(f"需要图表目录 JSON 数组，而非 DocMind 布局：{catalog_path}")
-            for record in records:
-                doc, evidence = _index_entry(paper_id, kind, record)
-                if not doc.page_content.strip():
-                    continue
-                object_id = evidence["object_id"]
-                if object_id in self._entries:
-                    raise ValueError(f"图表目录中有重复对象：{object_id}")
-                self._entries[object_id] = (record, evidence, catalog_path)
-                documents.append(doc)
-        if docmind_result is not None:
-            documents.extend(_formula_children(paper_id, docmind_result))
-            if parents is not None:
-                # 正文已经有 parent_id，只给后面加入的对象子块关联归属。
-                attach_object_children(docmind_result, parents, documents[text_count:])
+        objects = []
+        for record in iter_objects(result):
+            kind = record["kind"]
+            object_id = f"{paper_id}:{kind}:{record['source_block_id']}"
+            sources = [{**{k: record[k] for k in ("pdf_page", "source_block_id", "bbox")}, "role": "object"}]
+            pdf_pages = [record["pdf_page"]]
+            self._entries[object_id] = {**record, "object_id": object_id, "paper_id": paper_id,
+                                        "pdf_pages": pdf_pages, "sources": sources}
+            summary = (enriched_summaries or {}).get(record["source_block_id"], "").strip()
+            # 原始 search_text（题注/公式）与 VLM 语义摘要共同参与召回，原始记录保持不变。
+            index_text = "\n\n".join(part for part in (record["search_text"].strip(), summary) if part)
+            if index_text:
+                objects.append(Document(page_content=index_text, metadata={
+                    "child_id": object_id, "kind": kind, "paper_id": paper_id, "parent_id": None,
+                    "pdf_pages": pdf_pages, "sources": sources,
+                }))
+        if parents is not None:
+            attach_object_children(result, parents, objects)
+        documents.extend(objects)
+        self._documents = documents
         self._document_count = len(documents)
         self._bm25 = BM25Search(documents)
-        self._vectors = build_vector_store(documents, embeddings)
+        self._vectors = build_vector_store(documents, embeddings) if embeddings is not None and documents else None
 
-    def search(self, query: str, *, k: int = 5) -> list[tuple[Document, float, dict[str, int]]]:
-        """用同一个查询和同一份语料得到统一的 RRF 排名。
+    def save(self, index_dir: Path) -> None:
+        """将文档块、父块存储、对象原文目录和向量索引持久化到本地目录。
 
         参数：
-            query：用户本轮的检索问题。
-            k：BM25 和向量各自的召回上限，不是最终证据条数。
+            index_dir：目标索引目录；不存在时自动创建。
+        """
+        index_dir = index_dir.resolve()
+        index_dir.mkdir(parents=True, exist_ok=True)
+        serialized_parents: dict[str, dict] | None = None
+        if self.parents is not None:
+            parent_ids = list(self.parents.yield_keys())
+            serialized_parents = {
+                pid: {"page_content": doc.page_content, "metadata": doc.metadata}
+                for pid, doc in zip(parent_ids, self.parents.mget(parent_ids), strict=True)
+                if doc is not None
+            }
+        meta = {
+            "version": 1,
+            "paper_id": self.paper_id,
+            "documents": [
+                {"page_content": doc.page_content, "metadata": doc.metadata}
+                for doc in self._documents
+            ],
+            "entries": self._entries,
+            "parents": serialized_parents,
+        }
+        (index_dir / "index_meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if self._vectors is not None:
+            self._vectors.dump(str(index_dir / "vectors.json"))
+
+    @classmethod
+    def load(
+        cls,
+        index_dir: Path,
+        result: MinerUDocument,
+        embeddings: Embeddings | None = None,
+    ) -> "VisualIndex":
+        """从本地目录恢复索引；复用已有向量文件，不重复调用 Embedding API。
+
+        参数：
+            index_dir：save() 生成的索引目录。
+            result：同篇论文的 MinerU 结果，用于解析本地裁图路径。
+            embeddings：存在 vectors.json 时传入，仅用于查询阶段编码 query。
+        """
+        from langchain_core.vectorstores import InMemoryVectorStore
+
+        index_dir = index_dir.resolve()
+        meta = json.loads((index_dir / "index_meta.json").read_text(encoding="utf-8-sig"))
+        instance = cls.__new__(cls)
+        instance.paper_id = meta["paper_id"]
+        instance._result = result
+        instance._entries = meta["entries"]
+        instance._documents = [
+            Document(page_content=item["page_content"], metadata=item["metadata"])
+            for item in meta["documents"]
+        ]
+        instance._document_count = len(instance._documents)
+        instance._bm25 = BM25Search(instance._documents)
+        raw_parents = meta.get("parents")
+        if raw_parents is not None:
+            store = InMemoryStore()
+            store.mset([
+                (pid, Document(page_content=item["page_content"], metadata=item["metadata"]))
+                for pid, item in raw_parents.items()
+            ])
+            instance.parents = store
+        else:
+            instance.parents = None
+        vectors_path = index_dir / "vectors.json"
+        if embeddings is not None and vectors_path.is_file():
+            instance._vectors = InMemoryVectorStore.load(str(vectors_path), embeddings)
+        else:
+            instance._vectors = None
+        return instance
+
+    def search(self, query: str, *, k: int = 5) -> list[tuple[Document, float, dict[str, int]]]:
+        """查询全文和结构化对象。
+
+        参数：
+            query：用户的自然语言查询。
+            k：每条召回通道的数量上限；无向量时即 BM25 的上限。
         """
         if not self._document_count or not query.strip() or k <= 0:
             return []
+        if self._vectors is None:
+            # 单路也返回同样的排名结构，融合分仅反映 BM25 名次。
+            return [(doc, 1 / (60 + rank), {"bm25": rank})
+                    for rank, (doc, _) in enumerate(self._bm25.search(query, k=k), 1)]
         return search_hybrid(query, self._bm25, self._vectors, k=k)
 
     def resolve(self, object_id: str, *, include_image: bool = False) -> dict:
-        """按 object_id 取原始证据；include_image 为真时才解析本地截图路径。"""
-        # record 保留资源路径，evidence 只包含可引用的内容和出处。
-        record, evidence, catalog_path = self._entries[object_id]
-        result = evidence.copy()
+        """读取对象的原文证据及可选裁图。
+
+        参数：
+            object_id：当前索引中的对象子块 ID。
+            include_image：为真时返回官方本地裁图路径，可缺失；默认不查路径。
+        """
+        original = self._entries[object_id]
+        result = {k: v for k, v in original.items() if k not in ("image_path", "search_text")}
         if include_image:
-            # image 可能是单图、组截图或 None，不访问远程链接。
-            result["image"] = resolve_catalog_image(record, catalog_path)
+            image = self._result.asset(original["image_path"])
+            result["image"] = {"path": str(image), "kind": "mineru_crop"} if image else None
         return result
 
 
 def main() -> None:
-    """使用真实百炼向量检索论文，并按统一排名组装证据。"""
-    from dotenv import dotenv_values
-    from openai import APIError, OpenAI
-
+    """从 MinerU 解包目录检索；只有显式开启向量时才请求百炼。"""
     from .answer_context import build_answer_context
-    from .parent_chlid import build_parent_child
-    from .vector_search import BailianEmbeddings
 
-    # args 从调用方接收已生成的目录、可选正文缓存和本轮附件需求。
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("query", help="自然语言论文问题；本入口不做精确编号查找")
-    parser.add_argument("--paper-id", required=True, help="目录和正文所属论文的统一标识")
-    parser.add_argument("--figure-catalog", type=Path, help="已有图目录 JSON")
-    parser.add_argument("--table-catalog", type=Path, help="已有表目录 JSON")
-    parser.add_argument("--docmind", type=Path, help="同篇 DocMind JSON，用于索引正文和公式、关联父块")
-    parser.add_argument("--attach", choices=("figure", "table"), action="append", default=[],
-                        help="为选中的对应类型证据附加本地截图路径，可重复指定")
-    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="百炼配置文件，不输出密钥")
-    parser.add_argument("--k", type=int, default=12, help="BM25、向量各自的召回上限（默认 12）")
-    parser.add_argument("--top-k", type=int, default=6, help="统一排名中回查的证据条数（默认 6）")
+    parser.add_argument("query", help="自然语言论文问题")
+    parser.add_argument("--mineru", type=Path, required=True, help="已解包的 MinerU 结果目录")
+    parser.add_argument("--paper-id", help="论文标识，默认使用结果目录名")
+    parser.add_argument("--attach", choices=("figure", "table", "formula"), action="append", default=[],
+                        help="为入选证据附官方本地裁图，可重复指定")
+    parser.add_argument("--vector", action="store_true", help="显式使用百炼向量并启用混合检索，可能计费")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="如启用向量，读取此百炼配置")
+    parser.add_argument("--k", type=int, default=12, help="各通道召回上限")
+    parser.add_argument("--top-k", type=int, default=6, help="回查的证据数上限")
+    parser.add_argument("--enrichment", type=Path, help="可选的对象语义增强缓存 JSON")
+    parser.add_argument("--index-dir", type=Path, help="可选的本地索引持久化目录；存在时直接加载")
     args = parser.parse_args()
-    if not args.query.strip() or not (args.docmind or args.figure_catalog or args.table_catalog):
-        parser.error("需要非空查询及至少一份正文缓存或图表目录。")
-    if args.k < 1 or args.top_k < 1:
-        parser.error("--k 和 --top-k 必须为正整数。")
+    if not args.query.strip() or args.k < 1 or args.top_k < 1:
+        parser.error("查询不得为空，--k 和 --top-k 必须为正整数。")
+    document = MinerUDocument(args.mineru)
+    paper_id = args.paper_id or document.directory.name
+    can_load = (
+        args.index_dir is not None
+        and (args.index_dir / "index_meta.json").is_file()
+        and (not args.vector or (args.index_dir / "vectors.json").is_file())
+    )
+    enriched = None
+    if not can_load and args.enrichment is not None:
+        from .object_enrich import load_enrichment_cache
 
-    # config 沿用正文百炼配置；运行此入口才会读配置并发起向量请求。
-    config = dotenv_values(args.env_file, encoding="utf-8-sig", interpolate=False)
-    api_key, base_url = config.get("DASHSCOPE_API_KEY"), config.get("DASHSCOPE_BASE_URL")
-    if not api_key or not base_url:
-        parser.error("配置文件需提供 DASHSCOPE_API_KEY 和 DASHSCOPE_BASE_URL。")
-    data = None
-    parents, children = (None, [])
-    if args.docmind:
-        data = json.loads(args.docmind.read_text(encoding="utf-8-sig"))
-        parents, children = build_parent_child(data, args.paper_id)
-    print("将把索引中的正文、图表召回文本、公式和查询发给配置的百炼接口，可能计费；不上传截图。", file=sys.stderr)
-    try:
-        with OpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=0) as client:
-            embeddings = BailianEmbeddings(client)
-            # index 共用一份语料；hits 是一次查询得到的全局排名。
-            index = VisualIndex(
-                args.paper_id, embeddings, text_children=children, docmind_result=data,
-                parents=parents, figure_catalog=args.figure_catalog, table_catalog=args.table_catalog,
-            )
-            hits = index.search(args.query, k=args.k)
-            context = build_answer_context(
-                hits, parents, expand_parent=True, visual_index=index,
-                image_kinds=tuple(args.attach), top_k=args.top_k,
-            )
-    except APIError as error:
-        # 不打印可能带有请求信息的原始异常。
-        raise SystemExit(f"百炼调用失败：{type(error).__name__}") from None
+        enriched = load_enrichment_cache(args.enrichment)
+    if args.vector:
+        from dotenv import dotenv_values
+        from openai import APIError, OpenAI
+        from .vector_search import BailianEmbeddings
+
+        config = dotenv_values(args.env_file, encoding="utf-8-sig", interpolate=False)
+        api_key, base_url = config.get("DASHSCOPE_API_KEY"), config.get("DASHSCOPE_BASE_URL")
+        if not api_key or not base_url:
+            parser.error("向量检索需要 DASHSCOPE_API_KEY 和 DASHSCOPE_BASE_URL。")
+        action = "仅发送本次查询" if can_load else "发送索引文字及查询"
+        print(f"将向配置的百炼接口{action}，可能计费；不发送裁图。", file=sys.stderr)
+        try:
+            with OpenAI(api_key=api_key, base_url=base_url, timeout=60.0, max_retries=0) as client:
+                embeddings = BailianEmbeddings(client)
+                if can_load:
+                    index = VisualIndex.load(args.index_dir, document, embeddings)
+                    parents = index.parents
+                else:
+                    parents, children = build_parent_child(document, paper_id)
+                    index = VisualIndex(paper_id, document, embeddings, text_children=children,
+                                        parents=parents, enriched_summaries=enriched)
+                    if args.index_dir is not None:
+                        index.save(args.index_dir)
+                hits = index.search(args.query, k=args.k)
+        except APIError as error:
+            raise SystemExit(f"百炼调用失败：{type(error).__name__}") from None
+    else:
+        if can_load:
+            index = VisualIndex.load(args.index_dir, document)
+            parents = index.parents
+        else:
+            parents, children = build_parent_child(document, paper_id)
+            index = VisualIndex(paper_id, document, text_children=children,
+                                parents=parents, enriched_summaries=enriched)
+            if args.index_dir is not None:
+                index.save(args.index_dir)
+        hits = index.search(args.query, k=args.k)
+    context = build_answer_context(hits, parents, expand_parent=True, visual_index=index,
+                                   image_kinds=tuple(args.attach), top_k=args.top_k)
     print(json.dumps(context, ensure_ascii=False, indent=2))
 
 
