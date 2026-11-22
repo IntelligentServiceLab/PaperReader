@@ -1,10 +1,9 @@
-"""导入官方 MinerU 结果 ZIP，提供内容块、来源与官方裁图。"""
+"""导入官方 MinerU 结果 ZIP，基于 content_list_v2 提供内容块、来源与官方裁图。"""
 
 import argparse
 import json
 import shutil
 import tempfile
-from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
@@ -25,42 +24,122 @@ def _local_path(root: Path, relative: str) -> Path:
     return result
 
 
+def _flatten_spans(spans: list | None) -> str:
+    """将 MinerU v2 的富文本 span 列表拼回连续字符串。
+
+    参数：
+        spans：v2 内容字段中的 span 列表（如 text、equation_inline）；为 None 或空列表时返回空串。
+    """
+    parts: list[str] = []
+    for span in spans or []:
+        if not isinstance(span, dict):
+            continue
+        text = span.get("content") or ""
+        if not text:
+            continue
+        piece = f"${text}$" if span.get("type") == "equation_inline" else text
+        if parts and not parts[-1][-1].isspace() and not piece[0].isspace():
+            parts.append(" ")
+        parts.append(piece)
+    return "".join(parts).strip()
+
+
+def _normalize_v2_block(page_idx: int, raw: dict) -> dict:
+    """将单条 content_list_v2 块规范化为下游通用的扁平块结构。
+
+    参数：
+        page_idx：当前块所在的页码下标，从 0 开始。
+        raw：content_list_v2.json 中单页列表里的原始块字典。
+    """
+    raw_type = raw["type"]
+    content = raw.get("content") if isinstance(raw.get("content"), dict) else {}
+    base = {"page_idx": page_idx, "bbox": raw.get("bbox")}
+
+    if raw_type == "title":
+        level = content.get("level")
+        text_level = level if isinstance(level, int) and level > 0 else 1
+        return {**base, "type": "text", "text": _flatten_spans(content.get("title_content")), "text_level": text_level}
+
+    if raw_type == "paragraph":
+        return {**base, "type": "text", "text": _flatten_spans(content.get("paragraph_content")), "text_level": 0}
+
+    if raw_type == "list":
+        lines = [
+            _flatten_spans(item.get("item_content"))
+            for item in (content.get("list_items") or [])
+            if isinstance(item, dict)
+        ]
+        text = "\n".join(line for line in lines if line)
+        # 参考文献列表不混入正文分块；普通正文列表保留为正文参与检索。
+        if content.get("list_type") == "reference_list":
+            return {**base, "type": "ref_text", "text": text}
+        return {**base, "type": "text", "text": text, "text_level": 0}
+
+    if raw_type == "image":
+        img_path = (content.get("image_source") or {}).get("path")
+        caption = _flatten_spans(content.get("image_caption"))
+        footnote = _flatten_spans(content.get("image_footnote"))
+        return {
+            **base,
+            "type": "image",
+            "img_path": img_path,
+            "image_caption": [caption] if caption else [],
+            "image_footnote": [footnote] if footnote else [],
+        }
+
+    if raw_type == "table":
+        img_path = (content.get("image_source") or {}).get("path")
+        caption = _flatten_spans(content.get("table_caption"))
+        footnote = _flatten_spans(content.get("table_footnote"))
+        return {
+            **base,
+            "type": "table",
+            "img_path": img_path,
+            "table_caption": [caption] if caption else [],
+            "table_footnote": [footnote] if footnote else [],
+            "table_body": content.get("html") or "",
+        }
+
+    if raw_type == "equation_interline":
+        img_path = (content.get("image_source") or {}).get("path")
+        return {
+            **base,
+            "type": "equation",
+            "text": content.get("math_content") or "",
+            "img_path": img_path,
+        }
+
+    return {**base, "type": raw_type}
+
+
 class MinerUDocument:
-    """读取同一个 MinerU 结果目录中的内容块和布局。"""
+    """读取同一个 MinerU 结果目录中的 content_list_v2 内容块与官方裁图。"""
 
     def __init__(self, directory: Path) -> None:
-        """加载官方扁平内容列表和布局，保留原始阅读顺序。
+        """加载官方按页分组的 content_list_v2 并展平为保留阅读顺序的内容块。
 
         参数：
-            directory：已解包的官方 ZIP 根目录，包含内容列表、布局和图片。
+            directory：已解包的官方 ZIP 根目录，包含 *_content_list_v2.json 和图片目录。
         """
         self.directory = directory.resolve()
-        listings = list(self.directory.glob("*_content_list.json"))
+        listings = list(self.directory.glob("*_content_list_v2.json"))
         if len(listings) != 1:
-            raise ValueError("结果目录应包含唯一的 *_content_list.json。")
-        self.blocks = json.loads(listings[0].read_text(encoding="utf-8-sig"))
-        if not isinstance(self.blocks, list) or any(
-            not isinstance(b, dict) or type(b.get("page_idx")) is not int or b["page_idx"] < 0
-            or not isinstance(b.get("type"), str) for b in self.blocks
+            raise ValueError("结果目录应包含唯一的 *_content_list_v2.json。")
+        pages = json.loads(listings[0].read_text(encoding="utf-8-sig"))
+        if not isinstance(pages, list) or any(
+            not isinstance(page, list) or any(
+                not isinstance(block, dict) or not isinstance(block.get("type"), str)
+                for block in page
+            )
+            for page in pages
         ):
-            raise ValueError("MinerU 内容列表不是预期的扁平结构。")
-        layout = json.loads((self.directory / "layout.json").read_text(encoding="utf-8-sig"))
-        self._equations = defaultdict(list)
-        for page in layout["pdf_info"]:
-            width, height = page["page_size"]
-            if width <= 0 or height <= 0:
-                continue
-            for block in page["para_blocks"]:
-                if block["type"] != "interline_equation":
-                    continue
-                spans = [span for line in block.get("lines", []) for span in line.get("spans", [])]
-                paths = {self.asset(span["image_path"]) for span in spans if span.get("image_path")}
-                paths.discard(None)
-                if len(paths) != 1:
-                    continue
-                x0, y0, x1, y1 = block["bbox"]
-                box = (x0 * 1000 / width, y0 * 1000 / height, x1 * 1000 / width, y1 * 1000 / height)
-                self._equations[page["page_idx"]].append((box, paths.pop()))
+            raise ValueError("MinerU content_list_v2 不是预期的按页分组结构。")
+
+        self.blocks = [
+            _normalize_v2_block(page_idx, block)
+            for page_idx, page in enumerate(pages)
+            for block in page
+        ]
 
     def block_id(self, index: int) -> str:
         """给当前结果中的块分配可回查的 ID。
@@ -84,7 +163,7 @@ class MinerUDocument:
         """返回本地裁图的绝对路径；不存在时返回 None。
 
         参数：
-            relative：ZIP 内 `images/` 下的路径，或 layout 中省略该前缀的文件名。
+            relative：ZIP 内 `images/` 下的路径，或省略该前缀的文件名。
         """
         if not relative:
             return None
@@ -94,19 +173,15 @@ class MinerUDocument:
         return path if path.is_relative_to(self.directory / "images") and path.is_file() else None
 
     def equation_image(self, index: int) -> Path | None:
-        """用同页的公式框对应 layout 裁图，匹配不唯一就留空。
+        """直接返回独立公式块自带的官方本地裁图路径；缺失时返回 None。
 
         参数：
             index：内容列表中的公式块下标，从 0 开始。
         """
         block = self.blocks[index]
-        bbox = block.get("bbox")
-        if not bbox or block["type"] != "equation":
+        if block["type"] != "equation":
             return None
-        # layout 的页面单位换算后，允许 content_list 归一化整数量化误差。
-        matches = [path for box, path in self._equations.get(block["page_idx"], [])
-                   if max(abs(a - b) for a, b in zip(box, bbox, strict=True)) <= 1.1]
-        return matches[0] if len(matches) == 1 else None
+        return self.asset(block.get("img_path"))
 
 
 def unpack_result(zip_path: Path, output: Path) -> MinerUDocument:

@@ -54,9 +54,12 @@ def submit(pdf: Path, token: str) -> str:
         pdf：允许上传至 MinerU 的本地 PDF 文件。
         token：MinerU API Token，仅用于申请批次。
     """
+    # 第 1 步：向 MinerU 申请上传批次和预签名 PUT 地址（使用 VLM 解析模式）。
     batch = _request_json("/file-urls/batch", token, {"model_version": "vlm", "files": [{"name": pdf.name}]})
     batch_id = batch["batch_id"]
+    # 立即打印 batch_id，后续即便上传/轮询中断，也能用 --batch-id 续查避免重复计费。
     print(f"MinerU 批次：{batch_id}", file=sys.stderr, flush=True)
+    # 第 2 步：直接向预签名对象存储 URL 上传 PDF 字节流（不携带 MinerU API Token）。
     with pdf.open("rb") as source:
         request = Request(_https_url(batch["file_urls"][0]), data=source, method="PUT",
                           headers={"Content-Length": str(pdf.stat().st_size)})
@@ -85,9 +88,11 @@ def download(batch_id: str, token: str, output: Path, timeout: int = 300) -> Non
             if result["state"] == "failed":
                 raise ValueError("MinerU 解析失败，请到官方控制台查看该批次。")
             if result["state"] == "done":
+                # 先下载到同目录的临时文件并做 ZIP 完整性校验，全部通过后再原子 rename 发布。
                 with tempfile.TemporaryDirectory(prefix="mineru-download-", dir=output.parent) as temp:
                     stage = Path(temp) / "result.zip"
                     with urlopen(_https_url(result["full_zip_url"]), timeout=90) as response, stage.open("wb") as sink:
+                        # 进行流式复制
                         shutil.copyfileobj(response, sink)
                     with ZipFile(stage) as archive:
                         if not archive.namelist() or archive.testzip() is not None:

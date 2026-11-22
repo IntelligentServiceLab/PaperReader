@@ -72,10 +72,13 @@ def build_multimodal_messages(
         三元组 (messages, allowed_citation_ids, sent_images)。
         对象有可用裁图时直接附带裁图，不重复塞入冗长 HTML；缺裁图时回退原始文本。
     """
+    # allowed_ids 记录本轮所有合法引用编号（直接命中为 E1..En，父块关联对象为 R1..Rm）。
     allowed_ids: list[str] = []
+    # sent_images 记录实际编码发给模型的裁图清单，供调用方审计与展示。
     sent_images: list[dict] = []
     seen_image_paths: set[str] = set()
     text_sections: list[str] = [f"用户问题：{question}"]
+    # image_parts 暂存 (图前说明文字, 本地裁图路径)，最后按顺序拼到多模态 user_content 末尾。
     image_parts: list[tuple[str, Path]] = []
 
     def _register_image(cid: str, kind: str, pdf_pages: list[int], image_info: dict | None) -> bool:
@@ -105,6 +108,7 @@ def build_multimodal_messages(
         })
         return True
 
+    # 1) 整理直接检索命中的证据（evidence）：正文直接给原文，对象优先走裁图、缺图才兜底原文。
     evidence_lines: list[str] = []
     for item in context.get("evidence", []):
         cid = item["citation_id"]
@@ -123,8 +127,10 @@ def build_multimodal_messages(
         if item.get("caption_text"):
             details.append(f"题注：{item['caption_text']}")
         if has_img:
+            # 图、表、公式已有裁图时不再塞冗长 HTML，直接让多模态模型看原图。
             details.append("已附带官方裁图，请直接查看下方对应图片。")
         else:
+            # 仅当 MinerU 偶发缺裁图时，回退原始 LaTeX 或表格 HTML，避免丢失信息。
             fallback = item.get("latex") or item.get("html") or ""
             if fallback:
                 details.append(f"（无可用裁图，原始解析内容）\n{fallback[:2500]}")
@@ -133,6 +139,7 @@ def build_multimodal_messages(
     if evidence_lines:
         text_sections.append("=== 检索命中的证据 ===\n" + "\n\n".join(evidence_lines))
 
+    # 2) 整理展开的正文父块及顺藤摸瓜带出的同父块关联对象（编号 R1、R2...）。
     related_counter = 0
     parent_lines: list[str] = []
     for parent in context.get("parent_contexts", []):
@@ -159,6 +166,7 @@ def build_multimodal_messages(
     if parent_lines:
         text_sections.append("=== 展开的正文父块与关联对象 ===\n" + "\n\n".join(parent_lines))
 
+    # 3) 组装 OpenAI 兼容多模态消息：先放汇总文本，再按“文字标签 + base64 图片”成对附在后面。
     user_content: list[dict] = [{"type": "text", "text": "\n\n".join(text_sections)}]
     for label, path in image_parts:
         user_content.append({"type": "text", "text": label})
@@ -248,9 +256,7 @@ def main() -> None:
     parser.add_argument("--enrichment", type=Path, help="可选的对象语义增强缓存 JSON")
     parser.add_argument("--index-dir", type=Path, help="可选的本地索引持久化目录；存在时直接加载")
     parser.add_argument("--vector", action="store_true", help="启用百炼向量混合检索，可能计费")
-    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="模型配置文件路径，不输出密钥")
-    parser.add_argument("--model", help="显式指定支持视觉输入的回答模型 ID")
-    parser.add_argument("--base-url", help="显式指定回答模型接口地址")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="模型配置文件路径，不输出配置内容")
     parser.add_argument("--k", type=int, default=12, help="各召回通道的候选上限（默认 12）")
     parser.add_argument("--top-k", type=int, default=6, help="入选证据上限（默认 6）")
     parser.add_argument("--max-parents", type=int, default=2, help="最多展开的不重复父块数（默认 2）")
@@ -262,7 +268,7 @@ def main() -> None:
         parser.error("问题不得为空，--k 和 --top-k 必须为正整数。")
 
     try:
-        vlm_key, vlm_url, vlm_model = _resolve_vlm_config(args.env_file, args.model, args.base_url)
+        vlm_key, vlm_url, vlm_model = _resolve_vlm_config(args.env_file)
     except ValueError as error:
         parser.error(str(error))
 
@@ -321,7 +327,7 @@ def main() -> None:
         max_parents=args.max_parents,
         max_images=args.max_images,
     )
-    print(f"将把检索文本和最多 {args.max_images} 张官方裁图发给回答模型 {vlm_model}，可能计费。", file=sys.stderr)
+    print(f"将把检索文本和最多 {args.max_images} 张官方裁图发给 .env 中配置的回答模型，可能计费。", file=sys.stderr)
     try:
         with OpenAI(api_key=vlm_key, base_url=vlm_url, timeout=120.0, max_retries=0) as vlm_client:
             result = answer_question(args.query, context, make_vlm_answerer(vlm_client, vlm_model))

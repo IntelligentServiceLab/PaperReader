@@ -72,6 +72,7 @@ class VisualIndex:
         """
         index_dir = index_dir.resolve()
         index_dir.mkdir(parents=True, exist_ok=True)
+        # 将父块存储展开为纯字典，方便与索引文档一起落盘为单份 index_meta.json。
         serialized_parents: dict[str, dict] | None = None
         if self.parents is not None:
             parent_ids = list(self.parents.yield_keys())
@@ -93,6 +94,7 @@ class VisualIndex:
         (index_dir / "index_meta.json").write_text(
             json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        # 向量索引单独存为 vectors.json；后续切换 Qdrant 时只需替换这里的存储后端。
         if self._vectors is not None:
             self._vectors.dump(str(index_dir / "vectors.json"))
 
@@ -114,6 +116,7 @@ class VisualIndex:
 
         index_dir = index_dir.resolve()
         meta = json.loads((index_dir / "index_meta.json").read_text(encoding="utf-8-sig"))
+        # 跳过 __init__（避免重复切块与重算文档向量），直接从落盘元数据还原对象状态。
         instance = cls.__new__(cls)
         instance.paper_id = meta["paper_id"]
         instance._result = result
@@ -123,6 +126,7 @@ class VisualIndex:
             for item in meta["documents"]
         ]
         instance._document_count = len(instance._documents)
+        # BM25 建索引极快（毫秒级离线），直接从恢复的文档列表在内存中重建。
         instance._bm25 = BM25Search(instance._documents)
         raw_parents = meta.get("parents")
         if raw_parents is not None:
@@ -134,6 +138,7 @@ class VisualIndex:
             instance.parents = store
         else:
             instance.parents = None
+        # 复用已持久化的向量文件，加载过程不会调用 embed_documents。
         vectors_path = index_dir / "vectors.json"
         if embeddings is not None and vectors_path.is_file():
             instance._vectors = InMemoryVectorStore.load(str(vectors_path), embeddings)

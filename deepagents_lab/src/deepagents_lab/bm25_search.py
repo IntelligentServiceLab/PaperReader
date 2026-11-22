@@ -31,22 +31,26 @@ class BM25Search:
 
     def __init__(self, children: list[Document]) -> None:
         self._children = list(children)
+        # 对每条子块正文分词，构建 BM25 语料库；同时缓存每条的词集合用于快速过滤零命中。
         corpus = [_tokenize(child.page_content) for child in self._children]
         self._terms = [set(tokens) for tokens in corpus]
         self._index = BM25Okapi(corpus) if any(corpus) else None
 
     def search(self, query: str, k: int = 3) -> list[tuple[Document, float]]:
         """返回至多 k 条命中；没有匹配词时返回空列表。"""
+        # 查询词去重并保持原序，避免重复词放大得分。
         terms = list(dict.fromkeys(_tokenize(query)))
         if self._index is None or not terms or k <= 0:
             return []
 
         scores = self._index.get_scores(terms)
         query_terms = set(terms)
+        # 只保留至少命中 1 个查询词的子块（避免 BM25 对完全不相关文档返回 0 分占位）。
         matched = [
             i for i, tokens in enumerate(self._terms)
             if not query_terms.isdisjoint(tokens)
         ]
+        # 按 BM25 分数从高到低排序，截取前 k 条。
         matched.sort(key=lambda i: -scores[i])
 
         return [(self._children[i], float(scores[i])) for i in matched[:k]]

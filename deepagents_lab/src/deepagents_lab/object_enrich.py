@@ -58,6 +58,7 @@ def _collect_context_windows(document: MinerUDocument, window: int = 2) -> dict[
     section = "篇首正文"
     sections: list[str] = []
     previews: list[str] = []
+    # 第 1 遍扫描：按阅读顺序追踪每个块所属的章节标题，并生成简短预览文本。
     for block in document.blocks:
         if block.get("type") == "text" and block.get("text_level", 0) > 0:
             heading = (block.get("text") or "").strip()
@@ -66,6 +67,8 @@ def _collect_context_windows(document: MinerUDocument, window: int = 2) -> dict[
         sections.append(section)
         previews.append(_block_preview(block))
 
+    # 第 2 遍扫描：只为图、表、公式截取前后各 window 个非空块的预览。
+    # 即使 MinerU 漏把“图 3 / 表 1”绑进 caption，只要它落在相邻正文块里，模型也能从窗口看到。
     windows: dict[str, dict] = {}
     for index, block in enumerate(document.blocks):
         if block.get("type") not in ("image", "table", "equation"):
@@ -203,6 +206,7 @@ def enrich_objects(
 
     cache_path = cache_path.resolve()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+    # 缓存已存在时直接载入，后续循环会自动跳过已生成过摘要的对象，实现断点续跑。
     if cache_path.is_file():
         payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
         if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
@@ -216,11 +220,14 @@ def enrich_objects(
 
     for record in iter_objects(document, kinds=kinds):
         block_id = record["source_block_id"]
+        # 已有非空摘要的对象直接跳过，不重复消耗 VLM 费用。
         if block_id in items and (items[block_id].get("summary") or "").strip():
             continue
+        # limit 用于小批量试跑（例如 --limit 2），达到配额后立即停止。
         if limit is not None and added >= limit:
             break
 
+        # 优先使用 MinerU 官方裁图；偶发无裁图时 summarizer 会自动回退到原始 HTML/LaTeX。
         image_path = document.asset(record.get("image_path"))
         context = windows.get(block_id, {"section": "篇首正文", "before": [], "after": []})
         summary = summarizer(record, image_path, context).strip()
@@ -241,22 +248,19 @@ def enrich_objects(
     return load_enrichment_cache(cache_path)
 
 
-def _resolve_vlm_config(env_file: Path, model_arg: str | None, base_url_arg: str | None) -> tuple[str, str, str]:
-    """从 .env 与命令行参数解析视觉模型凭证，不打印密钥。
+def _resolve_vlm_config(env_file: Path) -> tuple[str, str, str]:
+    """仅从 .env 读取视觉/对话模型配置，不打印或暴露任何配置值。
 
     参数：
         env_file：项目 .env 配置文件路径。
-        model_arg：命令行显式指定的模型名，优先于环境变量。
-        base_url_arg：命令行显式指定的接口地址，优先于环境变量。
     """
     config = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
-    for prefix in ("VLM", "DASHSCOPE", "DEEPSEEK", "LLM", "OPENAI"):
-        api_key = config.get(f"{prefix}_API_KEY")
-        base_url = base_url_arg or config.get(f"{prefix}_BASE_URL")
-        model = model_arg or config.get(f"{prefix}_MODEL") or config.get("MODEL_ID")
-        if api_key and base_url and model:
-            return api_key, base_url, model
-    raise ValueError("未在配置中找到完整的视觉模型 API_KEY / BASE_URL / MODEL。")
+    api_key = config.get("OPENAI_API_KEY")
+    base_url = config.get("OPENAI_BASE_URL")
+    model = config.get("MODEL_ID")
+    if api_key and base_url and model:
+        return api_key, base_url, model
+    raise ValueError("请在 .env 中配置 OPENAI_API_KEY、OPENAI_BASE_URL 和 MODEL_ID。")
 
 
 def main() -> None:
@@ -264,20 +268,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mineru", type=Path, required=True, help="已解包的 MinerU 结果目录")
     parser.add_argument("--output", type=Path, required=True, help="增强缓存 JSON 路径（已存在则断点续跑）")
-    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="模型配置文件路径，不输出密钥")
-    parser.add_argument("--model", help="显式指定支持视觉输入的模型 ID")
-    parser.add_argument("--base-url", help="显式指定 OpenAI 兼容接口地址")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="模型配置文件路径，不输出配置内容")
     parser.add_argument("--window", type=int, default=2, help="前后各附带的相邻块数量（默认 2）")
     parser.add_argument("--limit", type=int, help="本次最多新增强的对象条数，用于先小批量试跑")
     args = parser.parse_args()
 
     try:
-        api_key, base_url, model = _resolve_vlm_config(args.env_file, args.model, args.base_url)
+        api_key, base_url, model = _resolve_vlm_config(args.env_file)
     except ValueError as error:
         parser.error(str(error))
 
     document = MinerUDocument(args.mineru)
-    print(f"将把 MinerU 裁图及前后相邻文本发给视觉模型 {model}，可能计费。", file=sys.stderr)
+    print("将把 MinerU 裁图及前后相邻文本发给 .env 中配置的视觉模型，可能计费。", file=sys.stderr)
     try:
         with OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=0) as client:
             summaries = enrich_objects(

@@ -39,7 +39,9 @@ def build_answer_context(
     # selected 保留统一排名；回查和附件检查只在截取后执行。
     selected = fused_hits[:top_k]
     evidence = []
+    # remaining_images 控制本轮发给模型的总裁图预算：优先保障直接检索命中的对象。
     remaining_images = max_images
+    # seen_image_ids 记录已分配过裁图的对象 ID，避免后面父块展开时重复送同一张图。
     seen_image_ids: set[str] = set()
 
     for position, (doc, score, ranks) in enumerate(selected, start=1):
@@ -58,6 +60,7 @@ def build_answer_context(
         elif kind in ("figure", "table", "formula"):
             if visual_index is None:
                 raise ValueError("回查对象需要对应的索引。")
+            # 只有类型在 image_kinds 中且尚有图片预算时，才解析本地裁图路径。
             want_image = kind in image_kinds and remaining_images > 0
             item = visual_index.resolve(meta["child_id"], include_image=want_image)
             if item.get("image"):
@@ -70,6 +73,7 @@ def build_answer_context(
             "kind": kind,
             "child_id": meta["child_id"],
             "parent_id": meta.get("parent_id"),
+            # citation_id 按融合排名从 E1 开始编号，供回答模型标注出处并由程序校验。
             "citation_id": f"E{position}",
             "rrf_score": score,
             "ranks": ranks.copy(),
@@ -93,7 +97,8 @@ def build_answer_context(
         for parent_id, parent in fetch_parent_contexts(parents, context_children):
             object_ids = list(parent.metadata.get("object_child_ids", []))
             related_objects = []
-            # 顺藤摸瓜带出同父块下的关联对象，优先补齐未直接命中的裁图。
+            # 顺藤摸瓜核心：如果正文父块命中了（例如正文写了“如图 3 所示”），
+            # 把挂在同一父块下的未命中图/表/公式一并带出来，用剩余图片预算附带裁图。
             if visual_index is not None:
                 for object_id in object_ids:
                     if object_id in seen_image_ids:
