@@ -75,10 +75,10 @@ def _normalize_v2_block(page_idx: int, raw: dict) -> dict:
             return {**base, "type": "ref_text", "text": text}
         return {**base, "type": "text", "text": text, "text_level": 0}
 
-    if raw_type == "image":
+    if raw_type in ("image", "chart"):
         img_path = (content.get("image_source") or {}).get("path")
-        caption = _flatten_spans(content.get("image_caption"))
-        footnote = _flatten_spans(content.get("image_footnote"))
+        caption = _flatten_spans(content.get(f"{raw_type}_caption"))
+        footnote = _flatten_spans(content.get(f"{raw_type}_footnote"))
         return {
             **base,
             "type": "image",
@@ -194,7 +194,9 @@ def unpack_result(zip_path: Path, output: Path) -> MinerUDocument:
     output = output.resolve()
     if output.exists():
         raise FileExistsError(f"结果目录已存在：{output}")
-    with tempfile.TemporaryDirectory(prefix="mineru-", dir=output.parent) as temp:
+    with tempfile.TemporaryDirectory(
+        prefix="mineru-", dir=output.parent, ignore_cleanup_errors=True
+    ) as temp:
         stage = Path(temp).resolve() / "result"
         stage.mkdir()
         with ZipFile(zip_path) as archive:

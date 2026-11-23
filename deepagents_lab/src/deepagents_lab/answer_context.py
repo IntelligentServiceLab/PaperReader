@@ -54,7 +54,8 @@ def build_answer_context(
                 "sources": [source.copy() for source in meta["sources"]],
             }
             if kind == "text":
-                item.update(section=meta["section"], text=doc.page_content)
+                # 优先取 raw_text 还原干净原文，避免把检索用的章节前缀重复展示给回答器。
+                item.update(section=meta["section"], text=meta.get("raw_text", doc.page_content))
             else:
                 item["latex"] = doc.page_content
         elif kind in ("figure", "table", "formula"):

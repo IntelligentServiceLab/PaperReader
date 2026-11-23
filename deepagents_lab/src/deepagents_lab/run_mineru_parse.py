@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
+import httpx
+
 BASE = "https://mineru.net/api/v4"
 
 
@@ -60,11 +62,9 @@ def submit(pdf: Path, token: str) -> str:
     # 立即打印 batch_id，后续即便上传/轮询中断，也能用 --batch-id 续查避免重复计费。
     print(f"MinerU 批次：{batch_id}", file=sys.stderr, flush=True)
     # 第 2 步：直接向预签名对象存储 URL 上传 PDF 字节流（不携带 MinerU API Token）。
-    with pdf.open("rb") as source:
-        request = Request(_https_url(batch["file_urls"][0]), data=source, method="PUT",
-                          headers={"Content-Length": str(pdf.stat().st_size)})
-        with urlopen(request, timeout=90):
-            pass
+    # 使用 httpx.put 发送原始字节，避免标准库 urllib 附加不兼容的流式头导致 OSS 403。
+    response = httpx.put(_https_url(batch["file_urls"][0]), content=pdf.read_bytes(), timeout=90.0)
+    response.raise_for_status()
     return batch_id
 
 
@@ -89,7 +89,9 @@ def download(batch_id: str, token: str, output: Path, timeout: int = 300) -> Non
                 raise ValueError("MinerU 解析失败，请到官方控制台查看该批次。")
             if result["state"] == "done":
                 # 先下载到同目录的临时文件并做 ZIP 完整性校验，全部通过后再原子 rename 发布。
-                with tempfile.TemporaryDirectory(prefix="mineru-download-", dir=output.parent) as temp:
+                with tempfile.TemporaryDirectory(
+                    prefix="mineru-download-", dir=output.parent, ignore_cleanup_errors=True
+                ) as temp:
                     stage = Path(temp) / "result.zip"
                     with urlopen(_https_url(result["full_zip_url"]), timeout=90) as response, stage.open("wb") as sink:
                         # 进行流式复制
@@ -133,7 +135,7 @@ def main() -> None:
         download(batch_id, token, args.output, args.timeout)
     except TimeoutError as error:
         parser.exit(1, f"{error}\n")
-    except (URLError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+    except (URLError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
         # 避免异常展开预签名 URL、请求正文或密钥。
         parser.exit(1, f"MinerU 请求或保存失败：{type(error).__name__}。若已有批次 ID，请先查询该批次。\n")
     print(f"已保存 MinerU 结果：{args.output.resolve()}")

@@ -12,9 +12,24 @@ from langchain_core.stores import InMemoryStore
 from .bm25_search import BM25Search
 from .hybrid_search import search_hybrid
 from .mineru import MinerUDocument
-from .object_catalog import VisualKind, iter_objects
+from .object_extract import VisualKind, iter_objects
 from .parent_chlid import attach_object_children, build_parent_child
 from .vector_search import build_vector_store
+
+
+def _text_child_for_index(child: Document) -> Document:
+    """为正文子块构建索引副本，将有效章节名拼入检索文本并保留原始正文。
+
+    参数：
+        child：build_parent_child() 产出的原始正文子块，不会被原地修改。
+    """
+    section = (child.metadata.get("section") or "").strip()
+    meta = {**child.metadata, "kind": "text"}
+    if section and section != "篇首正文":
+        # 仅在索引文本前附加章节上下文，同时把干净原文留在 raw_text 供回答展示。
+        meta["raw_text"] = child.page_content
+        return Document(page_content=f"[章节：{section}]\n{child.page_content}", metadata=meta)
+    return Document(page_content=child.page_content, metadata=meta)
 
 
 class VisualIndex:
@@ -38,8 +53,7 @@ class VisualIndex:
         self._result = result
         self._entries: dict[str, dict] = {}
         self.parents = parents
-        documents = [Document(page_content=child.page_content, metadata={**child.metadata, "kind": "text"})
-                     for child in (text_children or [])]
+        documents = [_text_child_for_index(child) for child in (text_children or [])]
         objects = []
         for record in iter_objects(result):
             kind = record["kind"]

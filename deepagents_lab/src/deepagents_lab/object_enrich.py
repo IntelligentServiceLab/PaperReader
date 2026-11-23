@@ -13,7 +13,7 @@ from dotenv import dotenv_values
 from openai import APIError, OpenAI
 
 from .mineru import MinerUDocument
-from .object_catalog import VisualKind, iter_objects
+from .object_extract import VisualKind, iter_objects
 
 _SYSTEM_PROMPT = (
     "你是论文检索索引助手。请根据给定的论文对象（官方裁图或原始文本）及其紧邻前后文，"

@@ -235,6 +235,7 @@ def attach_object_children(
         else:
             # 落在章节首尾或父块边界时，退化为同章节内阅读下标距离最近的父块。
             obj_section = block_sections.get(sources[0]["source_block_id"])
+            # 筛出同章节的父块
             same_section = [
                 pid for pid in ranges
                 if parent_sections.get(pid) == obj_section
