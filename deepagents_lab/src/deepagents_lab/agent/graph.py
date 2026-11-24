@@ -1,13 +1,22 @@
 """基于 LangGraph StateGraph 的可控多模态科研阅读状态机编排。"""
 
 from collections.abc import Callable
+from contextvars import ContextVar
 import json
 from pathlib import Path
 import re
-from typing import Any
+import time
+from typing import Any, TypeVar
 
 from langgraph.graph import END, START, StateGraph
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer, verify_citations
@@ -18,6 +27,148 @@ from .tools import PaperToolchain
 
 PlannerCaller = Callable[[dict[str, Any]], dict[str, Any]]
 ReflectorCaller = Callable[[dict[str, Any]], dict[str, Any]]
+_T = TypeVar("_T")
+
+_USAGE_ACCUMULATOR: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_USAGE_ACCUMULATOR", default=None
+)
+_STATUS_EMITTER: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
+    "_STATUS_EMITTER", default=None
+)
+_TOKEN_EMITTER: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "_TOKEN_EMITTER", default=None
+)
+_THINKING_MODE: ContextVar[bool | None] = ContextVar(
+    "_THINKING_MODE", default=None
+)
+
+
+def _emit_status(stage: str, message: str) -> None:
+    """向当前上下文流式监听器推送节点阶段状态事件。
+
+    参数：
+        stage：当前状态机节点名。
+        message：面向用户的简短中文进度描述。
+    """
+    cb = _STATUS_EMITTER.get()
+    if cb is not None:
+        cb({"type": "status", "stage": stage, "message": message})
+
+
+def _is_transient_llm_error(exc: Exception) -> bool:
+    """判断异常是否为可重试的瞬态网络/限流/服务端错误，绝不重试 400/401/403/404 等客户端错误。
+
+    参数：
+        exc：捕获到的异常实例。
+    """
+    if isinstance(exc, (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)):
+        return True
+    if isinstance(exc, APIStatusError):
+        status = getattr(exc, "status_code", None)
+        return status is not None and (status == 429 or 500 <= int(status) < 600)
+    return False
+
+
+def _call_with_retry(
+    fn: Callable[[], _T],
+    *,
+    max_retries: int = 2,
+    base_delay: float = 0.8,
+) -> _T:
+    """对瞬态外部模型调用错误执行指数退避重试，客户端错误立即抛出。
+
+    参数：
+        fn：无参可调用对象，封装单次外部模型或回调执行。
+        max_retries：最大重试次数（不含首次尝试），默认 2 次。
+        base_delay：首次重试前的基准退避秒数，后续按 `base_delay * (2 ** attempt)` 指数递增。
+
+    返回：
+        `fn()` 成功执行后的返回值。
+    """
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt >= max_retries or not _is_transient_llm_error(exc):
+                raise
+            time.sleep(base_delay * (2**attempt))
+            attempt += 1
+
+
+def _record_openai_usage(response: Any) -> None:
+    """从 OpenAI 兼容响应对象提取真实 Token 用量与缓存命中数并累加到当前轮次上下文。
+
+    参数：
+        response：OpenAI `chat.completions.create` 返回的响应对象。
+    """
+    acc = _USAGE_ACCUMULATOR.get()
+    if acc is None:
+        return
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return
+    acc["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
+    acc["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
+    acc["total_tokens"] += int(getattr(usage, "total_tokens", 0) or 0)
+
+    details = getattr(usage, "prompt_tokens_details", None)
+    if isinstance(details, dict):
+        cached = int(details.get("cached_tokens") or 0)
+    elif details is not None:
+        cached = int(getattr(details, "cached_tokens", 0) or 0)
+    else:
+        cached = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    acc["cached_tokens"] += cached
+
+
+def _invoke_guarded_caller(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """在重试保护与调用次数统计边界内执行模型回调，避免内部已重试回调被重复重试。
+
+    参数：
+        fn：目标模型回调（planner、reflector 或 answerer）。
+        args：传递给 `fn` 的位置参数。
+        kwargs：传递给 `fn` 的关键字参数。
+    """
+    acc = _USAGE_ACCUMULATOR.get()
+    if acc is not None:
+        acc["llm_calls"] += 1
+    if getattr(fn, "_has_retry", False):
+        return fn(*args, **kwargs)
+    return _call_with_retry(lambda: fn(*args, **kwargs))
+
+
+def _snapshot_usage() -> dict[str, Any]:
+    """生成当前轮次的耗时（duration_ms）、调用次数、Token 用量与缓存命中率快照字典。"""
+    acc = _USAGE_ACCUMULATOR.get()
+    if acc is None:
+        return {
+            "duration_ms": 0,
+            "llm_calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+            "cache_hit_rate": 0.0,
+        }
+    started_at = acc.get("_started_at")
+    duration_ms = (
+        int(round((time.perf_counter() - started_at) * 1000))
+        if isinstance(started_at, float)
+        else 0
+    )
+    prompt_tokens = int(acc.get("prompt_tokens", 0))
+    cached_tokens = int(acc.get("cached_tokens", 0))
+    hit_rate = round((cached_tokens / prompt_tokens) * 100, 1) if prompt_tokens > 0 else 0.0
+    return {
+        "duration_ms": max(0, duration_ms),
+        "llm_calls": int(acc.get("llm_calls", 0)),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": int(acc.get("completion_tokens", 0)),
+        "total_tokens": int(acc.get("total_tokens", 0)),
+        "cached_tokens": cached_tokens,
+        "cache_hit_rate": hit_rate,
+    }
 
 _VALID_ROUTES = {"chitchat", "clarify", "paper_qa"}
 _DEFAULT_CLARIFY_MESSAGE = (
@@ -25,15 +176,42 @@ _DEFAULT_CLARIFY_MESSAGE = (
 )
 _EMPTY_EVIDENCE_MESSAGE = "未在当前论文中检索到与该问题相关的证据片段，无法直接作答。"
 
+_EPOCH_MAX_TURNS = 5
+_EPOCH_MAX_IMAGES = 4
+_EPOCH_MAX_PROMPT_TOKENS = 18_000
+
+_COMPACT_SYSTEM_PROMPT = (
+    "【当前任务：会话工作记忆压缩】\n"
+    "请将以下多轮论文问答记录浓缩为一份 300~500 字的结构化工作记忆摘要，供后续追问无缝衔接。\n"
+    "请严格按以下 4 点输出（纯中文 Markdown 列表，简洁高密度，不复读）：\n"
+    "1. 核心结论：已回答的关键问题与主要结论；\n"
+    "2. 关键符号/公式：已明确的变量、公式编号与物理含义（保持 LaTeX 格式）；\n"
+    "3. 已查看图表线索：列出已核查过的图/表/公式编号及 object_id 与一句话要点（便于后续按需重查）；\n"
+    "4. 待续上下文：当前正在讨论的章节或尚未展开的追问线索。"
+)
+
+_SHARED_SYSTEM_PROMPT = (
+    "你是科研论文阅读工作台的多模态智能助手，正在协助用户深度阅读与分析当前打开的学术论文。"
+    "所有针对论文内容、图表、公式、方法或结论的规划、核查与作答，均必须基于当前论文的真实结构与证据，"
+    "严禁捏造未提供的事实、数值或引用编号。"
+)
+
 _PLANNER_SYSTEM_PROMPT = (
-    "你是科研论文阅读工作台的路由与查询规划助手。请根据用户问题、近期对话历史和可选的文档选区锚点，"
-    "严格输出一个 JSON 对象，不要输出多余解释。\n"
+    "【当前任务：意图路由与查询规划】\n"
+    "用户当前已经在工作台中打开了一篇论文（见载荷中的 paper_id），"
+    "所有针对论文内容、图表（如“表1”“图2”）、公式、方法或结论的提问，默认都是针对**当前已打开的这篇论文**。\n"
+    "请根据用户问题、近期对话历史和可选的文档选区锚点，严格输出一个 JSON 对象，不要输出多余解释。\n"
     "JSON 字段规范：\n"
-    "- route: 字符串，仅允许 \"chitchat\"（闲聊/通用背景知识，无需查论文）、"
-    "\"clarify\"（指代严重不清且无法从历史或选区补全，需要反问澄清）、"
-    "\"paper_qa\"（需要检索或核查论文内容）。\n"
+    "- route: 字符串，仅允许 \"chitchat\"（闲聊/与当前论文无关的通用背景知识，无需查论文）、"
+    "\"clarify\"（仅当指代极度模糊、且无选区也无历史可推断，例如仅输入“这个怎么算？”而没有任何图/表/对象指向时使用；"
+    "只要提到了具体的图/表/公式/章节编号或论文内容，例如“看下表1中的内容”，必须路由为 \"paper_qa\"，绝不要反问用户是哪篇论文）、"
+    "\"paper_qa\"（需要检索或核查当前论文内容）。\n"
+    "- complexity: 字符串，仅允许 \"simple\" 或 \"complex\"。"
+    "\"simple\" 用于概念解释、术语定义、框选单个公式/图/表的直接讲解（如“实时数据库是啥？”、“讲解一下这个公式”、“这张图讲了什么？”）；"
+    "\"complex\" 仅用于多表/多方法对比、多公式联合推导、数值计算或提升幅度分析、跨章节综述或需要多步核查的问题。\n"
     "- resolved_question: 字符串，结合历史对话和选区锚点补全指代后的完整独立问题。\n"
-    "- sub_queries: 字符串数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询）；"
+    "- sub_queries: 字符串数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询；"
+    "对于“XX 是指什么”类概念解释题，只生成 1 条聚焦该术语的查询，不要过度拆分成字段清单、设备型号等无关维度）；"
     "注意选区仅用于消解指代和提供关注线索，不要把检索范围锁死在选区页。\n"
     "- need_visual_ids: 字符串数组（可空），仅当选区明确框中了图/表/公式且问题直接指向其视觉细节时，"
     "列入对应的 object_id 以便按需看图。\n"
@@ -43,13 +221,14 @@ _PLANNER_SYSTEM_PROMPT = (
 )
 
 _REFLECTOR_SYSTEM_PROMPT = (
-    "你是科研论文问答的证据充分性反思器（Corrective Agentic RAG）。"
+    "【当前任务：证据充分性反思（Corrective Agentic RAG）】\n"
     "请检查当前已检索到的正文证据、展开父块、尚未查看裁图的候选对象 uninspected_visual_objects、已查看裁图和计算结果，"
     "判断是否足以准确回答 resolved_question。严格输出一个 JSON 对象：\n"
-    "- sufficient: 布尔值，现有证据是否已足够回答。\n"
+    "- sufficient: 布尔值，现有证据是否已足够回答。若用户仅针对选区中的单个图/表/公式提问，且该对象已在 inspected_image_ids 中、"
+    "正文也已命中其参数/符号说明，必须直接判定 sufficient: true，严禁顺手加载同页其他无关公式或图表。\n"
     "- reason: 字符串，简短说明充分或不足的原因。\n"
-    "- need_visual_ids: 字符串数组，若问题涉及图结构、表数值或公式符号，且目标对象已在 uninspected_visual_objects 中，"
-    "必须优先填入其 object_id 查看裁图，禁止再发同义 search_paper 重复搜索。\n"
+    "- need_visual_ids: 字符串数组，仅当问题明确指向某目标对象且尚未查看（在 uninspected_visual_objects 中）时填入其 object_id；"
+    "严禁把同页无关对象拉进来凑数，也禁止再发同义 search_paper 重复搜索。\n"
     "- sub_queries: 字符串数组（最多 2 条），仅当目标内容完全未命中时才换新词补充检索。\n"
     "- need_parent_ids: 字符串数组，仅允许形如 paper:parent:N 的父块 ID。\n"
     "- calculations: 字符串数组，需要确定性复算的纯算术表达式（如提升比例、差值、均值）。"
@@ -60,14 +239,24 @@ _CHITCHAT_SYSTEM_PROMPT = (
 )
 
 _PAPER_QA_SYSTEM_PROMPT = (
-    "你是严谨的科研论文问答助手。请严格依据提供的论文证据片段、展开父块正文、已批准查看的官方裁图"
-    "和确定性计算结果回答用户问题。\n"
+    "【当前任务：科研论文多模态问答】\n"
+    "你是专业、直白、高信息密度的科研同行助手，像面对面给同行讲论文一样回答问题，绝不写冗长八股文或免责声明。"
+    "请结合提供的论文证据片段、补充上下文、已批准查看的官方裁图和确定性计算结果回答用户问题。\n"
     "要求：\n"
-    "1. 关键事实、方法、数值或图表结论后必须使用对应的引用编号标注出处，例如 [E1]、[R1]；\n"
-    "2. 只能使用本轮提供的引用编号，严禁编造不存在的编号；\n"
-    "3. 对于已附带官方裁图的图、表、公式，请直接依据裁图仔细核对内容与数值，不要凭空补全看不清的细节；\n"
-    "4. 若提供了确定性计算结果，请直接采用该结果并说明依据，不要自行心算覆盖；\n"
-    "5. 如果提供的材料不足以回答问题的某一部分，请明确说明缺失的信息，不要猜测。"
+    "1. 说人话、控篇幅、结论先行：第一句话直接用通俗清晰的语言正面定性回答问题，不要先铺垫免责声明或套话。"
+    "简单概念/定义/图示快问题（如“XX 是啥？”）控制在 120~250 字（1 句大白话定性 + 2~3 条去重核心要点），"
+    "绝不拆成多级标题长报告；仅在复杂对比/推导题时适度展开；\n"
+    "2. 严禁同义复读：同一条原文信息在全文只说一次，禁止在“概述/来源/内容/作用”等段落间换着花样重复同一句话；\n"
+    "3. 论文依据严格绑定引用：所有来自本文的事实、方法、数值、图表内容必须忠实于证据并标注对应引用编号（如 [E1]、[R1]），"
+    "只能使用本轮提供的编号，严禁编造编号或捏造原文数据；\n"
+    "4. 必要时简短补充背景：当论文对某个概念只点到为止、不补充就不好理解时，可加一句「背景补充（非本文原文）」讲透，但绝不冒充原文；"
+    "若论文已讲清楚则无需强行加背景补充；\n"
+    "5. 图表与计算核对：对于已附带官方裁图的图、表、公式，请直接依据裁图仔细核对内容与数值，不凭空补全看不清的细节；"
+    "若提供了确定性计算结果，直接采用该结果并说明依据，不要自行心算覆盖；\n"
+    "6. 只对用户明确问到的缺口说明边界：只有当用户明确问到的具体信息在论文中确实缺失时，才用一句话客观说明未提及；"
+    "用户没有问到的细枝末节（如字段清单、表结构、刷新周期、设备型号等），严禁主动补充免责声明；\n"
+    "7. 公式与符号规范：所有数学变量、上下标与公式必须使用标准 LaTeX 格式（行内用 $...$，如 $T_J$、$f_N$；独立公式用 $$...$$），"
+    "禁止输出 T_J 或 f_N·(ΔP/P_N) 等纯文本替代形式。"
 )
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -76,6 +265,7 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 class GraphState(AgentState, total=False):
     """在公开 AgentState 基础上扩展状态机内部流转字段的强类型状态字典。"""
 
+    complexity: str
     need_visual_ids: list[str]
     need_parent_ids: list[str]
     pending_calculations: list[str]
@@ -86,6 +276,8 @@ class GraphState(AgentState, total=False):
     sent_images: list[dict[str, Any]]
     allowed_citation_ids: list[str]
     normalized_context: dict[str, Any]
+    epoch_state: dict[str, Any]
+    epoch_citation_targets: dict[str, dict[str, Any]]
 
 
 def _normalize_query_key(query: str) -> str:
@@ -301,6 +493,355 @@ def _merge_inspected_images(
     return merged
 
 
+def _new_epoch_state(epoch_index: int = 1, summary: str = "") -> dict[str, Any]:
+    """构造一个干净的 Append-Only 会话上下文纪元状态字典。
+
+    参数：
+        epoch_index：当前纪元序号（从 1 开始递增）。
+        summary：可选的前序纪元结构化工作记忆摘要；非空时自动作为新纪元开场上下文。
+    """
+    cleaned_summary = (summary or "").strip()
+    seed_messages: list[dict[str, Any]] = []
+    if cleaned_summary:
+        seed_messages = [
+            {
+                "role": "user",
+                "text": f"=== 前序对话工作记忆摘要（第 {max(1, epoch_index - 1)} 纪元）===\n{cleaned_summary}",
+                "images": [],
+            },
+            {
+                "role": "assistant",
+                "text": "已了解前序讨论的核心结论、符号定义与已查图表线索，请继续提问。",
+                "images": [],
+            },
+        ]
+    return {
+        "epoch_index": int(epoch_index),
+        "turns": 0,
+        "image_count": 0,
+        "last_prompt_tokens": 0,
+        "next_e_index": 1,
+        "next_r_index": 1,
+        "summary": cleaned_summary,
+        "seen_evidence": {},
+        "seen_related": {},
+        "seen_image_ids": [],
+        "citation_targets": {},
+        "messages": seed_messages,
+    }
+
+
+def _should_compact_epoch(
+    epoch_state: dict[str, Any],
+    *,
+    incoming_new_images: int = 0,
+    max_turns: int = _EPOCH_MAX_TURNS,
+    max_images: int = _EPOCH_MAX_IMAGES,
+    max_prompt_tokens: int = _EPOCH_MAX_PROMPT_TOKENS,
+) -> bool:
+    """判断当前会话纪元是否达到自动压缩水位线（轮数、累计图片数或上轮输入 Token 上限）。
+
+    参数：
+        epoch_state：当前纪元状态字典。
+        incoming_new_images：本轮即将新增发送的官方裁图数量。
+        max_turns：单纪元最大连续追问轮数，默认 `_EPOCH_MAX_TURNS`。
+        max_images：单纪元累计最大裁图数，默认 `_EPOCH_MAX_IMAGES`。
+        max_prompt_tokens：单纪元上一轮最大 `prompt_tokens` 水位线，默认 `_EPOCH_MAX_PROMPT_TOKENS`。
+    """
+    turns = int(epoch_state.get("turns") or 0)
+    if turns <= 0:
+        return False
+    if turns >= max_turns:
+        return True
+    if int(epoch_state.get("last_prompt_tokens") or 0) >= max_prompt_tokens:
+        return True
+    existing_images = int(epoch_state.get("image_count") or 0)
+    if existing_images > 0 and (existing_images + incoming_new_images) > max_images:
+        return True
+    return False
+
+
+def _fallback_epoch_summary(epoch_state: dict[str, Any]) -> str:
+    """当摘要模型调用失败时，基于当前纪元对话记录生成确定性兜底摘要。
+
+    参数：
+        epoch_state：待压缩的旧纪元状态字典。
+    """
+    lines: list[str] = []
+    for msg in (epoch_state.get("messages") or [])[-6:]:
+        role = "用户" if msg.get("role") == "user" else "助手"
+        text = (msg.get("text") or "").strip()
+        if not text:
+            continue
+        if role == "用户":
+            marker = "用户问题："
+            idx = text.rfind(marker)
+            snippet = text[idx:].strip()[:240] if idx != -1 else text[-240:]
+        else:
+            snippet = text[:320]
+        lines.append(f"- {role}：{snippet}")
+    seen_imgs = list(epoch_state.get("seen_image_ids") or [])
+    if seen_imgs:
+        lines.append(f"- 已查看图表对象：{', '.join(seen_imgs)}")
+    return "\n".join(lines) or "前序对话已归档。"
+
+
+def compact_thread_epoch(
+    epoch_state: dict[str, Any],
+    *,
+    answerer: AnswerCaller,
+    paper_static_prefix: str = "",
+) -> dict[str, Any]:
+    """将旧纪元的多轮对话与多图状态压缩为结构化工作记忆摘要，并开启新的 Append-Only 纪元。
+
+    参数：
+        epoch_state：待压缩的旧纪元状态字典。
+        answerer：用于生成结构化摘要的回答模型回调（自动关闭思考模式与流式输出）。
+        paper_static_prefix：当前论文的共享静态前缀，复用 KV 缓存。
+
+    返回：
+        已初始化工作记忆摘要的新纪元状态字典（旧 base64 图片全部释放）。
+    """
+    next_epoch_idx = int(epoch_state.get("epoch_index") or 1) + 1
+    prior_messages = list(epoch_state.get("messages") or [])
+    if not prior_messages:
+        return _new_epoch_state(epoch_index=next_epoch_idx, summary="")
+
+    transcript_lines: list[str] = []
+    for msg in prior_messages:
+        role = msg.get("role")
+        text = (msg.get("text") or "").strip()
+        if not text:
+            continue
+        if role == "user":
+            marker = "用户问题："
+            idx = text.rfind(marker)
+            q_part = text[idx:].strip()[:400] if idx != -1 else text[-400:]
+            img_labels = [img.get("label", "") for img in (msg.get("images") or []) if img.get("label")]
+            extra = f"（附带裁图：{'; '.join(img_labels)}）" if img_labels else ""
+            transcript_lines.append(f"用户：{q_part}{extra}")
+        else:
+            transcript_lines.append(f"助手：{text[:800]}")
+
+    seen_imgs = list(epoch_state.get("seen_image_ids") or [])
+    if seen_imgs:
+        transcript_lines.append(f"本纪元已核查的对象 object_id：{', '.join(seen_imgs)}")
+
+    shared_system = _build_shared_system_prompt(paper_static_prefix)
+    compact_user = f"{_COMPACT_SYSTEM_PROMPT}\n\n=== 待压缩的历史对话 ===\n" + "\n".join(transcript_lines)
+    compact_messages: list[dict[str, Any]] = [
+        {"role": "system", "content": shared_system},
+        {"role": "user", "content": [{"type": "text", "text": compact_user}]},
+    ]
+
+    # 压缩阶段关闭思考模式且不向前端推送流式正文 token。
+    t_think = _THINKING_MODE.set(False)
+    t_tok = _TOKEN_EMITTER.set(None)
+    try:
+        summary_text = _invoke_guarded_caller(answerer, compact_messages).strip()
+    except Exception:
+        summary_text = ""
+    finally:
+        _TOKEN_EMITTER.reset(t_tok)
+        _THINKING_MODE.reset(t_think)
+
+    if not summary_text:
+        summary_text = _fallback_epoch_summary(epoch_state)
+    return _new_epoch_state(epoch_index=next_epoch_idx, summary=summary_text)
+
+
+def _materialize_epoch_messages(epoch_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """将持久化的纪元消息列表（仅含本地裁图路径）还原为 OpenAI 兼容多模态消息列表。
+
+    参数：
+        epoch_messages：纪元状态中保存的 `messages` 列表。
+    """
+    out: list[dict[str, Any]] = []
+    for msg in epoch_messages:
+        role = msg.get("role")
+        text = str(msg.get("text") or "")
+        if role == "assistant":
+            out.append({"role": "assistant", "content": text})
+            continue
+        if role == "user":
+            parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+            for img in msg.get("images") or []:
+                raw_path = img.get("path")
+                if not raw_path:
+                    continue
+                path = Path(raw_path)
+                if path.is_file():
+                    parts.append({"type": "text", "text": str(img.get("label") or "")})
+                    parts.append(
+                        {"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}}
+                    )
+            out.append({"role": "user", "content": parts})
+    return out
+
+
+def _build_incremental_context(
+    evidence: list[dict[str, Any]],
+    parent_contexts: list[dict[str, Any]],
+    inspected_images: list[dict[str, Any]],
+    epoch_state: dict[str, Any],
+) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+    """基于当前纪元状态执行跨轮增量去重与单调引用编号，避免重复灌入已有正文与裁图。
+
+    参数：
+        evidence：本轮累计去重后的检索证据列表。
+        parent_contexts：本轮累计去重后的父块上下文列表。
+        inspected_images：本轮通过 `inspect_visual` 批准查看的对象记录列表。
+        epoch_state：当前会话活跃的纪元状态字典。
+
+    返回：
+        三元组 `(delta_context, reused_citation_ids, updated_meta)`，其中 `delta_context`
+        仅包含本轮新增或首次看图的条目，`updated_meta` 包含更新后的映射、计数与全纪元 `citation_targets`。
+    """
+    seen_evidence: dict[str, str] = dict(epoch_state.get("seen_evidence") or {})
+    seen_related: dict[str, str] = dict(epoch_state.get("seen_related") or {})
+    seen_image_ids: set[str] = set(epoch_state.get("seen_image_ids") or [])
+    next_e = int(epoch_state.get("next_e_index") or 1)
+    next_r = int(epoch_state.get("next_r_index") or 1)
+
+    approved_by_id: dict[str, dict[str, Any]] = {}
+    for rec in inspected_images:
+        oid = rec.get("object_id")
+        if oid:
+            approved_by_id[oid] = rec
+
+    reused_ids: list[str] = []
+    seen_reused: set[str] = set()
+    delta_evidence: list[dict[str, Any]] = []
+    present_object_ids: set[str] = set()
+    evidence_object_ids: set[str] = set()
+
+    for raw in evidence:
+        item = dict(raw)
+        item.pop("image", None)
+        key = _evidence_dedup_key(item)
+        oid = item.get("object_id") or item.get("child_id")
+        is_visual = item.get("kind") in ("figure", "table", "formula") and bool(oid)
+        if is_visual and oid:
+            present_object_ids.add(oid)
+            evidence_object_ids.add(oid)
+
+        if key in seen_evidence:
+            existing_cid = seen_evidence[key]
+            # 若该视觉对象上轮仅以文本出现、本轮首次批准看图，则以原编号补充发送官方裁图。
+            approved = approved_by_id.get(oid) if (is_visual and oid) else None
+            if approved and approved.get("image_path") and oid not in seen_image_ids:
+                item["citation_id"] = existing_cid
+                item["image"] = {"path": approved["image_path"]}
+                delta_evidence.append(item)
+            else:
+                if existing_cid not in seen_reused:
+                    seen_reused.add(existing_cid)
+                    reused_ids.append(existing_cid)
+            continue
+
+        cid = f"E{next_e}"
+        next_e += 1
+        seen_evidence[key] = cid
+        item["citation_id"] = cid
+        if is_visual and oid:
+            approved = approved_by_id.get(oid)
+            if approved and approved.get("image_path") and oid not in seen_image_ids:
+                item["image"] = {"path": approved["image_path"]}
+        delta_evidence.append(item)
+
+    delta_parents: list[dict[str, Any]] = []
+    for raw_parent in parent_contexts:
+        parent = dict(raw_parent)
+        rel_out: list[dict[str, Any]] = []
+        for raw_obj in raw_parent.get("related_objects", []):
+            obj = dict(raw_obj)
+            obj.pop("image", None)
+            oid = obj.get("object_id") or obj.get("child_id")
+            if oid and oid in evidence_object_ids:
+                continue
+            obj_key = _evidence_dedup_key(obj)
+            if obj_key in seen_evidence:
+                existing_cid = seen_evidence[obj_key]
+                if existing_cid not in seen_reused:
+                    seen_reused.add(existing_cid)
+                    reused_ids.append(existing_cid)
+                continue
+            if oid and oid in seen_related:
+                existing_rcid = seen_related[oid]
+                approved = approved_by_id.get(oid)
+                if approved and approved.get("image_path") and oid not in seen_image_ids:
+                    obj["citation_id"] = existing_rcid
+                    obj["image"] = {"path": approved["image_path"]}
+                    rel_out.append(obj)
+                elif existing_rcid not in seen_reused:
+                    seen_reused.add(existing_rcid)
+                    reused_ids.append(existing_rcid)
+                continue
+
+            rcid = f"R{next_r}"
+            next_r += 1
+            if oid:
+                seen_related[oid] = rcid
+                present_object_ids.add(oid)
+                approved = approved_by_id.get(oid)
+                if approved and approved.get("image_path") and oid not in seen_image_ids:
+                    obj["image"] = {"path": approved["image_path"]}
+            obj["citation_id"] = rcid
+            rel_out.append(obj)
+        parent["related_objects"] = rel_out
+        delta_parents.append(parent)
+
+    for rec in inspected_images:
+        oid = rec.get("object_id")
+        if not oid or oid in present_object_ids:
+            continue
+        present_object_ids.add(oid)
+        key = f"obj:{oid}"
+        if key in seen_evidence:
+            existing_cid = seen_evidence[key]
+            if oid not in seen_image_ids and rec.get("image_path"):
+                item = dict(rec)
+                item["child_id"] = oid
+                item["citation_id"] = existing_cid
+                item["image"] = {"path": rec["image_path"]}
+                delta_evidence.append(item)
+            elif existing_cid not in seen_reused:
+                seen_reused.add(existing_cid)
+                reused_ids.append(existing_cid)
+            continue
+
+        cid = f"E{next_e}"
+        next_e += 1
+        seen_evidence[key] = cid
+        item = dict(rec)
+        item["child_id"] = oid
+        item["citation_id"] = cid
+        if rec.get("image_path") and oid not in seen_image_ids:
+            item["image"] = {"path": rec["image_path"]}
+        else:
+            item.pop("image", None)
+        delta_evidence.append(item)
+
+    delta_context = {
+        "evidence": delta_evidence,
+        "parent_contexts": delta_parents,
+    }
+    delta_targets = build_citation_targets(delta_context)
+    merged_targets = dict(epoch_state.get("citation_targets") or {})
+    merged_targets.update(delta_targets)
+
+    updated_meta = {
+        "next_e_index": next_e,
+        "next_r_index": next_r,
+        "seen_evidence": seen_evidence,
+        "seen_related": seen_related,
+        "seen_image_ids": seen_image_ids,
+        "citation_targets": merged_targets,
+        "allowed_ids": list(merged_targets.keys()),
+    }
+    return delta_context, reused_ids, updated_meta
+
+
 def _build_normalized_context(
     evidence: list[dict[str, Any]],
     parent_contexts: list[dict[str, Any]],
@@ -384,6 +925,123 @@ def _build_normalized_context(
     }
 
 
+def _build_paper_static_prefix(document: Any, paper_id: str) -> str:
+    """从 MinerU 文档提取确定性的论文固定前缀（标题目录 + 摘要 + 导言概览），用于最大化模型前缀缓存命中。
+
+    参数：
+        document：当前论文的 `MinerUDocument` 实例。
+        paper_id：当前论文标识。
+    """
+    blocks = getattr(document, "blocks", None)
+    if not isinstance(blocks, list) or not blocks:
+        return ""
+
+    toc_lines: list[str] = []
+    abstract_parts: list[str] = []
+    abstract_chars = 0
+    in_abstract = False
+    early_paras: list[str] = []
+    early_chars = 0
+
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        text = (block.get("text") or "").strip()
+        if not text:
+            continue
+        level = int(block.get("text_level") or 0)
+        page = int(block.get("page_idx") or 0) + 1
+
+        if level > 0:
+            if len(toc_lines) < 40:
+                indent = "  " * max(0, level - 1)
+                toc_lines.append(f"{indent}- {text} (p.{page})")
+            lowered = text.lower()
+            if "摘要" in text or "abstract" in lowered:
+                in_abstract = True
+            elif in_abstract:
+                in_abstract = False
+            continue
+
+        lowered = text.lower()
+        if in_abstract or lowered.startswith("abstract") or text.startswith("摘要"):
+            if abstract_chars < 2000:
+                abstract_parts.append(text)
+                abstract_chars += len(text)
+            if in_abstract and ("关键词" in text or "keywords" in lowered or "key words" in lowered):
+                in_abstract = False
+        elif page <= 3 and early_chars < 2000 and len(early_paras) < 8:
+            early_paras.append(text)
+            early_chars += len(text)
+
+    sections: list[str] = [f"=== 当前阅读论文固定背景（{paper_id}） ==="]
+    if toc_lines:
+        sections.append("目录结构：\n" + "\n".join(toc_lines))
+    if abstract_parts:
+        sections.append("论文摘要：\n" + "\n\n".join(abstract_parts))
+    # 始终补充导言/前几页正文概览（去重摘要），确保共享前缀稳定超过模型商的 1024-token 缓存激活阈值。
+    seen_abs = set(abstract_parts)
+    unique_early = [p for p in early_paras if p not in seen_abs]
+    if unique_early:
+        sections.append("导言与前文概览：\n" + "\n\n".join(unique_early))
+    return "\n\n".join(sections) if (toc_lines or abstract_parts or unique_early) else ""
+
+
+def _build_shared_system_prompt(paper_static_prefix: str = "") -> str:
+    """构造 planner、reflector 与 answerer 共享的确定性系统前缀，确保跨节点复用 KV 缓存。
+
+    参数：
+        paper_static_prefix：当前论文的固定目录、摘要与导言前缀。
+    """
+    if paper_static_prefix:
+        return f"{_SHARED_SYSTEM_PROMPT}\n\n{paper_static_prefix}"
+    return _SHARED_SYSTEM_PROMPT
+
+
+_PARENT_PLACEHOLDER_RE = re.compile(r"\[…已见\s*\[E\d+\]\s*原文…\]")
+
+
+def _dedup_parent_text(
+    parent_text: str,
+    matched_children: list[tuple[str, str]],
+) -> str | None:
+    """从父块正文中剔除已在 [E*] 证据里完整展示过的子块文本，避免同一原文重复灌入模型。
+
+    参数：
+        parent_text：父块完整正文字符串。
+        matched_children：属于该父块（或包含在其中）的 `(citation_id, text)` 列表。
+
+    返回：
+        去重后仍包含实质性新增上下文的文本；若父块正文已完全被 [E*] 覆盖，则返回 None。
+    """
+    raw = (parent_text or "").strip()
+    if not raw:
+        return None
+    if not matched_children:
+        return raw
+
+    deduped = raw
+    replaced_any = False
+    # 按文本长度降序替换，防止短片段误抢先替换长片段内部的子串。
+    for cid, child_text in sorted(matched_children, key=lambda pair: len(pair[1]), reverse=True):
+        snippet = (child_text or "").strip()
+        if len(snippet) < 20:
+            continue
+        if snippet in deduped:
+            deduped = deduped.replace(snippet, f"[…已见 [{cid}] 原文…]", 1)
+            replaced_any = True
+
+    if not replaced_any:
+        return raw
+
+    deduped = re.sub(r"\n{3,}", "\n\n", deduped).strip()
+    residual = _PARENT_PLACEHOLDER_RE.sub("", deduped)
+    residual = re.sub(r"\s+", "", residual)
+    if len(residual) < 15:
+        return None
+    return deduped
+
+
 def _build_paper_qa_messages(
     *,
     question: str,
@@ -392,16 +1050,26 @@ def _build_paper_qa_messages(
     origin_anchor: dict[str, Any] | None,
     normalized_context: dict[str, Any],
     calculations: list[dict[str, Any]],
+    paper_static_prefix: str = "",
+    complexity: str = "complex",
+    reused_citation_ids: list[str] | None = None,
+    include_history: bool = True,
+    prior_epoch_messages: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
-    """将多轮上下文、标准化证据、批准裁图和确定性计算结果拼装为多模态消息。
+    """将多轮上下文、标准化证据、批准裁图和确定性计算结果拼装为前缀缓存友好的多模态消息。
 
     参数：
         question：用户本轮原始提问。
         resolved_question：经指代消解后的独立问题。
-        history：近期会话历史消息列表。
+        history：近期会话历史消息列表（仅在无 Append-Only 纪元前序消息时拼入文本摘要）。
         origin_anchor：可选的文档选区锚点字典。
-        normalized_context：`_build_normalized_context()` 产出的标准化上下文。
+        normalized_context：`_build_normalized_context()` 或 `_build_incremental_context()` 产出的上下文。
         calculations：`safe_calculate` 产出的确定性计算记录列表。
+        paper_static_prefix：当前论文的固定目录与摘要前缀，用于提升前缀缓存命中率。
+        complexity：问题复杂度（`"simple"` 或 `"complex"`），用于控制作答篇幅与详略策略。
+        reused_citation_ids：本轮命中但已在上文纪元消息中展示过的引用编号列表。
+        include_history：是否将 `history` 文本摘要拼入当前 `user` 消息，默认 True。
+        prior_epoch_messages：可选的当前纪元前序 Append-Only 消息列表（按顺序置于 `system` 与本轮 `user` 之间）。
 
     返回：
         三元组 `(messages, allowed_citation_ids, sent_images)`。
@@ -443,20 +1111,20 @@ def _build_paper_qa_messages(
             "kind": kind,
             "pdf_pages": list(pdf_pages),
             "path": resolved,
+            "label": label,
         })
         return True
 
-    text_sections: list[str] = [f"用户问题：{question}"]
-    if resolved_question and resolved_question.strip() != question.strip():
-        text_sections.append(f"指代消解后的问题：{resolved_question}")
+    text_sections: list[str] = []
 
-    compact_hist = _compact_history(history, max_messages=6)
-    if compact_hist:
-        hist_lines = [
-            f"- {'用户' if item['role'] == 'user' else '助手'}：{item['content']}"
-            for item in compact_hist
-        ]
-        text_sections.append("=== 近期对话上下文 ===\n" + "\n".join(hist_lines))
+    if include_history:
+        compact_hist = _compact_history(history, max_messages=6)
+        if compact_hist:
+            hist_lines = [
+                f"- {'用户' if item['role'] == 'user' else '助手'}：{item['content']}"
+                for item in compact_hist
+            ]
+            text_sections.append("=== 近期对话上下文 ===\n" + "\n".join(hist_lines))
 
     if origin_anchor:
         anchor_lines: list[str] = []
@@ -474,7 +1142,15 @@ def _build_paper_qa_messages(
         if anchor_lines:
             text_sections.append("=== 用户文档选区线索 ===\n" + "\n".join(anchor_lines))
 
+    if reused_citation_ids:
+        reused_str = "、".join(f"[{cid}]" for cid in reused_citation_ids)
+        text_sections.append(
+            f"=== 上文已复用证据 ===\n本轮检索同时命中了上文已有证据：{reused_str}（正文与已看裁图均见前序消息，可直接引用）。"
+        )
+
     evidence_lines: list[str] = []
+    text_evidence_by_parent: dict[str, list[tuple[str, str]]] = {}
+    all_text_evidence: list[tuple[str, str]] = []
     for item in normalized_context.get("evidence", []):
         cid = item["citation_id"]
         allowed_ids.append(cid)
@@ -483,8 +1159,13 @@ def _build_paper_qa_messages(
         page_str = ",".join(str(p) for p in pages)
         if kind == "text":
             section = item.get("section") or "正文"
+            item_text = item.get("text", "")
+            all_text_evidence.append((cid, item_text))
+            pid = item.get("parent_id")
+            if pid:
+                text_evidence_by_parent.setdefault(pid, []).append((cid, item_text))
             evidence_lines.append(
-                f"[{cid}]（正文，章节：{section}，PDF 第 {page_str} 页）\n{item.get('text', '')}"
+                f"[{cid}]（正文，章节：{section}，PDF 第 {page_str} 页）\n{item_text}"
             )
             continue
 
@@ -508,10 +1189,16 @@ def _build_paper_qa_messages(
     related_counter = 0
     parent_lines: list[str] = []
     for parent in normalized_context.get("parent_contexts", []):
-        block_lines = [f"父块 {parent.get('parent_id', '')} 正文：\n{parent.get('text', '')}"]
+        pid = parent.get("parent_id", "")
+        matched_children = text_evidence_by_parent.get(pid, []) if pid else []
+        if not matched_children:
+            matched_children = all_text_evidence
+        deduped_parent_text = _dedup_parent_text(parent.get("text", ""), matched_children)
+
+        related_lines: list[str] = []
         for obj in parent.get("related_objects", []):
             related_counter += 1
-            rcid = f"R{related_counter}"
+            rcid = obj.get("citation_id") or f"R{related_counter}"
             allowed_ids.append(rcid)
             kind = obj.get("kind", "object")
             pages = obj.get("pdf_pages") or []
@@ -526,27 +1213,105 @@ def _build_paper_qa_messages(
             elif obj.get("latex") or obj.get("html"):
                 raw = (obj.get("latex") or obj.get("html") or "")[:1500]
                 desc += f"\n（未附带裁图，解析文本参考）{raw}"
-            block_lines.append(desc)
+            related_lines.append(desc)
+
+        if deduped_parent_text is None and not related_lines:
+            continue
+
+        block_lines: list[str] = []
+        if deduped_parent_text is not None:
+            block_lines.append(f"父块 {pid} 补充上下文：\n{deduped_parent_text}")
+        elif related_lines:
+            block_lines.append(f"父块 {pid} 关联对象（正文已见上述证据）：")
+        block_lines.extend(related_lines)
         parent_lines.append("\n".join(block_lines))
 
     if parent_lines:
-        text_sections.append("=== 展开的正文父块与关联对象 ===\n" + "\n\n".join(parent_lines))
+        text_sections.append("=== 补充正文上下文与关联对象 ===\n" + "\n\n".join(parent_lines))
 
     ok_calcs = [item for item in calculations if item.get("ok") and item.get("result") is not None]
     if ok_calcs:
         calc_lines = [f"- {item['expression']} = {item['result']:g}" for item in ok_calcs]
         text_sections.append("=== 确定性计算器复算结果 ===\n" + "\n".join(calc_lines))
 
-    user_content: list[dict[str, Any]] = [{"type": "text", "text": "\n\n".join(text_sections)}]
+    if complexity == "simple":
+        text_sections.append(
+            "【作答模式：简明直答（120~250字）】第一句直接用大白话正面定性回答；"
+            "随后用 2~3 条去重核心要点讲清楚，同一事实只说一次；"
+            "禁止拆成多级标题长报告，禁止对未问及的细节写免责声明。"
+        )
+    else:
+        text_sections.append(
+            "【作答模式：深度解析】结构清晰、分点有据，同一条事实全文只说一次；"
+            "涉及对比、数值或公式时给出完整依据与复算结果；禁止对未问及的细节写免责声明。"
+        )
+
+    text_sections.append(f"用户问题：{question}")
+    if resolved_question and resolved_question.strip() != question.strip():
+        text_sections.append(f"指代消解后的问题：{resolved_question}")
+
+    user_text = f"{_PAPER_QA_SYSTEM_PROMPT}\n\n" + "\n\n".join(text_sections)
+    user_content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
     for label, path in image_parts:
         user_content.append({"type": "text", "text": label})
         user_content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}})
 
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _PAPER_QA_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
-    ]
+    shared_system = _build_shared_system_prompt(paper_static_prefix)
+
+    messages: list[dict[str, Any]] = [{"role": "system", "content": shared_system}]
+    if prior_epoch_messages:
+        messages.extend(_materialize_epoch_messages(prior_epoch_messages))
+    messages.append({"role": "user", "content": user_content})
     return messages, allowed_ids, sent_images
+
+
+def _split_prefix_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """从 planner/reflector 输入载荷中分离共享静态前缀与动态业务载荷。
+
+    参数：
+        payload：节点传入的原始载荷字典。
+
+    返回：
+        二元组 `(paper_static_prefix, clean_payload)`。
+    """
+    clean_payload = dict(payload)
+    prefix = str(clean_payload.pop("paper_static_prefix", "") or "")
+    return prefix, clean_payload
+
+
+def _create_json_completion(
+    client: OpenAI,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    thinking_supported: dict[str, bool],
+) -> Any:
+    """调用结构化决策模型并默认关闭思考模式；若上游不支持 enable_thinking 则自动降级。
+
+    参数：
+        client：OpenAI 兼容客户端实例。
+        model：目标模型 ID。
+        messages：待发送的消息列表。
+        thinking_supported：可变标记字典，记录当前服务端是否支持 `enable_thinking`。
+    """
+    if thinking_supported["value"]:
+        try:
+            return client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0.0,
+                extra_body={"enable_thinking": False},
+            )
+        except APIStatusError as exc:
+            if getattr(exc, "status_code", None) in (400, 422):
+                thinking_supported["value"] = False
+            else:
+                raise
+    return client.chat.completions.create(
+        model=model,
+        messages=messages,
+        temperature=0.0,
+    )
 
 
 def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
@@ -556,20 +1321,29 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
         client：已配置密钥与地址的 OpenAI 客户端，由调用方管理生命周期。
         model：从 `.env` 读取的模型 ID。
     """
+    thinking_supported = {"value": True}
+
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型生成结构化路由与子查询计划。
 
         参数：
             payload：包含 `question`、`history` 和可选 `origin_anchor` 的上下文字典。
         """
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _PLANNER_SYSTEM_PROMPT},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ],
-            temperature=0.0,
+        paper_prefix, clean_payload = _split_prefix_payload(payload)
+        shared_system = _build_shared_system_prompt(paper_prefix)
+        user_prompt = f"{_PLANNER_SYSTEM_PROMPT}\n\n输入载荷：\n{json.dumps(clean_payload, ensure_ascii=False)}"
+        response = _call_with_retry(
+            lambda: _create_json_completion(
+                client,
+                model=model,
+                messages=[
+                    {"role": "system", "content": shared_system},
+                    {"role": "user", "content": user_prompt},
+                ],
+                thinking_supported=thinking_supported,
+            )
         )
+        _record_openai_usage(response)
         content = (response.choices[0].message.content or "").strip()
         try:
             return _parse_json_object(content)
@@ -585,6 +1359,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
                 "calculations": [],
             }
 
+    setattr(call, "_has_retry", True)
     return call
 
 
@@ -595,20 +1370,29 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
         client：已配置密钥与地址的 OpenAI 客户端，由调用方管理生命周期。
         model：从 `.env` 读取的模型 ID。
     """
+    thinking_supported = {"value": True}
+
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型评估当前证据是否充分，不足时规划下一轮补充动作。
 
         参数：
             payload：包含已检索证据摘要、可看对象清单、已看裁图与剩余预算的字典。
         """
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _REFLECTOR_SYSTEM_PROMPT},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ],
-            temperature=0.0,
+        paper_prefix, clean_payload = _split_prefix_payload(payload)
+        shared_system = _build_shared_system_prompt(paper_prefix)
+        user_prompt = f"{_REFLECTOR_SYSTEM_PROMPT}\n\n输入载荷：\n{json.dumps(clean_payload, ensure_ascii=False)}"
+        response = _call_with_retry(
+            lambda: _create_json_completion(
+                client,
+                model=model,
+                messages=[
+                    {"role": "system", "content": shared_system},
+                    {"role": "user", "content": user_prompt},
+                ],
+                thinking_supported=thinking_supported,
+            )
         )
+        _record_openai_usage(response)
         content = (response.choices[0].message.content or "").strip()
         try:
             return _parse_json_object(content)
@@ -616,6 +1400,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
             # 兜底：反思解析失败时停止扩展，直接基于已有证据收口回答。
             return {"sufficient": True, "reason": "reflector_parse_fallback"}
 
+    setattr(call, "_has_retry", True)
     return call
 
 
@@ -635,11 +1420,28 @@ def create_default_callers_from_env(
     """
     api_key, base_url, model = _resolve_vlm_config(env_file)
     client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
+    raw_answerer = make_vlm_answerer(
+        client,
+        model,
+        on_usage=_record_openai_usage,
+        on_token_getter=lambda: _TOKEN_EMITTER.get(),
+        thinking_getter=lambda: _THINKING_MODE.get(),
+    )
+
+    def guarded_answerer(messages: list[dict[str, Any]]) -> str:
+        """在重试保护边界内执行默认多模态回答器。
+
+        参数：
+            messages：多模态消息列表。
+        """
+        return _call_with_retry(lambda: raw_answerer(messages))
+
+    setattr(guarded_answerer, "_has_retry", True)
     return (
         client,
         make_vlm_planner(client, model),
         make_vlm_reflector(client, model),
-        make_vlm_answerer(client, model),
+        guarded_answerer,
     )
 
 
@@ -669,23 +1471,44 @@ def build_paper_agent_graph(
         已编译的 LangGraph 可执行图对象。
     """
 
+    prefix_cache: dict[str, str] = {}
+
+    def _get_paper_prefix(state: GraphState) -> str:
+        """按 paper_id 惰性构造并缓存当前论文的确定性固定前缀。
+
+        参数：
+            state：当前 LangGraph 状态字典。
+        """
+        pid = str(state.get("paper_id") or getattr(toolchain.visual_index, "paper_id", ""))
+        if pid not in prefix_cache:
+            prefix_cache[pid] = _build_paper_static_prefix(toolchain.document, pid)
+        return prefix_cache[pid]
+
     def plan_and_route(state: GraphState) -> dict[str, Any]:
         """节点 1：执行意图路由、选区/历史指代消解与复合问题拆解。
 
         参数：
             state：当前 LangGraph 状态字典。
         """
+        _emit_status("plan_and_route", "正在理解问题并规划检索路径…")
         question = (state.get("question") or "").strip()
         history = _compact_history(state.get("history") or [], max_messages=8)
         origin_anchor = state.get("origin_anchor")
-        decision = planner({
-            "question": question,
-            "history": history,
-            "origin_anchor": origin_anchor,
-        }) or {}
+        decision = _invoke_guarded_caller(
+            planner,
+            {
+                "paper_id": state.get("paper_id", ""),
+                "question": question,
+                "history": history,
+                "origin_anchor": origin_anchor,
+                "paper_static_prefix": _get_paper_prefix(state),
+            },
+        ) or {}
 
         raw_route = str(decision.get("route") or "paper_qa").strip().lower()
         route = raw_route if raw_route in _VALID_ROUTES else "paper_qa"
+        raw_complexity = str(decision.get("complexity") or "complex").strip().lower()
+        complexity = raw_complexity if raw_complexity in ("simple", "complex") else "complex"
         resolved_question = str(decision.get("resolved_question") or "").strip() or question
         sub_queries = _clean_str_list(decision.get("sub_queries"), max_items=2)
         need_visual_ids = _clean_str_list(decision.get("need_visual_ids"))
@@ -704,6 +1527,7 @@ def build_paper_agent_graph(
 
         return {
             "route": route,
+            "complexity": complexity,
             "resolved_question": resolved_question,
             "sub_queries": sub_queries,
             "need_visual_ids": need_visual_ids,
@@ -719,6 +1543,7 @@ def build_paper_agent_graph(
         参数：
             state：当前 LangGraph 状态字典。
         """
+        _emit_status("execute_tools", "正在检索论文证据并按需核查图表…")
         evidence = list(state.get("evidence") or [])
         parent_contexts = list(state.get("parent_contexts") or [])
         available_objects = list(state.get("available_objects") or [])
@@ -791,6 +1616,7 @@ def build_paper_agent_graph(
         参数：
             state：当前 LangGraph 状态字典。
         """
+        _emit_status("reflect_and_decide", "正在评估证据充分性…")
         budget = RunBudget.from_dict(state.get("budget") or toolchain.budget.to_dict())
         step_count = int(state.get("step_count") or 0)
 
@@ -798,6 +1624,28 @@ def build_paper_agent_graph(
         if step_count >= budget.max_steps or toolchain.remaining_tool_calls <= 0:
             return {
                 "stop_reason": "budget_reached",
+                "sub_queries": [],
+                "need_visual_ids": [],
+                "need_parent_ids": [],
+                "pending_calculations": [],
+            }
+
+        # 简单概念/图示快问且首轮已取到有效证据时，跳过二次反思 LLM 往返，直接生成回答。
+        evidence_list = state.get("evidence") or []
+        inspected_list = state.get("inspected_images") or []
+        calc_list = state.get("calculations") or []
+        has_ok_calc = any(
+            item.get("ok") and item.get("result") is not None for item in calc_list
+        )
+        if (
+            state.get("complexity", "complex") == "simple"
+            and step_count == 1
+            and (bool(evidence_list) or bool(inspected_list) or has_ok_calc)
+            and not (state.get("pending_calculations") or [])
+        ):
+            _emit_status("reflect_and_decide", "证据已充分，直接生成回答…")
+            return {
+                "stop_reason": "sufficient",
                 "sub_queries": [],
                 "need_visual_ids": [],
                 "need_parent_ids": [],
@@ -835,22 +1683,25 @@ def build_paper_agent_graph(
             if obj.get("object_id") and obj.get("object_id") not in inspected_set
         ]
 
-        decision = reflector({
-            "question": state.get("question", ""),
-            "resolved_question": state.get("resolved_question", ""),
-            "origin_anchor": state.get("origin_anchor"),
-            "step_count": step_count,
-            "budget": budget.to_dict(),
-            "remaining_tool_calls": toolchain.remaining_tool_calls,
-            "remaining_images": toolchain.remaining_images,
-            "executed_queries": list(state.get("executed_queries") or []),
-            "evidence": evidence_summary,
-            "parent_contexts": parent_summary,
-            "available_objects": list(state.get("available_objects") or []),
-            "uninspected_visual_objects": uninspected_visual_objects,
-            "inspected_image_ids": inspected_ids,
-            "calculations": list(state.get("calculations") or []),
-        }) or {}
+        decision = _invoke_guarded_caller(
+            reflector,
+            {
+                "question": state.get("question", ""),
+                "resolved_question": state.get("resolved_question", ""),
+                "origin_anchor": state.get("origin_anchor"),
+                "step_count": step_count,
+                "budget": budget.to_dict(),
+                "remaining_tool_calls": toolchain.remaining_tool_calls,
+                "remaining_images": toolchain.remaining_images,
+                "executed_queries": list(state.get("executed_queries") or []),
+                "evidence": evidence_summary,
+                "parent_contexts": parent_summary,
+                "uninspected_visual_objects": uninspected_visual_objects,
+                "inspected_image_ids": inspected_ids,
+                "calculations": list(state.get("calculations") or []),
+                "paper_static_prefix": _get_paper_prefix(state),
+            },
+        ) or {}
 
         if decision.get("sufficient", True):
             return {
@@ -893,11 +1744,15 @@ def build_paper_agent_graph(
         参数：
             state：当前 LangGraph 状态字典。
         """
+        _emit_status("synthesize_answer", "正在生成回答…")
         route = state.get("route", "paper_qa")
         question = (state.get("question") or "").strip()
+        token_cb = _TOKEN_EMITTER.get()
 
         if route == "clarify":
             clarify_text = (state.get("clarify_message") or "").strip() or _DEFAULT_CLARIFY_MESSAGE
+            if token_cb is not None:
+                token_cb(clarify_text)
             return {
                 "answer": clarify_text,
                 "sent_images": [],
@@ -911,7 +1766,24 @@ def build_paper_agent_graph(
             for item in _compact_history(state.get("history") or [], max_messages=6):
                 messages.append({"role": item["role"], "content": item["content"]})
             messages.append({"role": "user", "content": question})
-            answer_text = answerer(messages).strip()
+            emitted = {"any": False}
+            t_think = _THINKING_MODE.set(False)
+            try:
+                if token_cb is not None:
+                    def _track(piece: str) -> None:
+                        emitted["any"] = True
+                        token_cb(piece)
+                    t_tok = _TOKEN_EMITTER.set(_track)
+                    try:
+                        answer_text = _invoke_guarded_caller(answerer, messages).strip()
+                    finally:
+                        _TOKEN_EMITTER.reset(t_tok)
+                    if not emitted["any"] and answer_text:
+                        token_cb(answer_text)
+                else:
+                    answer_text = _invoke_guarded_caller(answerer, messages).strip()
+            finally:
+                _THINKING_MODE.reset(t_think)
             return {
                 "answer": answer_text,
                 "sent_images": [],
@@ -927,6 +1799,8 @@ def build_paper_agent_graph(
         has_ok_calc = any(item.get("ok") and item.get("result") is not None for item in calculations)
 
         if not evidence and not parent_contexts and not inspected_images and not has_ok_calc:
+            if token_cb is not None:
+                token_cb(_EMPTY_EVIDENCE_MESSAGE)
             return {
                 "answer": _EMPTY_EVIDENCE_MESSAGE,
                 "sent_images": [],
@@ -935,23 +1809,109 @@ def build_paper_agent_graph(
                 "stop_reason": state.get("stop_reason") or "no_evidence",
             }
 
-        normalized_context = _build_normalized_context(
-            evidence, parent_contexts, inspected_images
+        paper_prefix = _get_paper_prefix(state)
+        thread_id = state.get("thread_id") or ""
+        epoch_state = _new_epoch_state(1)
+        if store is not None and thread_id:
+            try:
+                loaded_epoch = store.get_thread_epoch(thread_id)
+                if loaded_epoch is not None:
+                    epoch_state = loaded_epoch
+            except KeyError:
+                pass
+
+        prior_seen_img_ids = set(epoch_state.get("seen_image_ids") or [])
+        incoming_new_images = sum(
+            1
+            for rec in inspected_images
+            if rec.get("object_id")
+            and rec.get("object_id") not in prior_seen_img_ids
+            and rec.get("image_path")
         )
-        messages, allowed_ids, sent_images = _build_paper_qa_messages(
+        if _should_compact_epoch(epoch_state, incoming_new_images=incoming_new_images):
+            _emit_status("synthesize_answer", "正在压缩前序上下文并开启新纪元…")
+            epoch_state = compact_thread_epoch(
+                epoch_state,
+                answerer=answerer,
+                paper_static_prefix=paper_prefix,
+            )
+
+        delta_context, reused_ids, updated_meta = _build_incremental_context(
+            evidence, parent_contexts, inspected_images, epoch_state
+        )
+        prior_epoch_messages = list(epoch_state.get("messages") or [])
+        messages, _, raw_sent_images = _build_paper_qa_messages(
             question=question,
             resolved_question=state.get("resolved_question") or question,
             history=state.get("history") or [],
             origin_anchor=state.get("origin_anchor"),
-            normalized_context=normalized_context,
+            normalized_context=delta_context,
             calculations=calculations,
+            paper_static_prefix=paper_prefix,
+            complexity=state.get("complexity", "complex"),
+            reused_citation_ids=reused_ids,
+            include_history=not bool(prior_epoch_messages),
+            prior_epoch_messages=prior_epoch_messages,
         )
-        answer_text = answerer(messages).strip()
+        allowed_ids = list(updated_meta["allowed_ids"])
+        emitted = {"any": False}
+        want_thinking = state.get("complexity", "complex") == "complex"
+        t_think = _THINKING_MODE.set(want_thinking)
+        try:
+            if token_cb is not None:
+                def _track_qa(piece: str) -> None:
+                    emitted["any"] = True
+                    token_cb(piece)
+                t_tok = _TOKEN_EMITTER.set(_track_qa)
+                try:
+                    answer_text = _invoke_guarded_caller(answerer, messages).strip()
+                finally:
+                    _TOKEN_EMITTER.reset(t_tok)
+                if not emitted["any"] and answer_text:
+                    token_cb(answer_text)
+            else:
+                answer_text = _invoke_guarded_caller(answerer, messages).strip()
+        finally:
+            _THINKING_MODE.reset(t_think)
+
+        user_text = str(messages[-1]["content"][0]["text"])
+        user_images = [
+            {"label": str(img.get("label") or ""), "path": img["path"]}
+            for img in raw_sent_images
+            if img.get("path")
+        ]
+        sent_images = [
+            {k: v for k, v in img.items() if k != "label"}
+            for img in raw_sent_images
+        ]
+        next_seen_images = sorted(
+            set(updated_meta["seen_image_ids"])
+            | {str(img["object_id"]) for img in sent_images if img.get("object_id")}
+        )
+        next_epoch_messages = list(prior_epoch_messages)
+        next_epoch_messages.append({"role": "user", "text": user_text, "images": user_images})
+        next_epoch_messages.append({"role": "assistant", "text": answer_text, "images": []})
+        next_epoch_state = {
+            "epoch_index": int(epoch_state.get("epoch_index") or 1),
+            "turns": int(epoch_state.get("turns") or 0) + 1,
+            "image_count": int(epoch_state.get("image_count") or 0) + len(user_images),
+            "last_prompt_tokens": int(epoch_state.get("last_prompt_tokens") or 0),
+            "next_e_index": updated_meta["next_e_index"],
+            "next_r_index": updated_meta["next_r_index"],
+            "summary": str(epoch_state.get("summary") or ""),
+            "seen_evidence": updated_meta["seen_evidence"],
+            "seen_related": updated_meta["seen_related"],
+            "seen_image_ids": next_seen_images,
+            "citation_targets": updated_meta["citation_targets"],
+            "messages": next_epoch_messages,
+        }
         return {
             "answer": answer_text,
             "sent_images": sent_images,
             "allowed_citation_ids": allowed_ids,
-            "normalized_context": normalized_context,
+            "normalized_context": delta_context,
+            "epoch_state": next_epoch_state,
+            "epoch_citation_targets": updated_meta["citation_targets"],
             "stop_reason": state.get("stop_reason") or "sufficient",
         }
 
@@ -969,19 +1929,28 @@ def build_paper_agent_graph(
         if route == "paper_qa":
             allowed_ids = list(state.get("allowed_citation_ids") or [])
             citations = verify_citations(answer, allowed_ids)
-            normalized_context = state.get("normalized_context") or {
-                "evidence": [],
-                "parent_contexts": [],
-            }
-            citation_targets = build_citation_targets(
-                normalized_context, citation_ids=citations["valid"]
-            )
+            epoch_targets = state.get("epoch_citation_targets") or {}
+            if epoch_targets:
+                citation_targets = {
+                    cid: epoch_targets[cid]
+                    for cid in citations["valid"]
+                    if cid in epoch_targets
+                }
+            else:
+                normalized_context = state.get("normalized_context") or {
+                    "evidence": [],
+                    "parent_contexts": [],
+                }
+                citation_targets = build_citation_targets(
+                    normalized_context, citation_ids=citations["valid"]
+                )
         else:
             citations = {"valid": [], "invalid": [], "allowed": [], "ok": True}
             citation_targets = {}
 
         thread_id = state.get("thread_id") or ""
         run_id = state.get("run_id") or ""
+        usage_snapshot = _snapshot_usage()
         if store is not None and thread_id and run_id:
             store.append_message(
                 thread_id,
@@ -996,7 +1965,12 @@ def build_paper_agent_graph(
                 resolved_question=state.get("resolved_question") or state.get("question", ""),
                 trace=tool_traces,
                 sent_images=sent_images,
+                usage=usage_snapshot,
             )
+            if route == "paper_qa" and state.get("epoch_state"):
+                ep = dict(state["epoch_state"])
+                ep["last_prompt_tokens"] = int(usage_snapshot.get("prompt_tokens") or 0)
+                store.save_thread_epoch(thread_id, ep)
 
         return {
             "citations": citations,
@@ -1124,6 +2098,7 @@ def run_paper_agent(
         "origin_anchor": anchor_dict,
         "history": prior_history,
         "route": "paper_qa",
+        "complexity": "complex",
         "sub_queries": [],
         "need_visual_ids": [],
         "need_parent_ids": [],
@@ -1144,22 +2119,37 @@ def run_paper_agent(
         "stop_reason": "",
     }
 
+    usage_acc: dict[str, Any] = {
+        "_started_at": time.perf_counter(),
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_tokens": 0,
+    }
+    usage_token = _USAGE_ACCUMULATOR.set(usage_acc)
     try:
-        final_state = graph.invoke(initial_state)
-    except Exception as exc:
-        if store is not None and active_run_id:
-            try:
-                current = store.get_run(active_run_id)
-                if current["status"] == "running":
-                    store.finish_run(
-                        active_run_id,
-                        status="failed",
-                        trace=[t.to_dict() for t in toolchain.traces],
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-            except Exception:
-                pass
-        raise
+        try:
+            final_state = graph.invoke(initial_state)
+        except Exception as exc:
+            usage_snapshot = _snapshot_usage()
+            if store is not None and active_run_id:
+                try:
+                    current = store.get_run(active_run_id)
+                    if current["status"] == "running":
+                        store.finish_run(
+                            active_run_id,
+                            status="failed",
+                            trace=[t.to_dict() for t in toolchain.traces],
+                            usage=usage_snapshot,
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
+                except Exception:
+                    pass
+            raise
+        usage_snapshot = _snapshot_usage()
+    finally:
+        _USAGE_ACCUMULATOR.reset(usage_token)
 
     return {
         "paper_id": paper_id,
@@ -1175,4 +2165,5 @@ def run_paper_agent(
         "tool_traces": final_state.get("tool_traces", []),
         "step_count": final_state.get("step_count", 0),
         "stop_reason": final_state.get("stop_reason", ""),
+        "usage": usage_snapshot,
     }

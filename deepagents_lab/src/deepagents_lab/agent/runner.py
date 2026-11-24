@@ -26,6 +26,9 @@ from ..zilliz_store import (
 from .graph import (
     PlannerCaller,
     ReflectorCaller,
+    _build_paper_static_prefix,
+    _new_epoch_state,
+    compact_thread_epoch,
     create_default_callers_from_env,
     run_paper_agent,
 )
@@ -300,6 +303,14 @@ class PaperAgentService:
         """
         return self.store.open_annotation(annotation_id)
 
+    def delete_annotation(self, annotation_id: str) -> dict[str, Any]:
+        """删除指定标签及其绑定的会话与关联消息、运行记录。
+
+        参数：
+            annotation_id：目标标签 ID。
+        """
+        return self.store.delete_annotation(annotation_id)
+
     def list_threads(self, paper_id: str | None = None) -> list[dict[str, Any]]:
         """列出指定论文（默认当前论文）的全部会话，按最近更新时间倒序排列。
 
@@ -324,6 +335,40 @@ class PaperAgentService:
             error：可选中断原因说明。
         """
         return self.store.interrupt_run(run_id, error=error)
+
+    def compact_thread(self, thread_id: str) -> dict[str, Any]:
+        """手动将指定会话当前活跃纪元压缩为结构化工作记忆摘要，并开启新的 Append-Only 纪元。
+
+        参数：
+            thread_id：目标会话 ID。
+
+        返回：
+            包含 `thread_id`、`epoch_index`、`summary`、`compacted` 的状态字典。
+        """
+        current = self.store.get_thread_epoch(thread_id)
+        if current is None or not current.get("messages"):
+            fresh = _new_epoch_state(epoch_index=(int(current["epoch_index"]) if current else 1))
+            saved = self.store.save_thread_epoch(thread_id, fresh)
+            return {
+                "thread_id": thread_id,
+                "epoch_index": saved["epoch_index"],
+                "summary": saved.get("summary", ""),
+                "compacted": False,
+            }
+
+        paper_prefix = _build_paper_static_prefix(self.document, self.paper_id)
+        new_epoch = compact_thread_epoch(
+            current,
+            answerer=self.answerer,
+            paper_static_prefix=paper_prefix,
+        )
+        saved = self.store.save_thread_epoch(thread_id, new_epoch)
+        return {
+            "thread_id": thread_id,
+            "epoch_index": saved["epoch_index"],
+            "summary": saved.get("summary", ""),
+            "compacted": True,
+        }
 
 
 def _load_or_build_visual_index(

@@ -66,8 +66,6 @@ def fuse_rrf(
     return fused
 
 
-
-
 def fetch_parent_contexts(
     parents: InMemoryStore,
     selected_children: list[Document],

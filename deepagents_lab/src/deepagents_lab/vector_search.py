@@ -1,4 +1,9 @@
-"""用百炼向量化已有子块，再由 LangChain 完成内存向量检索。"""
+"""百炼向量适配器与离线内存向量库。
+
+说明：
+- `BailianEmbeddings` 为 Zilliz 产品主路径与离线向量化共用的核心适配器；
+- `build_vector_store`（基于 `InMemoryVectorStore`）仅用于离线单元测试与本地对照，不用于线上产品路径。
+"""
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -68,7 +73,7 @@ class BailianEmbeddings(Embeddings):
         """
         return self.embed_documents([text])[0]
 
-
+# 用于本地进行测试的
 def build_vector_store(
     children: list[Document], embeddings: Embeddings
 ) -> InMemoryVectorStore:

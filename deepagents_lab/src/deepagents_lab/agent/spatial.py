@@ -246,7 +246,7 @@ def build_citation_targets(
     for parent in context.get("parent_contexts", []):
         for obj in parent.get("related_objects", []):
             related_counter += 1
-            cid = f"R{related_counter}"
+            cid = obj.get("citation_id") or f"R{related_counter}"
             if filter_set is not None and cid not in filter_set:
                 continue
             highlights = _extract_highlights(obj)

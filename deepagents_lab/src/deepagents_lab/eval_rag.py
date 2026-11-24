@@ -1,4 +1,4 @@
-"""基于 Golden Eval Dataset 对多模态 RAG 链路进行离线/在线消融评测。"""
+"""【离线评测脚本】基于 Golden Eval Dataset 对多模态 RAG 链路进行离线/在线消融评测。"""
 
 import argparse
 import json

@@ -603,7 +603,7 @@ class PaperKnowledgeBase:
             db_file.parent.mkdir(parents=True, exist_ok=True)
             self.meta_db_path = str(db_file)
 
-        self._conn = sqlite3.connect(self.meta_db_path)
+        self._conn = sqlite3.connect(self.meta_db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         if self.meta_db_path != ":memory:":

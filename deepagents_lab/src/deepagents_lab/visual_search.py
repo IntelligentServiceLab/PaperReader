@@ -1,4 +1,11 @@
-"""从同一份 MinerU 结果统一检索正文、图、表和公式。"""
+"""【测试 / 离线评测与迁移专用】单篇 MinerU 内存索引及本地 JSON 落盘实现。
+
+说明：产品主路径已全面切换到 `zilliz_store.PaperKnowledgeBase`（Zilliz Cloud + SQLite）。
+本模块保留用于：
+1. 零远端依赖的离线单元测试（`tests/test_visual_search.py`、`tests/test_agent_*.py`）；
+2. `eval_rag.py` 离线消融评测基线；
+3. `zilliz_store.py import-index` 零费用迁移旧本地索引的来源格式。
+"""
 
 import argparse
 import json

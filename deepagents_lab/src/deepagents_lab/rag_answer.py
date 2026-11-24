@@ -1,4 +1,8 @@
-"""基于检索证据包与官方裁图生成带引用校验的多模态论文回答。"""
+"""【调试入口 / 公共引用校验】单轮无记忆多模态 RAG 问答脚本。
+
+说明：产品主路径的多轮、标签与可控 Agent 编排已迁移至 `agent/` + `zilliz_store.py`；
+本模块的 CLI 仅保留作早期单轮调试脚本，其中的 `verify_citations` 由 `agent/graph.py` 复用。
+"""
 
 import argparse
 import json
@@ -6,8 +10,9 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-from openai import APIError, OpenAI
+from openai import APIError, APIStatusError, OpenAI
 
 from .answer_context import build_answer_context
 from .mineru import MinerUDocument
@@ -179,24 +184,96 @@ def build_multimodal_messages(
     return messages, allowed_ids, sent_images
 
 
-def make_vlm_answerer(client: OpenAI, model: str) -> AnswerCaller:
-    """构造调用 OpenAI 兼容多模态聊天接口的回答器。
+def make_vlm_answerer(
+    client: OpenAI,
+    model: str,
+    *,
+    on_usage: Callable[[Any], None] | None = None,
+    on_token_getter: Callable[[], Callable[[str], None] | None] | None = None,
+    thinking_getter: Callable[[], bool | None] | None = None,
+) -> AnswerCaller:
+    """构造调用 OpenAI 兼容多模态聊天接口的回答器，支持按需流式输出 token 与按需思考模式。
 
     参数：
         client：已配置密钥与地址的 OpenAI 客户端，由调用方管理生命周期。
         model：支持图文输入的回答模型 ID。
+        on_usage：可选用量统计回调，接收 OpenAI 响应对象以累加 token 消耗。
+        on_token_getter：可选获取当前上下文流式 token 回调的函数。
+        thinking_getter：可选返回本轮是否开启思考模式（`True`/`False`/`None`）的回调。
     """
+    thinking_supported = {"value": True}
+
+    def _create_completion(kwargs: dict[str, Any], enable_thinking: bool | None) -> Any:
+        """发起聊天补全请求；若上游接口不支持 enable_thinking 参数则自动降级重试。
+
+        参数：
+            kwargs：传给 `client.chat.completions.create` 的基础参数字典。
+            enable_thinking：期望的思考模式开关，None 表示不传递该参数。
+        """
+        if enable_thinking is not None and thinking_supported["value"]:
+            try:
+                return client.chat.completions.create(
+                    **kwargs,
+                    extra_body={"enable_thinking": enable_thinking},
+                )
+            except APIStatusError as exc:
+                if getattr(exc, "status_code", None) in (400, 422):
+                    thinking_supported["value"] = False
+                else:
+                    raise
+        return client.chat.completions.create(**kwargs)
+
     def call(messages: list[dict]) -> str:
         """发送多模态消息并返回完整回答文本；非正常截断时抛错。
 
         参数：
             messages：build_multimodal_messages() 构造的消息列表。
         """
-        response = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0.1,
+        on_token = on_token_getter() if on_token_getter is not None else None
+        enable_thinking = thinking_getter() if thinking_getter is not None else None
+        if on_token is not None:
+            stream = _create_completion(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.1,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                },
+                enable_thinking,
+            )
+            parts: list[str] = []
+            finish_reason: str | None = None
+            for chunk in stream:
+                if on_usage is not None and getattr(chunk, "usage", None) is not None:
+                    on_usage(chunk)
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                piece = getattr(delta, "content", None) if delta is not None else None
+                if piece:
+                    parts.append(piece)
+                    on_token(piece)
+                if getattr(choices[0], "finish_reason", None):
+                    finish_reason = choices[0].finish_reason
+            if finish_reason not in (None, "stop"):
+                raise RuntimeError(f"模型回答未正常结束：{finish_reason}")
+            text = "".join(parts).strip()
+            if not text:
+                raise RuntimeError("模型返回了空回答。")
+            return text
+
+        response = _create_completion(
+            {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.1,
+            },
+            enable_thinking,
         )
+        if on_usage is not None:
+            on_usage(response)
         choice = response.choices[0]
         if choice.finish_reason != "stop":
             raise RuntimeError(f"模型回答未正常结束：{choice.finish_reason}")

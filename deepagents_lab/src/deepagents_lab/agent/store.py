@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS runs (
     resolved_question TEXT NOT NULL DEFAULT '',
     trace_json TEXT NOT NULL DEFAULT '[]',
     sent_images_json TEXT NOT NULL DEFAULT '[]',
+    usage_json TEXT NOT NULL DEFAULT '{}',
     error TEXT,
     created_at TEXT NOT NULL,
     finished_at TEXT,
@@ -57,6 +58,14 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL,
     FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE,
     FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS thread_epochs (
+    thread_id TEXT PRIMARY KEY,
+    epoch_index INTEGER NOT NULL DEFAULT 1,
+    state_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_annotations_paper_page
@@ -153,6 +162,8 @@ def _row_to_run(row: sqlite3.Row) -> dict[str, Any]:
     参数：
         row：sqlite3.Row 查询结果行。
     """
+    keys = row.keys()
+    raw_usage = row["usage_json"] if "usage_json" in keys and row["usage_json"] else "{}"
     return {
         "run_id": row["run_id"],
         "thread_id": row["thread_id"],
@@ -161,6 +172,7 @@ def _row_to_run(row: sqlite3.Row) -> dict[str, Any]:
         "resolved_question": row["resolved_question"],
         "trace": json.loads(row["trace_json"]),
         "sent_images": json.loads(row["sent_images_json"]),
+        "usage": json.loads(raw_usage),
         "error": row["error"],
         "created_at": row["created_at"],
         "finished_at": row["finished_at"],
@@ -182,13 +194,25 @@ class AgentStore:
             path = Path(self.db_path).resolve()
             path.parent.mkdir(parents=True, exist_ok=True)
             self.db_path = str(path)
-        self._conn = sqlite3.connect(self.db_path)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         if self.db_path != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.executescript(_SCHEMA_SQL)
+        self._migrate_schema()
         self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """检查并平滑迁移旧版 SQLite 表结构，补充缺失的扩展列。"""
+        run_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if "usage_json" not in run_cols:
+            self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}'"
+            )
 
     def close(self) -> None:
         """关闭底层 SQLite 连接，释放文件句柄。"""
@@ -382,6 +406,33 @@ class AgentStore:
             "latest_run": latest_run,
         }
 
+    def delete_annotation(self, annotation_id: str) -> dict[str, Any]:
+        """删除指定标签及其 1:1 绑定的会话（级联清理消息、运行轨迹与纪元状态）。
+
+        参数：
+            annotation_id：目标标签 ID。
+
+        返回：
+            包含 `deleted`、`annotation_id`、`thread_id` 与 `paper_id` 的确认字典。
+        """
+        ann_row = self._conn.execute(
+            "SELECT annotation_id, thread_id, paper_id FROM annotations WHERE annotation_id = ?",
+            (annotation_id,),
+        ).fetchone()
+        if ann_row is None:
+            raise KeyError(f"未找到标签：{annotation_id}")
+        thr_id = str(ann_row["thread_id"])
+        paper_id = str(ann_row["paper_id"])
+        with self._conn:
+            # threads 删除会通过 ON DELETE CASCADE 级联清理 annotations / messages / runs / thread_epochs。
+            self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thr_id,))
+        return {
+            "deleted": True,
+            "annotation_id": annotation_id,
+            "thread_id": thr_id,
+            "paper_id": paper_id,
+        }
+
     def list_threads(self, paper_id: str | None = None) -> list[dict[str, Any]]:
         """列出全部会话或指定论文的会话，按最近更新时间倒序排列。
 
@@ -495,9 +546,9 @@ class AgentStore:
                 """
                 INSERT INTO runs (
                     run_id, thread_id, status, question, resolved_question,
-                    trace_json, sent_images_json, error, created_at, finished_at
+                    trace_json, sent_images_json, usage_json, error, created_at, finished_at
                 )
-                VALUES (?, ?, 'running', ?, ?, '[]', '[]', NULL, ?, NULL)
+                VALUES (?, ?, 'running', ?, ?, '[]', '[]', '{}', NULL, ?, NULL)
                 """,
                 (rid, thread_id, question, resolved_question, now),
             )
@@ -518,9 +569,10 @@ class AgentStore:
         resolved_question: str | None = None,
         trace: list[dict[str, Any]] | None = None,
         sent_images: list[dict[str, Any]] | None = None,
+        usage: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> dict[str, Any]:
-        """将运行记录标记为 `completed` 或 `failed`，并落盘执行轨迹与送图清单。
+        """将运行记录标记为 `completed` 或 `failed`，并落盘执行轨迹、送图清单与用量统计。
 
         参数：
             run_id：待结束的运行 ID。
@@ -528,6 +580,7 @@ class AgentStore:
             resolved_question：可选指代消解后的问题；为 None 时保留原值。
             trace：可选工具调用轨迹列表；为 None 时保留原值。
             sent_images：可选实际发送给多模态模型的裁图清单；为 None 时保留原值。
+            usage：可选单轮耗时与 Token/调用统计字典；为 None 时保留原值。
             error：失败时的错误摘要；为 None 时清空或保持 None。
 
         返回：
@@ -552,15 +605,26 @@ class AgentStore:
         new_images_json = (
             _dump_json(sent_images) if sent_images is not None else existing["sent_images_json"]
         )
+        existing_usage = existing["usage_json"] if "usage_json" in existing.keys() else "{}"
+        new_usage_json = _dump_json(usage) if usage is not None else existing_usage
         with self._conn:
             self._conn.execute(
                 """
                 UPDATE runs
                 SET status = ?, resolved_question = ?, trace_json = ?,
-                    sent_images_json = ?, error = ?, finished_at = ?
+                    sent_images_json = ?, usage_json = ?, error = ?, finished_at = ?
                 WHERE run_id = ?
                 """,
-                (status, new_resolved, new_trace_json, new_images_json, error, now, run_id),
+                (
+                    status,
+                    new_resolved,
+                    new_trace_json,
+                    new_images_json,
+                    new_usage_json,
+                    error,
+                    now,
+                    run_id,
+                ),
             )
             self._conn.execute(
                 "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
@@ -640,3 +704,70 @@ class AgentStore:
             (thread_id,),
         ).fetchone()
         return _row_to_run(row) if row is not None else None
+
+    def get_thread_epoch(self, thread_id: str) -> dict[str, Any] | None:
+        """读取指定会话当前活跃的 Append-Only 上下文纪元状态；尚无记录时返回 None。
+
+        参数：
+            thread_id：目标会话 ID。
+        """
+        self._require_thread(thread_id)
+        row = self._conn.execute(
+            "SELECT epoch_index, state_json, updated_at FROM thread_epochs WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        parsed = json.loads(row["state_json"] or "{}")
+        if not isinstance(parsed, dict):
+            return None
+        parsed.setdefault("epoch_index", int(row["epoch_index"] or 1))
+        parsed["updated_at"] = row["updated_at"]
+        return parsed
+
+    def save_thread_epoch(
+        self,
+        thread_id: str,
+        state: dict[str, Any],
+        *,
+        epoch_index: int | None = None,
+    ) -> dict[str, Any]:
+        """持久化指定会话的 Append-Only 上下文纪元状态（仅存裁图路径，不存 base64）。
+
+        参数：
+            thread_id：目标会话 ID。
+            state：纪元状态字典（含消息记录、已见证据映射、单调引用计数与摘要等）。
+            epoch_index：可选纪元序号覆盖；省略时取 `state.get("epoch_index", 1)`。
+
+        返回：
+            已写入并补充 `updated_at` 的纪元状态副本。
+        """
+        self._require_thread(thread_id)
+        idx = int(epoch_index if epoch_index is not None else state.get("epoch_index", 1))
+        now = _utc_now()
+        payload = dict(state)
+        payload["epoch_index"] = idx
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO thread_epochs (thread_id, epoch_index, state_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    epoch_index = excluded.epoch_index,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (thread_id, idx, _dump_json(payload), now),
+            )
+        payload["updated_at"] = now
+        return payload
+
+    def clear_thread_epoch(self, thread_id: str) -> None:
+        """清除指定会话当前保存的上下文纪元状态。
+
+        参数：
+            thread_id：目标会话 ID。
+        """
+        self._require_thread(thread_id)
+        with self._conn:
+            self._conn.execute("DELETE FROM thread_epochs WHERE thread_id = ?", (thread_id,))
