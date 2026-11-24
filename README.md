@@ -139,7 +139,7 @@ uv run python -m unittest discover -s tests -p "test_*.py" -v
 
 ---
 
-## 阶段一（当前优先）：真实论文实测与 RAG 评测体系建设
+## 阶段一：真实论文实测与 RAG 评测体系建设
 
 > **目标**：用量化指标代替“肉眼感觉”，在进入 Agent 编排和 Qdrant 迁移前，先摸清当前 RAG 底座在真实中英文论文上的召回率、排序质量和短板。
 
@@ -171,9 +171,8 @@ uv run python -m unittest discover -s tests -p "test_*.py" -v
 
 ---
 
-## 阶段二：高含金量科研阅读工作台 Agent（基于 LangGraph + SQLite）
+## 阶段二：科研阅读工作台 Agent（基于 LangGraph + SQLite）
 
-> **定位**：不是套壳自由循环的玩具 ReAct，而是围绕真实 PDF 科研阅读场景打造的**可控多模态状态机 Agent**，零新增核心依赖（复用已有 `langgraph`、`langchain`、`openai`、标准库 `sqlite3`）。
 
 ### 1. 四大核心产品场景（一等公民设计）
 
