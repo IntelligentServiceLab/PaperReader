@@ -239,9 +239,9 @@ src/deepagents_lab/agent/
 
 ---
 
-## 阶段四：企业级双后端架构（Python AI+RAG 微服务 + Spring Boot/MySQL + 类 NeoRead 前端）
+## 阶段四： 双后端架构（Python AI+RAG 微服务 + Spring Boot/MySQL + 类 NeoRead 前端）
 
-采用标准企业级双后端分工：**Spring Boot（MySQL 8.0）为唯一业务真相源与统一网关，Python FastAPI（`deepagents_lab`）为无用户态纯 AI + RAG 计算引擎**。
+采用标准 双后端分工：**Spring Boot（MySQL 8.0）为唯一业务真相源与统一网关，Python FastAPI（`deepagents_lab`）为无用户态纯 AI + RAG 计算引擎**。
 
 ### 阶段 4A（本仓库 Python 收官）：纯 AI + RAG FastAPI 微服务
 - **工程护栏**：外部模型 API 瞬态错误指数退避重试（仅 429/5xx/超时/断连，绝不对 400/401/404 重试）；单轮耗时 `duration_ms`、`llm_calls` 与 `token_usage` 统计落盘。
