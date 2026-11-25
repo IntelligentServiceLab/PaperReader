@@ -46,6 +46,8 @@ ai:
   sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:600000}
   connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:10000}
   response-timeout-ms: ${AI_RESPONSE_TIMEOUT_MS:600000}
+  key-encryption-secret: ${AI_KEY_ENCRYPTION_SECRET:local-dev-ai-key-encryption-secret-override-in-prod}
+  platform-mineru-free-limit: ${AI_PLATFORM_MINERU_FREE_LIMIT:3}
 
 cors:
   allowed-origin-patterns: ${CORS_ALLOWED_ORIGIN_PATTERNS:*}

@@ -39,6 +39,8 @@ public class PaperDoc {
 
     private String ingestJobId;
 
+    private Boolean usedPlatformMineru;
+
     private Long createdBy;
 
     private LocalDateTime createdAt;

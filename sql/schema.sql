@@ -71,10 +71,11 @@ CREATE TABLE IF NOT EXISTS paper_doc (
     storage_path    VARCHAR(512) NOT NULL COMMENT '原始 PDF 存储路径',
     mineru_dir      VARCHAR(512) DEFAULT NULL COMMENT 'MinerU 解包目录路径',
     total_pages     INT          NOT NULL DEFAULT 0 COMMENT 'PDF 总页数',
-    parse_status    VARCHAR(32)  NOT NULL DEFAULT 'READY' COMMENT 'PENDING/PROCESSING/READY/FAILED',
-    error_message   VARCHAR(512) DEFAULT NULL COMMENT '解析失败原因',
-    ingest_job_id   VARCHAR(64)  DEFAULT NULL COMMENT 'Python 异步入库任务 ID',
-    created_by      BIGINT       NOT NULL COMMENT '首次上传用户 ID',
+    parse_status         VARCHAR(32)  NOT NULL DEFAULT 'READY' COMMENT 'PENDING/PROCESSING/READY/FAILED/LOCAL_ONLY',
+    error_message        VARCHAR(512) DEFAULT NULL COMMENT '解析失败原因',
+    ingest_job_id        VARCHAR(64)  DEFAULT NULL COMMENT 'Python 异步入库任务 ID',
+    used_platform_mineru TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否消耗了创建者的平台免费 MinerU 解析额度',
+    created_by           BIGINT       NOT NULL COMMENT '首次上传用户 ID',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
@@ -159,3 +160,21 @@ CREATE TABLE IF NOT EXISTS user_pdf_highlight (
     PRIMARY KEY (id),
     KEY idx_user_paper_page (user_id, paper_id, pdf_page)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户私有 PDF 多色文字高亮与批注表';
+
+-- 9. 用户个人 AI 模型与 MinerU 密钥配置表
+CREATE TABLE IF NOT EXISTS user_ai_config (
+    id                     BIGINT       NOT NULL AUTO_INCREMENT,
+    user_id                BIGINT       NOT NULL,
+    provider_name          VARCHAR(64)  NOT NULL DEFAULT 'custom' COMMENT '预设服务商标识',
+    base_url               VARCHAR(255) DEFAULT NULL COMMENT 'OpenAI 兼容接口 Base URL',
+    model_name             VARCHAR(128) DEFAULT NULL COMMENT '多模态/对话模型名',
+    api_key_encrypted      TEXT         DEFAULT NULL COMMENT 'LLM API Key AES-256-GCM 密文',
+    api_key_masked         VARCHAR(64)  DEFAULT NULL COMMENT 'LLM API Key 脱敏掩码',
+    mineru_token_encrypted TEXT         DEFAULT NULL COMMENT 'MinerU Token AES-256-GCM 密文',
+    mineru_token_masked    VARCHAR(64)  DEFAULT NULL COMMENT 'MinerU Token 脱敏掩码',
+    last_verified_at       DATETIME     DEFAULT NULL COMMENT '最近 LLM 连通性验证时间',
+    created_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_user_id (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户个人 AI 模型与 MinerU 密钥配置表';

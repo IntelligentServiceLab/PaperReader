@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
 import com.workbench.dto.AskRequest;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.InterruptRequest;
 import com.workbench.dto.PythonIngestResponse;
 import com.workbench.dto.PythonJobStatusResponse;
@@ -49,10 +50,19 @@ public class PythonAiClient {
             new ParameterizedTypeReference<ServerSentEvent<String>>() {
             };
 
+    public static final String HEADER_USER_LLM_API_KEY = "X-User-LLM-Api-Key";
+    public static final String HEADER_USER_LLM_BASE_URL = "X-User-LLM-Base-Url";
+    public static final String HEADER_USER_LLM_MODEL = "X-User-LLM-Model";
+    public static final String HEADER_USER_MINERU_TOKEN = "X-User-Mineru-Token";
+
     private final WebClient pythonWebClient;
     private final ObjectMapper objectMapper;
 
     public PythonIngestResponse ingestPaper(String paperId, String pdfPath) {
+        return ingestPaper(paperId, pdfPath, null);
+    }
+
+    public PythonIngestResponse ingestPaper(String paperId, String pdfPath, DecryptedLlmConfig llmConfig) {
         Map<String, Object> body = new HashMap<>();
         body.put("paper_id", paperId);
         body.put("pdf_path", pdfPath);
@@ -63,6 +73,7 @@ public class PythonAiClient {
                         .uri("/api/papers/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, true))
                         .bodyValue(body)
                         .exchangeToMono(resp -> handleJsonResponse(resp, PythonIngestResponse.class))
         );
@@ -153,19 +164,31 @@ public class PythonAiClient {
     }
 
     public Map<String, Object> compactThread(String threadId) {
+        return compactThread(threadId, null);
+    }
+
+    public Map<String, Object> compactThread(String threadId, DecryptedLlmConfig llmConfig) {
         return executeMono(
                 pythonWebClient.post()
                         .uri("/api/threads/{threadId}/compact", threadId)
                         .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, false))
                         .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
         );
     }
 
     public Flux<ServerSentEvent<String>> streamAsk(String paperId, AskRequest request) {
+        return streamAsk(paperId, request, null);
+    }
+
+    public Flux<ServerSentEvent<String>> streamAsk(String paperId,
+                                                   AskRequest request,
+                                                   DecryptedLlmConfig llmConfig) {
         return pythonWebClient.post()
                 .uri("/api/papers/{paperId}/ask/stream", paperId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
+                .headers(headers -> applyByokHeaders(headers, llmConfig, false))
                 .bodyValue(request)
                 .exchangeToFlux(resp -> {
                     if (resp.statusCode().isError()) {
@@ -175,6 +198,24 @@ public class PythonAiClient {
                     }
                     return resp.bodyToFlux(SSE_TYPE);
                 });
+    }
+
+    private void applyByokHeaders(HttpHeaders headers, DecryptedLlmConfig config, boolean includeMineruToken) {
+        if (config == null) {
+            return;
+        }
+        if (StringUtils.hasText(config.getApiKey())) {
+            headers.set(HEADER_USER_LLM_API_KEY, config.getApiKey().trim());
+        }
+        if (StringUtils.hasText(config.getBaseUrl())) {
+            headers.set(HEADER_USER_LLM_BASE_URL, config.getBaseUrl().trim());
+        }
+        if (StringUtils.hasText(config.getModelName())) {
+            headers.set(HEADER_USER_LLM_MODEL, config.getModelName().trim());
+        }
+        if (includeMineruToken && StringUtils.hasText(config.getMineruToken())) {
+            headers.set(HEADER_USER_MINERU_TOKEN, config.getMineruToken().trim());
+        }
     }
 
     public Map<String, Object> interruptRun(String runId, InterruptRequest request) {

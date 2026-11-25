@@ -1,6 +1,7 @@
 package com.workbench.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -21,4 +22,7 @@ public class PaperUploadResp {
     private String parseStatus;
     private String jobId;
     private boolean instantHit;
+
+    @JsonProperty("mineru_quota_exceeded")
+    private Boolean mineruQuotaExceeded;
 }

@@ -51,6 +51,24 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    KEY idx_user_paper_page (user_id, paper_id, pdf_page)" +
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户私有 PDF 多色文字高亮与批注表'";
 
+    private static final String CREATE_USER_AI_CONFIG_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS user_ai_config (" +
+            "    id                     BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    user_id                BIGINT       NOT NULL," +
+            "    provider_name          VARCHAR(64)  NOT NULL DEFAULT 'custom' COMMENT '预设服务商标识'," +
+            "    base_url               VARCHAR(255) DEFAULT NULL COMMENT 'OpenAI 兼容接口 Base URL'," +
+            "    model_name             VARCHAR(128) DEFAULT NULL COMMENT '多模态/对话模型名'," +
+            "    api_key_encrypted      TEXT         DEFAULT NULL COMMENT 'LLM API Key AES-256-GCM 密文'," +
+            "    api_key_masked         VARCHAR(64)  DEFAULT NULL COMMENT 'LLM API Key 脱敏掩码'," +
+            "    mineru_token_encrypted TEXT         DEFAULT NULL COMMENT 'MinerU Token AES-256-GCM 密文'," +
+            "    mineru_token_masked    VARCHAR(64)  DEFAULT NULL COMMENT 'MinerU Token 脱敏掩码'," +
+            "    last_verified_at       DATETIME     DEFAULT NULL COMMENT '最近 LLM 连通性验证时间'," +
+            "    created_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    UNIQUE KEY uk_user_id (user_id)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户个人 AI 模型与 MinerU 密钥配置表'";
+
     private final ObjectProvider<DataSource> dataSourceProvider;
 
     @Override
@@ -68,6 +86,12 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             );
             ensureColumnExists(
                     conn,
+                    "paper_doc",
+                    "used_platform_mineru",
+                    "ALTER TABLE paper_doc ADD COLUMN used_platform_mineru TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否消耗了创建者的平台免费 MinerU 解析额度'"
+            );
+            ensureColumnExists(
+                    conn,
                     "user_paper_rel",
                     "is_completed",
                     "ALTER TABLE user_paper_rel ADD COLUMN is_completed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否手动标记已读完'"
@@ -80,6 +104,7 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             );
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute(CREATE_HIGHLIGHT_TABLE_SQL);
+                stmt.execute(CREATE_USER_AI_CONFIG_TABLE_SQL);
             }
             ensureColumnExists(
                     conn,

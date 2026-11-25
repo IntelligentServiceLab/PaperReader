@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * 下游 Python FastAPI 服务配置属性。
+ * 下游 Python FastAPI 服务与 BYOK 密钥加密/额度配置属性。
  */
 @Data
 @Component
@@ -19,4 +19,8 @@ public class AiProperties {
     private int connectTimeoutMs = 10000;
 
     private long responseTimeoutMs = 600000L;
+
+    private String keyEncryptionSecret = "local-dev-ai-key-encryption-secret-override-in-prod";
+
+    private int platformMineruFreeLimit = 3;
 }
