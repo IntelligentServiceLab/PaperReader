@@ -121,6 +121,13 @@ export async function fetchPaperStatusApi(paperId: string): Promise<PaperStatusR
   );
 }
 
+export async function enablePaperAiApi(paperId: string): Promise<PaperStatusResponse> {
+  return apiJson<PaperStatusResponse>(
+    `/api/v1/papers/${encodeURIComponent(paperId)}/enable-ai`,
+    { method: 'POST' }
+  );
+}
+
 export async function updatePaperProgressApi(
   paperId: string,
   lastPage: number,

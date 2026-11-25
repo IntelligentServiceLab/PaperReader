@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { AlertCircle, Sparkles, X } from 'lucide-react';
+import { AlertCircle, KeyRound, Sparkles, X } from 'lucide-react';
+import { fetchAiConfigApi } from '../api/aiConfig';
 import {
   compactThreadApi,
   createHighlightApi,
   deleteAnnotationApi,
   deleteHighlightApi,
+  enablePaperAiApi,
   fetchAnnotationsApi,
   fetchHighlightsApi,
   fetchPaperStatusApi,
@@ -24,6 +26,7 @@ import {
 } from '../api/papers';
 import { streamAskPaperApi } from '../api/stream';
 import { AccountSecurityModal } from '../components/AccountSecurityModal';
+import { AiSettingsModal } from '../components/AiSettingsModal';
 import { ImagePreviewModal } from '../components/ImagePreviewModal';
 import { LeftSidebar, type LeftTabKey } from '../components/LeftSidebar';
 import { PdfWorkspace, type PdfWorkspaceHandle } from '../components/PdfWorkspace';
@@ -33,6 +36,7 @@ import { UploadPaperModal } from '../components/UploadPaperModal';
 import { UsageModal } from '../components/UsageModal';
 import { useAuth } from '../context/AuthContext';
 import type {
+  AiConfigStatus,
   AnnotationItem,
   AskStreamRequest,
   BBox,
@@ -179,6 +183,12 @@ export function WorkbenchPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiSettingsNotice, setAiSettingsNotice] = useState<string | null>(null);
+  const [aiConfig, setAiConfig] = useState<AiConfigStatus | null>(null);
+  const [aiConfigLoaded, setAiConfigLoaded] = useState(false);
+  const [enablingAi, setEnablingAi] = useState(false);
+  const [gateHint, setGateHint] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<{ src: string; caption: string } | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [paperIngestStatus, setPaperIngestStatus] = useState<PaperStatusResponse | null>(null);
@@ -187,6 +197,7 @@ export function WorkbenchPage() {
   const activeAnnotation =
     annotations.find((a) => a.annotation_id === activeAnnotationId) ?? null;
 
+  const llmConfigured = aiConfigLoaded ? Boolean(aiConfig?.llm_configured) : true;
   const activeParseStatus = (
     (paperIngestStatus?.paperId === activePaperId ? paperIngestStatus?.parseStatus : undefined) ??
     activePaper?.parse_status ??
@@ -199,6 +210,48 @@ export function WorkbenchPage() {
     100,
     Math.max(0, Math.round(paperIngestStatus?.progress ?? 0))
   );
+
+  const openAiSettingsWithNotice = useCallback((notice?: string) => {
+    setAiSettingsNotice(notice ?? null);
+    setAiSettingsOpen(true);
+    if (notice) {
+      setGateHint(notice);
+    }
+  }, []);
+
+  const requireLlmKey = useCallback(
+    (reason: string): boolean => {
+      if (aiConfigLoaded && !aiConfig?.llm_configured) {
+        openAiSettingsWithNotice(reason);
+        return false;
+      }
+      return true;
+    },
+    [aiConfigLoaded, aiConfig, openAiSettingsWithNotice]
+  );
+
+  useEffect(() => {
+    if (!gateHint) return;
+    const timer = window.setTimeout(() => setGateHint(null), 3600);
+    return () => window.clearTimeout(timer);
+  }, [gateHint]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAiConfigApi()
+      .then((cfg) => {
+        if (!cancelled) setAiConfig(cfg);
+      })
+      .catch(() => {
+        if (!cancelled) setAiConfig(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAiConfigLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     applyStoredTheme(theme);
@@ -819,6 +872,9 @@ export function WorkbenchPage() {
 
   const handleRegionSelected = (region: PendingRegion) => {
     if (busy) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可使用划词问 AI 与框选精读功能。')) {
+      return;
+    }
     updateRightCollapsed(false);
     setPendingRegion(region);
     setActiveAnnotationId(null);
@@ -826,6 +882,34 @@ export function WorkbenchPage() {
     setActiveHighlights([]);
     setActiveCitationId(null);
     setChatFocusTrigger((v) => v + 1);
+  };
+
+  const handleEnablePaperAi = async () => {
+    if (!activePaperId || enablingAi) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，再启用论文后台 AI 解析。')) {
+      return;
+    }
+    setEnablingAi(true);
+    setBannerError(null);
+    try {
+      const statusResp = await enablePaperAiApi(activePaperId);
+      const nextStatus = (statusResp.parseStatus || 'PROCESSING').toUpperCase();
+      setPaperIngestStatus(statusResp);
+      setPapers((prev) =>
+        prev.map((p) =>
+          p.paper_id === activePaperId
+            ? { ...p, parse_status: nextStatus, error_message: statusResp.errorMessage ?? null }
+            : p
+        )
+      );
+      fetchAiConfigApi()
+        .then((cfg) => setAiConfig(cfg))
+        .catch(() => {});
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '启动 AI 解析失败');
+    } finally {
+      setEnablingAi(false);
+    }
   };
 
   const handleCitationClick = (target: CitationTarget, citationId: string) => {
@@ -844,7 +928,16 @@ export function WorkbenchPage() {
     question: string,
     overrideRegion?: PendingRegion | null
   ) => {
-    if (!activePaperId || busy || isIngesting || activeParseStatus === 'FAILED') return;
+    if (
+      !activePaperId ||
+      busy ||
+      !llmConfigured ||
+      isIngesting ||
+      activeParseStatus === 'LOCAL_ONLY' ||
+      activeParseStatus === 'FAILED'
+    ) {
+      return;
+    }
 
     const effectiveRegion = overrideRegion !== undefined ? overrideRegion : pendingRegion;
 
@@ -1014,6 +1107,9 @@ export function WorkbenchPage() {
 
   const handleTranslateTextSelection = (region: PendingRegion) => {
     if (busy) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可使用划词翻译功能。')) {
+      return;
+    }
     updateRightCollapsed(false);
     setActiveAnnotationId(null);
     setActiveThreadId(null);
@@ -1082,6 +1178,9 @@ export function WorkbenchPage() {
         onFitWidth={() => void handleFitWidth()}
         selectMode={selectMode}
         onToggleSelectMode={() => {
+          if (!selectMode && !requireLlmKey('请先配置个人 LLM API Key，即可开启「框选提问」精读图表与公式。')) {
+            return;
+          }
           setSelectMode((v) => {
             const next = !v;
             if (next) setTextBoxMode(false);
@@ -1104,6 +1203,8 @@ export function WorkbenchPage() {
         }}
         theme={theme}
         onCycleTheme={cycleTheme}
+        aiConfigured={Boolean(aiConfig?.llm_configured)}
+        onOpenAiSettings={() => openAiSettingsWithNotice()}
         onOpenUsage={() => setUsageOpen(true)}
         onOpenSecurity={() => setSecurityOpen(true)}
         user={user}
@@ -1246,6 +1347,11 @@ export function WorkbenchPage() {
               paperId={activePaperId}
               paperParseStatus={activeParseStatus}
               paperIngestStatus={paperIngestStatus}
+              aiConfig={aiConfig}
+              aiConfigLoaded={aiConfigLoaded}
+              enablingAi={enablingAi}
+              onOpenAiSettings={(notice) => openAiSettingsWithNotice(notice)}
+              onEnablePaperAi={() => void handleEnablePaperAi()}
               onReuploadPaper={() => setUploadOpen(true)}
               activeAnnotation={activeAnnotation}
               activeThreadId={activeThreadId}
@@ -1273,6 +1379,19 @@ export function WorkbenchPage() {
         onPaperReady={handlePaperUploadedReady}
       />
       <UsageModal open={usageOpen} onClose={() => setUsageOpen(false)} />
+      <AiSettingsModal
+        open={aiSettingsOpen}
+        initialConfig={aiConfig}
+        notice={aiSettingsNotice}
+        onClose={() => {
+          setAiSettingsOpen(false);
+          setAiSettingsNotice(null);
+        }}
+        onSaved={(cfg) => {
+          setAiConfig(cfg);
+          setAiConfigLoaded(true);
+        }}
+      />
       <AccountSecurityModal
         open={securityOpen}
         username={user?.username}
@@ -1284,6 +1403,17 @@ export function WorkbenchPage() {
         caption={previewImg?.caption ?? ''}
         onClose={() => setPreviewImg(null)}
       />
+
+      {gateHint && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ios-card fixed top-14 right-4 z-40 max-w-[340px] border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center gap-2.5 shadow-lg"
+        >
+          <KeyRound className="w-4 h-4 text-[#D97706] shrink-0" />
+          <span className="text-[12px] text-[#92400E] leading-snug">{gateHint}</span>
+        </div>
+      )}
 
       {bannerError && (
         <div

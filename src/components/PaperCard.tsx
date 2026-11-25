@@ -48,11 +48,16 @@ export function PaperCard({
 }: PaperCardProps) {
   const [confirmRemove, setConfirmRemove] = useState(false);
 
-  const effectiveStatus = liveStatus?.parseStatus ?? paper.parse_status ?? 'READY';
+  const effectiveStatus = (
+    liveStatus?.parseStatus ??
+    paper.parse_status ??
+    'READY'
+  ).toUpperCase();
   const isProcessing =
     effectiveStatus === 'PROCESSING' || effectiveStatus === 'PENDING';
   const isFailed = effectiveStatus === 'FAILED';
-  const isReady = !isProcessing && !isFailed;
+  const isLocalOnly = effectiveStatus === 'LOCAL_ONLY';
+  const isReady = !isProcessing && !isFailed && !isLocalOnly;
   const canOpenReader = !isFailed;
 
   const isCompleted = Boolean(paper.is_completed);
@@ -100,26 +105,33 @@ export function PaperCard({
               <span>解析失败</span>
             </span>
           ) : (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void onToggleCompleted(paper.paper_id, !isCompleted);
-              }}
-              title={isCompleted ? '点击取消已读完标记' : '点击标记为已读完'}
-              className={`ios-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer ${
-                isCompleted
-                  ? 'bg-[#2E9E5B]/12 border-[#2E9E5B]/35 text-[#2E9E5B]'
-                  : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A] hover:border-[#D97706]/50 hover:text-[#B45309]'
-              }`}
-            >
-              {isCompleted ? (
-                <CheckCircle2 className="w-3.5 h-3.5 fill-[#2E9E5B] text-white" />
-              ) : (
-                <Circle className="w-3.5 h-3.5" />
+            <div className="inline-flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onToggleCompleted(paper.paper_id, !isCompleted);
+                }}
+                title={isCompleted ? '点击取消已读完标记' : '点击标记为已读完'}
+                className={`ios-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer ${
+                  isCompleted
+                    ? 'bg-[#2E9E5B]/12 border-[#2E9E5B]/35 text-[#2E9E5B]'
+                    : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A] hover:border-[#D97706]/50 hover:text-[#B45309]'
+                }`}
+              >
+                {isCompleted ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 fill-[#2E9E5B] text-white" />
+                ) : (
+                  <Circle className="w-3.5 h-3.5" />
+                )}
+                <span>{isCompleted ? '已读完' : '标记已读完'}</span>
+              </button>
+              {isLocalOnly && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E6E4DD] text-[#78716C] text-[11px] font-medium">
+                  仅阅读
+                </span>
               )}
-              <span>{isCompleted ? '已读完' : '标记已读完'}</span>
-            </button>
+            </div>
           )}
 
           <div
@@ -216,7 +228,7 @@ export function PaperCard({
       ) : (
         <div className="space-y-3 pt-1">
           {/* Objective Reading Progress Bar (Pure Warm Amber) */}
-          {isReady && (
+          {(isReady || isLocalOnly) && (
             <div className="space-y-1.5">
               {hasTotalPages ? (
                 <>

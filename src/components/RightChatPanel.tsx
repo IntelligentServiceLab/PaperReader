@@ -6,6 +6,7 @@ import {
   Code2,
   Copy,
   FileUp,
+  KeyRound,
   Layers,
   Loader2,
   Plus,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AiConfigStatus,
   AnnotationItem,
   ChatMessage,
   CitationTarget,
@@ -32,6 +34,11 @@ interface RightChatPanelProps {
   paperId: string | null;
   paperParseStatus?: string;
   paperIngestStatus?: PaperStatusResponse | null;
+  aiConfig?: AiConfigStatus | null;
+  aiConfigLoaded?: boolean;
+  enablingAi?: boolean;
+  onOpenAiSettings?: (notice?: string) => void;
+  onEnablePaperAi?: () => void;
   onReuploadPaper?: () => void;
   activeAnnotation: AnnotationItem | null;
   activeThreadId: string | null;
@@ -262,6 +269,11 @@ export function RightChatPanel({
   paperId,
   paperParseStatus,
   paperIngestStatus,
+  aiConfig,
+  aiConfigLoaded = false,
+  enablingAi = false,
+  onOpenAiSettings,
+  onEnablePaperAi,
   onReuploadPaper,
   activeAnnotation,
   activeThreadId,
@@ -288,16 +300,28 @@ export function RightChatPanel({
     paperParseStatus ??
     'READY'
   ).toUpperCase();
+  const llmConfigured = aiConfigLoaded ? Boolean(aiConfig?.llm_configured) : true;
+  const isMissingLlmKey = Boolean(paperId) && aiConfigLoaded && !llmConfigured;
+  const isLocalOnly =
+    Boolean(paperId) && !isMissingLlmKey && normalizedParseStatus === 'LOCAL_ONLY';
   const isIngesting =
     Boolean(paperId) &&
+    !isMissingLlmKey &&
     (normalizedParseStatus === 'PROCESSING' || normalizedParseStatus === 'PENDING');
-  const isParseFailed = Boolean(paperId) && normalizedParseStatus === 'FAILED';
-  const aiLocked = isIngesting || isParseFailed;
+  const isParseFailed =
+    Boolean(paperId) && !isMissingLlmKey && normalizedParseStatus === 'FAILED';
+  const aiLocked = isMissingLlmKey || isLocalOnly || isIngesting || isParseFailed;
   const ingestProgress = Math.min(
     100,
     Math.max(0, Math.round(paperIngestStatus?.progress ?? 8))
   );
   const activeIngestIdx = resolveIngestStepIndex(paperIngestStatus?.stage);
+
+  const hasPersonalMineru = Boolean(aiConfig?.mineru_configured);
+  const mineruUsed = aiConfig?.platform_mineru_used ?? 0;
+  const mineruLimit = Math.max(1, aiConfig?.platform_mineru_limit ?? 3);
+  const mineruRemaining = Math.max(0, mineruLimit - mineruUsed);
+  const canEnableAi = hasPersonalMineru || mineruRemaining > 0;
 
   useEffect(() => {
     if (pendingRegion || focusInputTrigger > 0) {
@@ -388,7 +412,115 @@ export function RightChatPanel({
         ref={listRef}
         className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#F8F7F4]"
       >
-        {isIngesting ? (
+        {isMissingLlmKey ? (
+          <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8.5 h-8.5 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-[13.5px] font-semibold text-[#1F2328] leading-snug">
+                  配置 API Key 解锁 AI 学术助手
+                </h3>
+                <p className="text-[12px] text-[#57606A] leading-relaxed">
+                  填写个人 OpenAI 兼容多模态密钥（支持百炼 / DeepSeek / 硅基流动 / OpenAI），即时解锁：
+                </p>
+              </div>
+            </div>
+
+            <ul className="space-y-1.5 text-[12px] text-[#57606A] bg-[#FAF9F6] border border-[#E6E4DD] rounded-xl p-3">
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>划词问 AI、保留专业术语的一键中文翻译</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>框选论文图表 / 公式与多模态跨页问答</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>[E1] / [R1] 证据引用溯源与原文高亮定位</span>
+              </li>
+            </ul>
+
+            <button
+              type="button"
+              onClick={() => onOpenAiSettings?.()}
+              className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>立即配置 API Key</span>
+            </button>
+
+            <p className="text-[11px] text-[#8C959F] leading-relaxed text-center">
+              划词 5 色荧光高亮、添加文字框批注与页内搜索当前可免费使用
+            </p>
+          </div>
+        ) : isLocalOnly ? (
+          <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8.5 h-8.5 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-[13.5px] font-semibold text-[#1F2328] leading-snug">
+                  启用 AI 解析与索引
+                </h3>
+                <p className="text-[12px] text-[#57606A] leading-relaxed">
+                  当前论文处于「仅阅读」模式，启用后台版面解析与向量索引后即可解锁智能问答与引用定位。
+                </p>
+              </div>
+            </div>
+
+            {canEnableAi ? (
+              <>
+                <div className="px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD] flex items-center justify-between text-[11.5px]">
+                  <span className="text-[#57606A]">解析额度状态</span>
+                  {hasPersonalMineru ? (
+                    <span className="text-[#2E9E5B] font-medium">
+                      已配置个人 MinerU Token · 不限篇数
+                    </span>
+                  ) : (
+                    <span className="text-[#B45309] font-medium font-mono tabular-nums">
+                      平台免费剩余 {mineruRemaining} / {mineruLimit} 篇
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={enablingAi}
+                  onClick={() => onEnablePaperAi?.()}
+                  className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  {enablingAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{enablingAi ? '正在启动后台解析…' : '立即启用 AI 解析'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="px-3 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[12px] text-[#92400E] leading-relaxed">
+                  3 篇平台免费新解析额度已用完，填写个人 MinerU Token（官网每日免费 5000 页）即可解锁无限解析。
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAiSettings?.('填写个人 MinerU API Token 后，即可解锁无限篇新论文解析。')
+                  }
+                  className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>去填写 MinerU Token</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : isIngesting ? (
           <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
@@ -705,11 +837,15 @@ export function RightChatPanel({
             onKeyDown={handleKeyDown}
             disabled={!paperId || aiLocked}
             placeholder={
-              isIngesting
-                ? 'AI 索引构建完成后自动解锁提问…'
-                : isParseFailed
-                  ? '论文解析失败，请先重新上传解析…'
-                  : '针对论文或框选区域提问…'
+              isMissingLlmKey
+                ? '请先配置个人 LLM API Key 解锁提问…'
+                : isLocalOnly
+                  ? '启用 AI 解析与索引后即可提问…'
+                  : isIngesting
+                    ? 'AI 索引构建完成后自动解锁提问…'
+                    : isParseFailed
+                      ? '论文解析失败，请先重新上传解析…'
+                      : '针对论文或框选区域提问…'
             }
             className="w-full min-h-[58px] max-h-[140px] resize-y px-3 pt-2.5 pb-1 bg-transparent focus:outline-none text-[13px] text-[#1F2328] placeholder:text-[#8C959F] disabled:cursor-not-allowed disabled:opacity-65"
           />

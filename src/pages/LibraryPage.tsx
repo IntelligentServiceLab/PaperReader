@@ -7,6 +7,7 @@ import {
   BookOpen,
   CheckCircle2,
   FileUp,
+  KeyRound,
   Loader2,
   LogOut,
   Moon,
@@ -16,6 +17,7 @@ import {
   SunMedium,
   X,
 } from 'lucide-react';
+import { fetchAiConfigApi } from '../api/aiConfig';
 import {
   fetchPaperStatusApi,
   listPapersApi,
@@ -23,12 +25,14 @@ import {
   togglePaperCompletedApi,
 } from '../api/papers';
 import { AccountSecurityModal } from '../components/AccountSecurityModal';
+import { AiSettingsModal } from '../components/AiSettingsModal';
 import { PaperCard } from '../components/PaperCard';
 import { RenamePaperModal } from '../components/RenamePaperModal';
 import { UploadPaperModal } from '../components/UploadPaperModal';
 import { UsageModal } from '../components/UsageModal';
 import { useAuth } from '../context/AuthContext';
 import type {
+  AiConfigStatus,
   PaperItem,
   PaperStatusResponse,
   ReaderTheme,
@@ -59,8 +63,8 @@ function isPaperCompleted(p: PaperItem): boolean {
 }
 
 function isPaperReading(p: PaperItem): boolean {
-  const status = p.parse_status ?? 'READY';
-  return status === 'READY' && !p.is_completed;
+  const status = (p.parse_status ?? 'READY').toUpperCase();
+  return (status === 'READY' || status === 'LOCAL_ONLY') && !p.is_completed;
 }
 
 export function LibraryPage() {
@@ -82,6 +86,8 @@ export function LibraryPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AiConfigStatus | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -113,6 +119,11 @@ export function LibraryPage() {
 
   useEffect(() => {
     void loadPapers(true);
+    fetchAiConfigApi()
+      .then((cfg) => setAiConfig(cfg))
+      .catch(() => {
+        // Ignore silent fetch error on library load
+      });
   }, [loadPapers]);
 
   // Background poll every 2.5s while any paper is PROCESSING / PENDING
@@ -326,6 +337,21 @@ export function LibraryPage() {
 
           <button
             type="button"
+            onClick={() => setAiSettingsOpen(true)}
+            title="配置个人 LLM API Key 与 MinerU Token"
+            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
+            <span>AI 配置</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                aiConfig?.llm_configured ? 'bg-[#2E9E5B]' : 'bg-[#D97706]'
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setUsageOpen(true)}
             className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -532,6 +558,12 @@ export function LibraryPage() {
         }}
       />
       <UsageModal open={usageOpen} onClose={() => setUsageOpen(false)} />
+      <AiSettingsModal
+        open={aiSettingsOpen}
+        initialConfig={aiConfig}
+        onClose={() => setAiSettingsOpen(false)}
+        onSaved={(cfg) => setAiConfig(cfg)}
+      />
       <AccountSecurityModal
         open={securityOpen}
         username={user?.username}

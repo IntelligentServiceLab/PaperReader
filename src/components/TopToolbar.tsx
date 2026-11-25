@@ -8,6 +8,7 @@ import {
   Circle,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   LogOut,
   Maximize2,
@@ -61,6 +62,8 @@ interface TopToolbarProps {
   onOpenSearch: () => void;
   theme: ReaderTheme;
   onCycleTheme: () => void;
+  aiConfigured?: boolean;
+  onOpenAiSettings: () => void;
   onOpenUsage: () => void;
   onOpenSecurity: () => void;
   user: UserProfile | null;
@@ -105,6 +108,8 @@ export function TopToolbar({
   onOpenSearch,
   theme,
   onCycleTheme,
+  aiConfigured = false,
+  onOpenAiSettings,
   onOpenUsage,
   onOpenSecurity,
   user,
@@ -495,6 +500,21 @@ export function TopToolbar({
             <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
           )}
           <span className="hidden xl:inline">{themeMeta.label}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAiSettings}
+          title="配置个人 LLM API Key 与 MinerU Token"
+          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+        >
+          <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
+          <span className="hidden xl:inline">AI 配置</span>
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              aiConfigured ? 'bg-[#2E9E5B]' : 'bg-[#D97706]'
+            }`}
+          />
         </button>
 
         <button

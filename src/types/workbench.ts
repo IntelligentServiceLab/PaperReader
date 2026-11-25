@@ -201,6 +201,36 @@ export interface PaperUploadResponse {
   jobId?: string;
   instantHit?: boolean;
   instant_hit?: boolean;
+  mineruQuotaExceeded?: boolean;
+  mineru_quota_exceeded?: boolean;
+}
+
+export interface AiConfigStatus {
+  llm_configured: boolean;
+  provider_name: string | null;
+  base_url: string | null;
+  model_name: string | null;
+  api_key_masked: string | null;
+  mineru_configured: boolean;
+  mineru_token_masked: string | null;
+  platform_mineru_used: number;
+  platform_mineru_limit: number;
+  last_verified_at?: string | null;
+}
+
+export interface SaveAiConfigPayload {
+  provider_name?: string;
+  base_url?: string;
+  model_name?: string;
+  api_key?: string;
+  mineru_token?: string;
+  clear_mineru_token?: boolean;
+}
+
+export interface TestAiConfigResponse {
+  ok: boolean;
+  latency_ms?: number;
+  message: string;
 }
 
 export interface PaperStatusResponse {
