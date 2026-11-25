@@ -1,0 +1,1436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepAgents Lab · Zilliz 科研阅读工作台</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <style>
+    :root {
+      --bg-paper: #F8F7F4;
+      --bg-surface: #FFFFFF;
+      --bg-muted: #F1EFEA;
+      --border: #E5E3DC;
+      --border-strong: #D2CFC6;
+      --text-main: #1F2328;
+      --text-sub: #57606A;
+      --text-faint: #8C959F;
+      --amber: #D97706;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(217, 119, 6, 0.65);
+      --blue: #2563EB;
+      --blue-bg: rgba(37, 99, 235, 0.16);
+      --blue-border: rgba(37, 99, 235, 0.85);
+      --radius: 8px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg-paper);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      overflow: hidden;
+    }
+
+    /* 三栏桌面工作台骨架 */
+    .workbench {
+      display: grid;
+      grid-template-columns: 272px 1fr 400px;
+      height: 100vh;
+      width: 100vw;
+      transition: grid-template-columns 0.18s ease;
+    }
+    .workbench.left-collapsed {
+      grid-template-columns: 0px 1fr 400px;
+    }
+
+    /* 左栏 */
+    .left-pane {
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .left-header {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .brand-title {
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: 0.01em;
+      color: var(--text-main);
+    }
+    .brand-badge {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      color: var(--text-sub);
+    }
+    .paper-select {
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg-paper);
+      color: var(--text-main);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .paper-select:focus { border-color: var(--blue); }
+
+    .left-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-paper);
+    }
+    .left-tab {
+      flex: 1;
+      padding: 8px 6px;
+      text-align: center;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-sub);
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .left-tab.active {
+      color: var(--text-main);
+      background: var(--bg-surface);
+      border-bottom-color: var(--amber);
+    }
+
+    .left-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .toc-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      border: none;
+      background: transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      color: var(--text-main);
+      font-size: 12.5px;
+      line-height: 1.35;
+    }
+    .toc-item:hover { background: var(--bg-muted); }
+    .toc-meta {
+      font-size: 11px;
+      color: var(--text-faint);
+      margin-left: 4px;
+    }
+
+    .ann-card {
+      width: 100%;
+      text-align: left;
+      padding: 9px 10px;
+      margin-bottom: 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-surface);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .ann-card:hover { border-color: var(--amber-border); background: #FFFDF8; }
+    .ann-card.active {
+      border-color: var(--amber);
+      background: #FFFBEB;
+    }
+    .ann-card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--amber);
+      font-weight: 600;
+      margin-bottom: 3px;
+      gap: 6px;
+    }
+    .ann-card-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ann-del-btn {
+      border: none;
+      background: transparent;
+      color: #8C959F;
+      font-size: 13px;
+      line-height: 1;
+      padding: 1px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .ann-del-btn:hover {
+      color: #CF222E;
+      background: #FFEBE9;
+    }
+    .ann-card-text {
+      font-size: 12.5px;
+      color: var(--text-main);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* 中栏 PDF 阅读器 */
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--bg-paper);
+      overflow: hidden;
+    }
+    .pdf-toolbar {
+      height: 44px;
+      padding: 0 14px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tool-btn {
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg-surface);
+      color: var(--text-main);
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .tool-btn:hover { background: var(--bg-muted); }
+    .tool-btn.active {
+      background: #FEF3C7;
+      border-color: var(--amber);
+      color: #92400E;
+      font-weight: 600;
+    }
+    .page-indicator {
+      font-size: 12px;
+      color: var(--text-sub);
+      font-family: var(--font-mono);
+      padding: 0 6px;
+    }
+
+    .pdf-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+    }
+    .pdf-empty {
+      margin-top: 80px;
+      color: var(--text-sub);
+      text-align: center;
+    }
+    .pdf-page-wrap {
+      position: relative;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+      flex-shrink: 0;
+    }
+    .pdf-page-wrap canvas {
+      display: block;
+    }
+    .pdf-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: auto;
+    }
+    .pdf-overlay.selecting {
+      cursor: crosshair;
+    }
+    .ann-box {
+      position: absolute;
+      border: 1.5px solid var(--amber-border);
+      background: var(--amber-bg);
+      border-radius: 3px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .ann-box:hover, .ann-box.active {
+      border-color: var(--amber);
+      background: rgba(245, 158, 11, 0.24);
+    }
+    .ann-pin {
+      position: absolute;
+      top: -18px;
+      left: -1px;
+      background: var(--amber);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 0 5px;
+      border-radius: 3px 3px 3px 0;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .draft-box {
+      position: absolute;
+      border: 1.5px dashed var(--amber);
+      background: rgba(245, 158, 11, 0.18);
+      pointer-events: none;
+    }
+    .cite-highlight-box {
+      position: absolute;
+      border: 2px solid var(--blue-border);
+      background: var(--blue-bg);
+      border-radius: 3px;
+      pointer-events: none;
+      animation: citePulse 1.6s ease-in-out 2;
+    }
+    @keyframes citePulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45); }
+      50% { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0); }
+    }
+
+    /* 右栏 AI 工作台 */
+    .right-pane {
+      background: var(--bg-surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .right-header {
+      height: 44px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .session-pill {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .session-pill.pinned {
+      background: #FEF3C7;
+      border-color: var(--amber-border);
+      color: #92400E;
+    }
+
+    .chat-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--bg-paper);
+    }
+    .msg-card {
+      padding: 10px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      font-size: 13px;
+      word-break: break-word;
+    }
+    .msg-card.user {
+      background: #F3F2EE;
+      align-self: flex-end;
+      max-width: 90%;
+    }
+    .msg-role {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-faint);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .msg-card.user .msg-content {
+      white-space: pre-wrap;
+      line-height: 1.55;
+    }
+    .msg-card.assistant .msg-content {
+      line-height: 1.62;
+    }
+    .msg-card.assistant .msg-content > *:first-child { margin-top: 0; }
+    .msg-card.assistant .msg-content > *:last-child { margin-bottom: 0; }
+    .msg-card.assistant .msg-content h1,
+    .msg-card.assistant .msg-content h2,
+    .msg-card.assistant .msg-content h3,
+    .msg-card.assistant .msg-content h4 {
+      margin: 12px 0 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+    .msg-card.assistant .msg-content p { margin: 6px 0; }
+    .msg-card.assistant .msg-content ul,
+    .msg-card.assistant .msg-content ol {
+      margin: 6px 0;
+      padding-left: 18px;
+    }
+    .msg-card.assistant .msg-content li { margin: 3px 0; }
+    .msg-card.assistant .msg-content code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--bg-muted);
+    }
+    .msg-card.assistant .msg-content pre {
+      margin: 8px 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--bg-paper);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+    }
+    .msg-card.assistant .msg-content pre code {
+      padding: 0;
+      background: transparent;
+    }
+    .msg-card.assistant .msg-content table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 12px;
+    }
+    .msg-card.assistant .msg-content th,
+    .msg-card.assistant .msg-content td {
+      border: 1px solid var(--border);
+      padding: 4px 6px;
+      text-align: left;
+    }
+    .msg-card.assistant .msg-content th { background: var(--bg-paper); }
+    .msg-card.assistant .msg-content blockquote {
+      margin: 8px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--border-strong);
+      color: var(--text-sub);
+    }
+    .msg-card.assistant .msg-content .katex-display {
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 4px 0;
+      margin: 6px 0;
+    }
+    .cite-chip {
+      display: inline-block;
+      margin: 0 2px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: #EFF6FF;
+      border: 1px solid #BFDBFE;
+      color: var(--blue);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cite-chip:hover { background: #DBEAFE; }
+
+    .image-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .crop-thumb {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-paper);
+      cursor: pointer;
+    }
+    .crop-thumb img {
+      width: 72px;
+      height: 52px;
+      object-fit: cover;
+      border-radius: 4px;
+    }
+    .crop-thumb span {
+      font-size: 10.5px;
+      color: var(--text-sub);
+      font-family: var(--font-mono);
+    }
+
+    .trace-details {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-sub);
+    }
+    .trace-details summary {
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+    .badge.cache-hit {
+      background: #ECFDF5;
+      border-color: #A7F3D0;
+      color: #047857;
+    }
+    .trace-body {
+      margin-top: 6px;
+      padding: 6px 8px;
+      background: var(--bg-paper);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    .composer {
+      padding: 10px 12px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+    .selection-capsule {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 9px;
+      margin-bottom: 8px;
+      border-radius: 6px;
+      background: #FEF3C7;
+      border: 1px solid var(--amber-border);
+      color: #92400E;
+      font-size: 11.5px;
+    }
+    .selection-capsule.visible { display: flex; }
+    .capsule-clear {
+      border: none;
+      background: transparent;
+      color: #92400E;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+    .question-input {
+      flex: 1;
+      min-height: 58px;
+      max-height: 140px;
+      resize: vertical;
+      padding: 8px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      outline: none;
+      background: var(--bg-paper);
+    }
+    .question-input:focus { border-color: var(--blue); background: #fff; }
+    .send-btn {
+      height: 36px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 8px;
+      background: var(--text-main);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* 图片预览模态框 */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 24px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: #fff;
+      border-radius: 10px;
+      padding: 12px;
+      max-width: 90vw;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .modal-box img {
+      max-width: 85vw;
+      max-height: 80vh;
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <div class="workbench" id="workbench">
+    <!-- 左栏：论文选择器 + TOC / 文档标签 -->
+    <aside class="left-pane">
+      <div class="left-header">
+        <div class="brand-row">
+          <span class="brand-title">NeoRead · Zilliz</span>
+          <span class="brand-badge" id="kbStatus">加载中</span>
+        </div>
+        <select class="paper-select" id="paperSelect"></select>
+      </div>
+      <div class="left-tabs">
+        <button class="left-tab active" data-tab="toc" id="tabToc">目录 TOC</button>
+        <button class="left-tab" data-tab="annotations" id="tabAnnotations">文档标签</button>
+      </div>
+      <div class="left-body" id="leftBody"></div>
+    </aside>
+
+    <!-- 中栏：PDF.js 阅读画布 + 0-1000 统一坐标叠加层 -->
+    <main class="center-pane">
+      <div class="pdf-toolbar">
+        <div class="toolbar-group">
+          <button class="tool-btn" id="toggleLeftBtn" title="折叠/展开左栏">☰</button>
+          <span class="page-indicator" id="pageIndicator">第 - / - 页</span>
+        </div>
+        <div class="toolbar-group">
+          <button class="tool-btn" id="zoomOutBtn">-</button>
+          <span class="page-indicator" id="zoomLabel">125%</span>
+          <button class="tool-btn" id="zoomInBtn">+</button>
+          <button class="tool-btn" id="fitWidthBtn">适配宽度</button>
+        </div>
+        <div class="toolbar-group">
+          <button class="tool-btn" id="selectModeBtn" title="开启后可在 PDF 页面上拖拽框选图表、公式或段落进行提问">⬜ 框选区域提问</button>
+        </div>
+      </div>
+      <div class="pdf-scroll" id="pdfScroll">
+        <div class="pdf-empty">请从左上角选择一篇已入库 Zilliz 的论文</div>
+      </div>
+    </main>
+
+    <!-- 右栏：AI 工作台 -->
+    <aside class="right-pane">
+      <div class="right-header">
+        <span class="session-pill" id="sessionPill">全篇自由对话</span>
+        <button class="tool-btn" id="newThreadBtn">新建全篇对话</button>
+      </div>
+      <div class="chat-list" id="chatList"></div>
+      <div class="composer">
+        <div class="selection-capsule" id="selectionCapsule">
+          <span id="selectionLabel"></span>
+          <button class="capsule-clear" id="clearSelectionBtn" title="清除选区">✕</button>
+        </div>
+        <div class="composer-row">
+          <textarea
+            class="question-input"
+            id="questionInput"
+            placeholder="针对论文或框选区域提问…（Enter 发送，Shift+Enter 换行）"
+          ></textarea>
+          <button class="send-btn" id="sendBtn">发送</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 裁图大图预览模态框 -->
+  <div class="modal-backdrop" id="imgModal">
+    <div class="modal-box">
+      <img id="imgModalSrc" alt="官方裁图预览" />
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span id="imgModalCaption" style="font-size:12px;color:#57606A;"></span>
+        <button class="tool-btn" id="imgModalClose">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs";
+    import { marked } from "https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js";
+    import DOMPurify from "https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs";
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
+
+    const state = {
+      papers: [],
+      paperId: null,
+      toc: [],
+      annotations: [],
+      leftTab: "toc",
+      pdfDoc: null,
+      scale: 1.25,
+      selectMode: false,
+      pendingRegion: null,
+      activeAnnotationId: null,
+      activeThreadId: null,
+      messages: [],
+      latestRun: null,
+      activeHighlights: [],
+      pageContainers: new Map(),
+      busy: false,
+    };
+
+    const el = {
+      workbench: document.getElementById("workbench"),
+      kbStatus: document.getElementById("kbStatus"),
+      paperSelect: document.getElementById("paperSelect"),
+      tabToc: document.getElementById("tabToc"),
+      tabAnnotations: document.getElementById("tabAnnotations"),
+      leftBody: document.getElementById("leftBody"),
+      toggleLeftBtn: document.getElementById("toggleLeftBtn"),
+      pageIndicator: document.getElementById("pageIndicator"),
+      zoomOutBtn: document.getElementById("zoomOutBtn"),
+      zoomInBtn: document.getElementById("zoomInBtn"),
+      zoomLabel: document.getElementById("zoomLabel"),
+      fitWidthBtn: document.getElementById("fitWidthBtn"),
+      selectModeBtn: document.getElementById("selectModeBtn"),
+      pdfScroll: document.getElementById("pdfScroll"),
+      sessionPill: document.getElementById("sessionPill"),
+      newThreadBtn: document.getElementById("newThreadBtn"),
+      chatList: document.getElementById("chatList"),
+      selectionCapsule: document.getElementById("selectionCapsule"),
+      selectionLabel: document.getElementById("selectionLabel"),
+      clearSelectionBtn: document.getElementById("clearSelectionBtn"),
+      questionInput: document.getElementById("questionInput"),
+      sendBtn: document.getElementById("sendBtn"),
+      imgModal: document.getElementById("imgModal"),
+      imgModalSrc: document.getElementById("imgModalSrc"),
+      imgModalCaption: document.getElementById("imgModalCaption"),
+      imgModalClose: document.getElementById("imgModalClose"),
+    };
+
+    async function apiJson(url, options) {
+      const resp = await fetch(url, options);
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || `HTTP ${resp.status}`);
+      }
+      return resp.json();
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderLeftSidebar() {
+      el.tabToc.classList.toggle("active", state.leftTab === "toc");
+      el.tabAnnotations.classList.toggle("active", state.leftTab === "annotations");
+      el.leftBody.innerHTML = "";
+
+      if (state.leftTab === "toc") {
+        if (!state.toc.length) {
+          el.leftBody.innerHTML = '<div style="padding:12px;color:#8C959F;font-size:12px;">暂无目录结构</div>';
+          return;
+        }
+        for (const item of state.toc) {
+          const btn = document.createElement("button");
+          btn.className = "toc-item";
+          btn.style.paddingLeft = `${8 + Math.max(0, (item.level || 1) - 1) * 12}px`;
+          btn.innerHTML = `${escapeHtml(item.title)}<span class="toc-meta">p.${item.pdf_page}</span>`;
+          btn.addEventListener("click", () => scrollToPage(item.pdf_page));
+          el.leftBody.appendChild(btn);
+        }
+        return;
+      }
+
+      if (!state.annotations.length) {
+        el.leftBody.innerHTML = '<div style="padding:12px;color:#8C959F;font-size:12px;">暂无文档标签，开启「框选提问」并在 PDF 上拖拽即可创建。</div>';
+        return;
+      }
+      for (const ann of state.annotations) {
+        const card = document.createElement("div");
+        card.className = "ann-card" + (ann.annotation_id === state.activeAnnotationId ? " active" : "");
+        card.setAttribute("role", "button");
+        card.setAttribute("tabindex", "0");
+        const summary = (ann.selected_text || ann.note || `选区 [${ann.bbox.map(v => Math.round(v)).join(",")}]`).trim();
+        card.innerHTML = `
+          <div class="ann-card-top">
+            <span>第 ${ann.pdf_page} 页标签</span>
+            <span class="ann-card-actions">
+              <span>${escapeHtml(ann.annotation_id.slice(-6))}</span>
+              <button type="button" class="ann-del-btn" title="删除标签">×</button>
+            </span>
+          </div>
+          <div class="ann-card-text">${escapeHtml(summary)}</div>
+        `;
+        card.addEventListener("click", () => openAnnotation(ann.annotation_id));
+        const delBtn = card.querySelector(".ann-del-btn");
+        if (delBtn) {
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            deleteAnnotation(ann.annotation_id);
+          });
+        }
+        el.leftBody.appendChild(card);
+      }
+    }
+
+    function scrollToPage(pdfPage) {
+      const wrap = state.pageContainers.get(Number(pdfPage));
+      if (wrap) {
+        wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+
+    function applyBoxStyle(node, bbox) {
+      const [x0, y0, x1, y1] = bbox;
+      node.style.left = `${(x0 / 10).toFixed(2)}%`;
+      node.style.top = `${(y0 / 10).toFixed(2)}%`;
+      node.style.width = `${(Math.max(1, x1 - x0) / 10).toFixed(2)}%`;
+      node.style.height = `${(Math.max(1, y1 - y0) / 10).toFixed(2)}%`;
+    }
+
+    function renderOverlays() {
+      for (const [pageNum, wrap] of state.pageContainers.entries()) {
+        const overlay = wrap.querySelector(".pdf-overlay");
+        if (!overlay) continue;
+        overlay.classList.toggle("selecting", state.selectMode);
+        overlay.innerHTML = "";
+
+        // 1. 持久化琥珀色标签框
+        for (const ann of state.annotations) {
+          if (Number(ann.pdf_page) !== pageNum) continue;
+          const box = document.createElement("div");
+          box.className = "ann-box" + (ann.annotation_id === state.activeAnnotationId ? " active" : "");
+          applyBoxStyle(box, ann.bbox);
+          box.title = `[${ann.annotation_id}] ` + (ann.selected_text || `第 ${ann.pdf_page} 页标签`);
+          const pin = document.createElement("span");
+          pin.className = "ann-pin";
+          pin.textContent = `#${ann.annotation_id.slice(-6)}`;
+          box.appendChild(pin);
+          box.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            openAnnotation(ann.annotation_id);
+          });
+          overlay.appendChild(box);
+        }
+
+        // 2. 待提问拖拽选区框
+        if (state.pendingRegion && Number(state.pendingRegion.pdf_page) === pageNum) {
+          const draft = document.createElement("div");
+          draft.className = "draft-box";
+          applyBoxStyle(draft, state.pendingRegion.bbox);
+          overlay.appendChild(draft);
+        }
+
+        // 3. 引用回指蓝色脉冲框
+        for (const hl of state.activeHighlights) {
+          if (Number(hl.pdf_page) !== pageNum || !Array.isArray(hl.bbox)) continue;
+          const box = document.createElement("div");
+          box.className = "cite-highlight-box";
+          applyBoxStyle(box, hl.bbox);
+          overlay.appendChild(box);
+        }
+      }
+    }
+
+    function attachDragSelect(overlay, pageNum) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let preview = null;
+
+      overlay.addEventListener("mousedown", (ev) => {
+        if (!state.selectMode || ev.button !== 0) return;
+        const rect = overlay.getBoundingClientRect();
+        dragging = true;
+        startX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+        startY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+        preview = document.createElement("div");
+        preview.className = "draft-box";
+        overlay.appendChild(preview);
+        ev.preventDefault();
+      });
+
+      window.addEventListener("mousemove", (ev) => {
+        if (!dragging || !preview) return;
+        const rect = overlay.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+        const left = Math.min(startX, curX);
+        const top = Math.min(startY, curY);
+        const w = Math.abs(curX - startX);
+        const h = Math.abs(curY - startY);
+        preview.style.left = `${(left / rect.width * 100).toFixed(2)}%`;
+        preview.style.top = `${(top / rect.height * 100).toFixed(2)}%`;
+        preview.style.width = `${(w / rect.width * 100).toFixed(2)}%`;
+        preview.style.height = `${(h / rect.height * 100).toFixed(2)}%`;
+      });
+
+      window.addEventListener("mouseup", (ev) => {
+        if (!dragging) return;
+        dragging = false;
+        const rect = overlay.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+        if (preview) preview.remove();
+        preview = null;
+
+        const x0 = Math.round((Math.min(startX, curX) / rect.width) * 10000) / 10;
+        const y0 = Math.round((Math.min(startY, curY) / rect.height) * 10000) / 10;
+        const x1 = Math.round((Math.max(startX, curX) / rect.width) * 10000) / 10;
+        const y1 = Math.round((Math.max(startY, curY) / rect.height) * 10000) / 10;
+        if (x1 - x0 < 5 || y1 - y0 < 5) return;
+
+        state.pendingRegion = { pdf_page: pageNum, bbox: [x0, y0, x1, y1] };
+        state.activeAnnotationId = null;
+        state.activeThreadId = null;
+        updateComposerCapsule();
+        updateSessionPill();
+        renderOverlays();
+        el.questionInput.focus();
+      });
+    }
+
+    async function renderPdfPages() {
+      if (!state.pdfDoc) return;
+      el.pdfScroll.innerHTML = "";
+      state.pageContainers.clear();
+      const total = state.pdfDoc.numPages;
+      el.pageIndicator.textContent = `第 1 / ${total} 页`;
+      el.zoomLabel.textContent = `${Math.round(state.scale * 100)}%`;
+
+      for (let pageNum = 1; pageNum <= total; pageNum++) {
+        const page = await state.pdfDoc.getPage(pageNum);
+        const viewport = page.getViewport({ scale: state.scale });
+        const wrap = document.createElement("div");
+        wrap.className = "pdf-page-wrap";
+        wrap.dataset.page = String(pageNum);
+        wrap.style.width = `${Math.floor(viewport.width)}px`;
+        wrap.style.height = `${Math.floor(viewport.height)}px`;
+
+        const canvas = document.createElement("canvas");
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+
+        const overlay = document.createElement("div");
+        overlay.className = "pdf-overlay";
+        attachDragSelect(overlay, pageNum);
+
+        wrap.appendChild(canvas);
+        wrap.appendChild(overlay);
+        el.pdfScroll.appendChild(wrap);
+        state.pageContainers.set(pageNum, wrap);
+      }
+      renderOverlays();
+    }
+
+    function updateSessionPill() {
+      if (state.activeAnnotationId) {
+        const ann = state.annotations.find(a => a.annotation_id === state.activeAnnotationId);
+        el.sessionPill.textContent = ann ? `第 ${ann.pdf_page} 页选区标签` : "选区标签对话";
+        el.sessionPill.classList.add("pinned");
+      } else if (state.pendingRegion) {
+        el.sessionPill.textContent = `新建第 ${state.pendingRegion.pdf_page} 页选区标签`;
+        el.sessionPill.classList.add("pinned");
+      } else {
+        el.sessionPill.textContent = "全篇自由对话";
+        el.sessionPill.classList.remove("pinned");
+      }
+    }
+
+    function updateComposerCapsule() {
+      if (state.pendingRegion) {
+        const [x0, y0, x1, y1] = state.pendingRegion.bbox.map(v => Math.round(v));
+        el.selectionLabel.textContent = `已框选第 ${state.pendingRegion.pdf_page} 页 [${x0}, ${y0}, ${x1}, ${y1}]`;
+        el.selectionCapsule.classList.add("visible");
+      } else {
+        el.selectionCapsule.classList.remove("visible");
+      }
+    }
+
+    function highlightCitation(target) {
+      if (!target || !Array.isArray(target.highlights) || !target.highlights.length) return;
+      state.activeHighlights = target.highlights;
+      renderOverlays();
+      const firstPage = target.highlights[0].pdf_page || (target.pdf_pages && target.pdf_pages[0]);
+      if (firstPage) scrollToPage(firstPage);
+    }
+
+    function renderAssistantContent(container, text, citationTargets) {
+      const raw = String(text || "");
+      const mathBlocks = [];
+      let protectedText = raw.replace(
+        /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\n])+?\$)/g,
+        (match) => {
+          const idx = mathBlocks.length;
+          mathBlocks.push(match);
+          return `@@MATHBLOCK${idx}@@`;
+        }
+      );
+
+      protectedText = protectedText.replace(/\[([ER]\d+)\]/g, (full, cid) => {
+        if (citationTargets && citationTargets[cid]) {
+          return `@@CITECHIP${cid}@@`;
+        }
+        return full;
+      });
+
+      const rawHtml = marked.parse(protectedText, { breaks: true, gfm: true });
+      let safeHtml = DOMPurify.sanitize(rawHtml);
+
+      safeHtml = safeHtml.replace(/@@MATHBLOCK(\d+)@@/g, (_, idx) => {
+        return escapeHtml(mathBlocks[Number(idx)] || "");
+      });
+      safeHtml = safeHtml.replace(/@@CITECHIP([ER]\d+)@@/g, (_, cid) => {
+        return `<button type="button" class="cite-chip" data-cid="${escapeHtml(cid)}" title="点击定位并高亮原文/图表">[${escapeHtml(cid)}]</button>`;
+      });
+
+      container.innerHTML = safeHtml;
+      container.querySelectorAll(".cite-chip").forEach((chip) => {
+        const cid = chip.getAttribute("data-cid");
+        if (cid && citationTargets && citationTargets[cid]) {
+          chip.addEventListener("click", () => highlightCitation(citationTargets[cid]));
+        }
+      });
+
+      if (typeof window.renderMathInElement === "function") {
+        window.renderMathInElement(container, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "\\[", right: "\\]", display: true },
+            { left: "$", right: "$", display: false },
+            { left: "\\(", right: "\\)", display: false },
+          ],
+          throwOnError: false,
+        });
+      }
+    }
+
+    function renderChat() {
+      el.chatList.innerHTML = "";
+      if (!state.messages.length) {
+        el.chatList.innerHTML = '<div style="color:#8C959F;font-size:12.5px;padding:12px;">开启全篇自由对话，或在左侧/PDF 上选择标签继续阅读。</div>';
+        return;
+      }
+
+      state.messages.forEach((msg, idx) => {
+        const card = document.createElement("div");
+        card.className = `msg-card ${msg.role === "user" ? "user" : "assistant"}`;
+        const roleDiv = document.createElement("div");
+        roleDiv.className = "msg-role";
+        roleDiv.textContent = msg.role === "user" ? "你" : "AI 工作台";
+        card.appendChild(roleDiv);
+
+        const contentDiv = document.createElement("div");
+        contentDiv.className = "msg-content";
+        if (msg.role === "assistant") {
+          renderAssistantContent(contentDiv, msg.content, msg.citation_targets || {});
+        } else {
+          contentDiv.textContent = msg.content;
+        }
+        card.appendChild(contentDiv);
+
+        // 在最后一条助手消息下方展示送图缩略图与 Trace/用量徽章
+        const isLastAssistant = msg.role === "assistant" && idx === state.messages.length - 1;
+        const runMeta = msg._runMeta || (isLastAssistant ? state.latestRun : null);
+        if (msg.role === "assistant" && runMeta) {
+          const sentImages = runMeta.sent_images || [];
+          if (sentImages.length) {
+            const strip = document.createElement("div");
+            strip.className = "image-strip";
+            for (const img of sentImages) {
+              if (!img.url) continue;
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "crop-thumb";
+              btn.innerHTML = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.citation_id || "")}" /><span>[${escapeHtml(img.citation_id || "图")}] p.${(img.pdf_pages || []).join(",")}</span>`;
+              btn.addEventListener("click", () => {
+                el.imgModalSrc.src = img.url;
+                el.imgModalCaption.textContent = `[${img.citation_id || ""}] ${img.kind || ""} · 第 ${(img.pdf_pages || []).join(",")} 页`;
+                el.imgModal.classList.add("open");
+              });
+              strip.appendChild(btn);
+            }
+            card.appendChild(strip);
+          }
+
+          const usage = runMeta.usage || {};
+          const promptTokens = Number(usage.prompt_tokens || 0);
+          const completionTokens = Number(usage.completion_tokens || 0);
+          const cachedTokens = Number(usage.cached_tokens || 0);
+          const cacheRate = usage.cache_hit_rate != null
+            ? usage.cache_hit_rate
+            : (promptTokens > 0 ? Math.round((cachedTokens / promptTokens) * 1000) / 10 : 0);
+          const trace = runMeta.tool_traces || runMeta.trace || [];
+          const details = document.createElement("details");
+          details.className = "trace-details";
+          const summary = document.createElement("summary");
+          summary.innerHTML = `
+            <span class="badge">route: ${escapeHtml(runMeta.route || "paper_qa")}</span>
+            <span class="badge">stop: ${escapeHtml(runMeta.stop_reason || runMeta.status || "-")}</span>
+            <span class="badge">steps: ${escapeHtml(runMeta.step_count ?? "-")}</span>
+            <span class="badge">${escapeHtml(usage.duration_ms ?? 0)} ms</span>
+            <span class="badge" title="调用 ${escapeHtml(usage.llm_calls ?? 0)} 次 · 输入 ${escapeHtml(promptTokens)} · 输出 ${escapeHtml(completionTokens)}">tokens: ${escapeHtml(usage.total_tokens ?? 0)}</span>
+            <span class="badge ${cachedTokens > 0 ? "cache-hit" : ""}" title="缓存命中 ${escapeHtml(cachedTokens)} / 输入 ${escapeHtml(promptTokens)} tokens">cache: ${escapeHtml(cachedTokens)} (${escapeHtml(cacheRate)}%)</span>
+          `;
+          details.appendChild(summary);
+          const pre = document.createElement("div");
+          pre.className = "trace-body";
+          pre.textContent = JSON.stringify(trace, null, 2);
+          details.appendChild(pre);
+          card.appendChild(details);
+        }
+
+        el.chatList.appendChild(card);
+      });
+      el.chatList.scrollTop = el.chatList.scrollHeight;
+    }
+
+    async function selectPaper(paperId) {
+      state.paperId = paperId;
+      state.activeAnnotationId = null;
+      state.activeThreadId = null;
+      state.pendingRegion = null;
+      state.messages = [];
+      state.latestRun = null;
+      state.activeHighlights = [];
+      updateComposerCapsule();
+      updateSessionPill();
+      renderChat();
+
+      const [toc, annRes] = await Promise.all([
+        apiJson(`/api/papers/${encodeURIComponent(paperId)}/toc`),
+        apiJson(`/api/papers/${encodeURIComponent(paperId)}/annotations`),
+      ]);
+      state.toc = toc;
+      state.annotations = annRes.annotations || [];
+      renderLeftSidebar();
+
+      try {
+        const loadingTask = pdfjsLib.getDocument({
+          url: `/api/papers/${encodeURIComponent(paperId)}/pdf`,
+          cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/standard_fonts/",
+          useSystemFonts: true,
+        });
+        state.pdfDoc = await loadingTask.promise;
+        await renderPdfPages();
+      } catch (err) {
+        el.pdfScroll.innerHTML = `<div class="pdf-empty">PDF 加载失败：${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function openAnnotation(annotationId) {
+      const data = await apiJson(`/api/annotations/${encodeURIComponent(annotationId)}`);
+      state.activeAnnotationId = annotationId;
+      state.activeThreadId = data.thread_id;
+      state.pendingRegion = null;
+      state.messages = data.messages || [];
+      state.latestRun = data.latest_run || null;
+      state.activeHighlights = [];
+      updateComposerCapsule();
+      updateSessionPill();
+      renderLeftSidebar();
+      renderOverlays();
+      renderChat();
+      if (data.annotation && data.annotation.pdf_page) {
+        scrollToPage(data.annotation.pdf_page);
+      }
+    }
+
+    async function deleteAnnotation(annotationId) {
+      if (state.busy) return;
+      if (!window.confirm("确定删除该标签及其关联对话记录吗？")) return;
+      try {
+        await apiJson(`/api/annotations/${encodeURIComponent(annotationId)}`, { method: "DELETE" });
+        state.annotations = state.annotations.filter((a) => a.annotation_id !== annotationId);
+        if (state.activeAnnotationId === annotationId) {
+          state.activeAnnotationId = null;
+          state.activeThreadId = null;
+          state.pendingRegion = null;
+          state.messages = [];
+          state.latestRun = null;
+          state.activeHighlights = [];
+          updateComposerCapsule();
+          updateSessionPill();
+          renderChat();
+        }
+        renderLeftSidebar();
+        renderOverlays();
+      } catch (err) {
+        window.alert(err.message || "删除标签失败");
+      }
+    }
+
+    async function sendQuestion() {
+      const question = el.questionInput.value.trim();
+      if (!question || !state.paperId || state.busy) return;
+      state.busy = true;
+      el.sendBtn.disabled = true;
+
+      const payload = { question };
+      if (state.activeThreadId) {
+        payload.thread_id = state.activeThreadId;
+      } else if (state.activeAnnotationId) {
+        payload.annotation_id = state.activeAnnotationId;
+      } else if (state.pendingRegion) {
+        payload.region = state.pendingRegion;
+      }
+
+      state.messages.push({ role: "user", content: question });
+      const streamMsg = { role: "assistant", content: "正在连接工作台…" };
+      state.messages.push(streamMsg);
+      el.questionInput.value = "";
+      renderChat();
+
+      let lastRenderAt = 0;
+      const updateLastAssistantText = (text, force = false) => {
+        streamMsg.content = text;
+        const now = performance.now();
+        if (!force && now - lastRenderAt < 80) return;
+        lastRenderAt = now;
+        const cards = el.chatList.querySelectorAll(".msg-card.assistant .msg-content");
+        const lastEl = cards[cards.length - 1];
+        if (lastEl) {
+          renderAssistantContent(lastEl, text, {});
+          el.chatList.scrollTop = el.chatList.scrollHeight;
+        }
+      };
+
+      try {
+        const resp = await fetch(`/api/papers/${encodeURIComponent(state.paperId)}/ask/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let hasToken = false;
+        let finalResult = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            const line = frame.split("\n").find(l => l.startsWith("data: "));
+            if (!line) continue;
+            const ev = JSON.parse(line.slice(6));
+            if (ev.type === "status" && !hasToken) {
+              updateLastAssistantText(ev.message || "处理中…", true);
+            } else if (ev.type === "token") {
+              if (!hasToken) {
+                hasToken = true;
+                streamMsg.content = "";
+              }
+              updateLastAssistantText(streamMsg.content + (ev.content || ""));
+            } else if (ev.type === "done") {
+              finalResult = ev.result;
+            } else if (ev.type === "error") {
+              throw new Error(ev.detail || "流式生成失败");
+            }
+          }
+        }
+
+        if (!finalResult) {
+          throw new Error("未收到完整响应结果。");
+        }
+        state.activeThreadId = finalResult.thread_id;
+        if (finalResult.annotation_id) {
+          state.activeAnnotationId = finalResult.annotation_id;
+        }
+        state.pendingRegion = null;
+        state.latestRun = finalResult;
+        streamMsg.content = finalResult.answer;
+        streamMsg.citation_targets = finalResult.citation_targets || {};
+        streamMsg._runMeta = finalResult;
+
+        const annRes = await apiJson(`/api/papers/${encodeURIComponent(state.paperId)}/annotations`);
+        state.annotations = annRes.annotations || [];
+        updateComposerCapsule();
+        updateSessionPill();
+        renderLeftSidebar();
+        renderOverlays();
+        renderChat();
+      } catch (err) {
+        streamMsg.content = `请求失败：${err.message}`;
+        renderChat();
+      } finally {
+        state.busy = false;
+        el.sendBtn.disabled = false;
+      }
+    }
+
+    async function init() {
+      const [health, papersRes] = await Promise.all([
+        apiJson("/api/health"),
+        apiJson("/api/papers"),
+      ]);
+      state.papers = papersRes.papers || [];
+      el.kbStatus.textContent = `${health.paper_count} 篇`;
+      el.paperSelect.innerHTML = "";
+      for (const p of state.papers) {
+        const opt = document.createElement("option");
+        opt.value = p.paper_id;
+        opt.textContent = `${p.paper_id} (${p.annotation_count} 标签)`;
+        el.paperSelect.appendChild(opt);
+      }
+      if (state.papers.length) {
+        await selectPaper(state.papers[0].paper_id);
+      }
+    }
+
+    el.paperSelect.addEventListener("change", () => selectPaper(el.paperSelect.value));
+    el.tabToc.addEventListener("click", () => { state.leftTab = "toc"; renderLeftSidebar(); });
+    el.tabAnnotations.addEventListener("click", () => { state.leftTab = "annotations"; renderLeftSidebar(); });
+    el.toggleLeftBtn.addEventListener("click", () => el.workbench.classList.toggle("left-collapsed"));
+    el.zoomOutBtn.addEventListener("click", async () => {
+      state.scale = Math.max(0.75, Number((state.scale - 0.15).toFixed(2)));
+      await renderPdfPages();
+    });
+    el.zoomInBtn.addEventListener("click", async () => {
+      state.scale = Math.min(2.0, Number((state.scale + 0.15).toFixed(2)));
+      await renderPdfPages();
+    });
+    el.fitWidthBtn.addEventListener("click", async () => {
+      if (!state.pdfDoc) return;
+      const page = await state.pdfDoc.getPage(1);
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const avail = Math.max(360, el.pdfScroll.clientWidth - 64);
+      state.scale = Math.max(0.75, Math.min(2.0, Number((avail / baseVp.width).toFixed(2))));
+      await renderPdfPages();
+    });
+    el.selectModeBtn.addEventListener("click", () => {
+      state.selectMode = !state.selectMode;
+      el.selectModeBtn.classList.toggle("active", state.selectMode);
+      el.selectModeBtn.textContent = state.selectMode ? "⬜ 框选模式（拖拽中）" : "⬜ 框选区域提问";
+      renderOverlays();
+    });
+    el.newThreadBtn.addEventListener("click", () => {
+      state.activeAnnotationId = null;
+      state.activeThreadId = null;
+      state.pendingRegion = null;
+      state.messages = [];
+      state.latestRun = null;
+      state.activeHighlights = [];
+      updateComposerCapsule();
+      updateSessionPill();
+      renderLeftSidebar();
+      renderOverlays();
+      renderChat();
+    });
+    el.clearSelectionBtn.addEventListener("click", () => {
+      state.pendingRegion = null;
+      updateComposerCapsule();
+      updateSessionPill();
+      renderOverlays();
+    });
+    el.sendBtn.addEventListener("click", sendQuestion);
+    el.questionInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendQuestion();
+      }
+    });
+    el.imgModalClose.addEventListener("click", () => el.imgModal.classList.remove("open"));
+    el.imgModal.addEventListener("click", (ev) => {
+      if (ev.target === el.imgModal) el.imgModal.classList.remove("open");
+    });
+
+    el.pdfScroll.addEventListener("scroll", () => {
+      if (!state.pdfDoc) return;
+      const scrollTop = el.pdfScroll.scrollTop + 60;
+      let current = 1;
+      for (const [pageNum, wrap] of state.pageContainers.entries()) {
+        if (wrap.offsetTop <= scrollTop) current = pageNum;
+      }
+      el.pageIndicator.textContent = `第 ${current} / ${state.pdfDoc.numPages} 页`;
+    });
+
+    init().catch(err => {
+      el.kbStatus.textContent = "离线";
+      el.pdfScroll.innerHTML = `<div class="pdf-empty">初始化失败：${escapeHtml(err.message)}</div>`;
+    });
+  </script>
+</body>
+</html>
