@@ -18,6 +18,7 @@ from openai import (
     RateLimitError,
 )
 
+from ..llm_compat import create_chat_completion_compat
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer, verify_citations
 from .spatial import build_citation_targets
@@ -1285,32 +1286,27 @@ def _create_json_completion(
     model: str,
     messages: list[dict[str, Any]],
     thinking_supported: dict[str, bool],
+    temperature_supported: dict[str, bool] | None = None,
 ) -> Any:
-    """调用结构化决策模型并默认关闭思考模式；若上游不支持 enable_thinking 则自动降级。
+    """调用结构化决策模型并默认关闭思考模式；若上游不支持 enable_thinking 或 temperature 则自动降级。
 
     参数：
         client：OpenAI 兼容客户端实例。
         model：目标模型 ID。
         messages：待发送的消息列表。
         thinking_supported：可变标记字典，记录当前服务端是否支持 `enable_thinking`。
+        temperature_supported：可变标记字典，记录当前服务端是否支持 `temperature=0.0`。
     """
-    if thinking_supported["value"]:
-        try:
-            return client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=0.0,
-                extra_body={"enable_thinking": False},
-            )
-        except APIStatusError as exc:
-            if getattr(exc, "status_code", None) in (400, 422):
-                thinking_supported["value"] = False
-            else:
-                raise
-    return client.chat.completions.create(
-        model=model,
-        messages=messages,
+    return create_chat_completion_compat(
+        client,
+        {
+            "model": model,
+            "messages": messages,
+        },
         temperature=0.0,
+        enable_thinking=False,
+        temperature_supported=temperature_supported,
+        thinking_supported=thinking_supported,
     )
 
 
@@ -1322,6 +1318,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
         model：从 `.env` 读取的模型 ID。
     """
     thinking_supported = {"value": True}
+    temperature_supported = {"value": True}
 
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型生成结构化路由与子查询计划。
@@ -1341,6 +1338,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
                     {"role": "user", "content": user_prompt},
                 ],
                 thinking_supported=thinking_supported,
+                temperature_supported=temperature_supported,
             )
         )
         _record_openai_usage(response)
@@ -1371,6 +1369,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
         model：从 `.env` 读取的模型 ID。
     """
     thinking_supported = {"value": True}
+    temperature_supported = {"value": True}
 
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型评估当前证据是否充分，不足时规划下一轮补充动作。
@@ -1390,6 +1389,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
                     {"role": "user", "content": user_prompt},
                 ],
                 thinking_supported=thinking_supported,
+                temperature_supported=temperature_supported,
             )
         )
         _record_openai_usage(response)

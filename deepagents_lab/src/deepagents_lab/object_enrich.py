@@ -14,6 +14,7 @@ import threading
 from dotenv import dotenv_values
 from openai import APIError, OpenAI
 
+from .llm_compat import create_chat_completion_compat
 from .mineru import MinerUDocument
 from .object_extract import VisualKind, iter_objects
 
@@ -103,6 +104,8 @@ def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
         client：已配置密钥与地址的 OpenAI 客户端，由调用方管理生命周期。
         model：支持图像输入的视觉模型 ID。
     """
+    temperature_supported = {"value": True}
+
     def summarize(record: dict, image_path: Path | None, context: dict) -> str:
         """基于官方裁图（缺图时回退原文）和前后文窗口生成一段检索摘要。
 
@@ -130,13 +133,17 @@ def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
         if image_path is not None:
             content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(image_path)}})
 
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": content},
-            ],
+        response = create_chat_completion_compat(
+            client,
+            {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "user", "content": content},
+                ],
+            },
             temperature=0.0,
+            temperature_supported=temperature_supported,
         )
         choice = response.choices[0]
         if choice.finish_reason != "stop":

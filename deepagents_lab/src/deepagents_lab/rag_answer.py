@@ -12,9 +12,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from openai import APIError, APIStatusError, OpenAI
+from openai import APIError, OpenAI
 
 from .answer_context import build_answer_context
+from .llm_compat import create_chat_completion_compat
 from .mineru import MinerUDocument
 from .object_enrich import _encode_image_data_url, _resolve_vlm_config, load_enrichment_cache
 from .parent_chlid import build_parent_child
@@ -202,26 +203,25 @@ def make_vlm_answerer(
         thinking_getter：可选返回本轮是否开启思考模式（`True`/`False`/`None`）的回调。
     """
     thinking_supported = {"value": True}
+    temperature_supported = {"value": True}
 
     def _create_completion(kwargs: dict[str, Any], enable_thinking: bool | None) -> Any:
-        """发起聊天补全请求；若上游接口不支持 enable_thinking 参数则自动降级重试。
+        """发起聊天补全请求；若上游接口不支持 enable_thinking 或 temperature 则自动降级重试。
 
         参数：
             kwargs：传给 `client.chat.completions.create` 的基础参数字典。
             enable_thinking：期望的思考模式开关，None 表示不传递该参数。
         """
-        if enable_thinking is not None and thinking_supported["value"]:
-            try:
-                return client.chat.completions.create(
-                    **kwargs,
-                    extra_body={"enable_thinking": enable_thinking},
-                )
-            except APIStatusError as exc:
-                if getattr(exc, "status_code", None) in (400, 422):
-                    thinking_supported["value"] = False
-                else:
-                    raise
-        return client.chat.completions.create(**kwargs)
+        base_kwargs = dict(kwargs)
+        temperature = base_kwargs.pop("temperature", None)
+        return create_chat_completion_compat(
+            client,
+            base_kwargs,
+            temperature=temperature,
+            enable_thinking=enable_thinking,
+            temperature_supported=temperature_supported,
+            thinking_supported=thinking_supported,
+        )
 
     def call(messages: list[dict]) -> str:
         """发送多模态消息并返回完整回答文本；非正常截断时抛错。
