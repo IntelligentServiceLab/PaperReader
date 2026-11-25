@@ -1404,25 +1404,34 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
     return call
 
 
-def create_default_callers_from_env(
-    env_file: Path = Path(".env"),
+def create_callers_from_config(
+    api_key: str,
+    base_url: str,
+    model: str,
     *,
     timeout: float = 120.0,
 ) -> tuple[OpenAI, PlannerCaller, ReflectorCaller, AnswerCaller]:
-    """仅从 `.env` 读取模型配置并构造默认的 planner、reflector 与 answerer。
+    """根据显式传入的模型配置构造独立的 OpenAI 客户端及 planner、reflector、answerer。
 
     参数：
-        env_file：项目 `.env` 配置文件路径，不打印或暴露配置值。
+        api_key：OpenAI 兼容接口密钥，严禁打印或落盘。
+        base_url：OpenAI 兼容接口地址。
+        model：目标对话/视觉模型 ID。
         timeout：OpenAI 客户端单次请求超时时间（秒），默认 120.0。
 
     返回：
-        四元组 `(client, planner, reflector, answerer)`，调用方需负责关闭 `client`。
+        四元组 `(client, planner, reflector, answerer)`，调用方负责关闭 `client`。
     """
-    api_key, base_url, model = _resolve_vlm_config(env_file)
-    client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
+    cleaned_key = (api_key or "").strip()
+    cleaned_url = (base_url or "").strip()
+    cleaned_model = (model or "").strip()
+    if not cleaned_key or not cleaned_url or not cleaned_model:
+        raise ValueError("api_key、base_url 与 model 均不能为空。")
+
+    client = OpenAI(api_key=cleaned_key, base_url=cleaned_url, timeout=timeout, max_retries=0)
     raw_answerer = make_vlm_answerer(
         client,
-        model,
+        cleaned_model,
         on_usage=_record_openai_usage,
         on_token_getter=lambda: _TOKEN_EMITTER.get(),
         thinking_getter=lambda: _THINKING_MODE.get(),
@@ -1439,10 +1448,28 @@ def create_default_callers_from_env(
     setattr(guarded_answerer, "_has_retry", True)
     return (
         client,
-        make_vlm_planner(client, model),
-        make_vlm_reflector(client, model),
+        make_vlm_planner(client, cleaned_model),
+        make_vlm_reflector(client, cleaned_model),
         guarded_answerer,
     )
+
+
+def create_default_callers_from_env(
+    env_file: Path = Path(".env"),
+    *,
+    timeout: float = 120.0,
+) -> tuple[OpenAI, PlannerCaller, ReflectorCaller, AnswerCaller]:
+    """仅从 `.env` 读取模型配置并构造默认的 planner、reflector 与 answerer。
+
+    参数：
+        env_file：项目 `.env` 配置文件路径，不打印或暴露配置值。
+        timeout：OpenAI 客户端单次请求超时时间（秒），默认 120.0。
+
+    返回：
+        四元组 `(client, planner, reflector, answerer)`，调用方需负责关闭 `client`。
+    """
+    api_key, base_url, model = _resolve_vlm_config(env_file)
+    return create_callers_from_config(api_key, base_url, model, timeout=timeout)
 
 
 def build_paper_agent_graph(

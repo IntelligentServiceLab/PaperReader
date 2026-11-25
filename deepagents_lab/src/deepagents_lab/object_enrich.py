@@ -2,12 +2,14 @@
 
 import argparse
 import base64
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import mimetypes
+from pathlib import Path
 import sys
 import tempfile
-from collections.abc import Callable
-from pathlib import Path
+import threading
 
 from dotenv import dotenv_values
 from openai import APIError, OpenAI
@@ -188,8 +190,10 @@ def enrich_objects(
     kinds: tuple[VisualKind, ...] = ("figure", "table", "formula"),
     window: int = 2,
     limit: int | None = None,
+    max_workers: int = 4,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, str]:
-    """逐个增强 MinerU 对象并增量落盘，已缓存的对象自动跳过。
+    """并发或顺序增强 MinerU 对象并增量落盘，已缓存的对象自动跳过并实时回调进度。
 
     参数：
         document：已解包的单篇 MinerU 结果对象。
@@ -198,15 +202,19 @@ def enrich_objects(
         kinds：需要增强的对象类型，默认覆盖图、表和独立公式。
         window：收集前后相邻非空块的窗口大小，默认各 2 块。
         limit：本次最多新增强的对象条数；None 表示处理全部未缓存对象。
+        max_workers：并发增强的工作线程数，默认 4；为 1 时保持同步顺序执行。
+        on_progress：可选进度回调函数，接收 `(done, total)`（已完成含缓存命中数与总对象数）。
     """
     if window < 0:
         raise ValueError("window 不能小于 0。")
     if limit is not None and limit < 0:
         raise ValueError("limit 不能小于 0。")
+    if max_workers < 1:
+        raise ValueError("max_workers 不能小于 1。")
 
     cache_path = cache_path.resolve()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    # 缓存已存在时直接载入，后续循环会自动跳过已生成过摘要的对象，实现断点续跑。
+    # 缓存已存在时直接载入，后续会自动跳过已生成过摘要的对象，实现断点续跑。
     if cache_path.is_file():
         payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
         if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
@@ -216,34 +224,80 @@ def enrich_objects(
 
     items: dict[str, dict] = payload["items"]
     windows = _collect_context_windows(document, window=window)
-    added = 0
+    all_records = list(iter_objects(document, kinds=kinds))
 
-    for record in iter_objects(document, kinds=kinds):
+    cached_count = 0
+    pending: list[dict] = []
+    for record in all_records:
         block_id = record["source_block_id"]
         # 已有非空摘要的对象直接跳过，不重复消耗 VLM 费用。
         if block_id in items and (items[block_id].get("summary") or "").strip():
-            continue
-        # limit 用于小批量试跑（例如 --limit 2），达到配额后立即停止。
-        if limit is not None and added >= limit:
-            break
+            cached_count += 1
+        else:
+            pending.append(record)
 
+    # limit 用于小批量试跑（例如 --limit 2），仅截取待增强对象的前 limit 条。
+    if limit is not None:
+        pending = pending[:limit]
+
+    total = len(all_records)
+    done = cached_count
+    if on_progress is not None:
+        on_progress(done, total)
+
+    def _enrich_one(record: dict) -> tuple[str, dict]:
+        """对单个视觉对象构造上下文窗口并调用 summarizer 生成非空摘要。
+
+        参数：
+            record：iter_objects() 产出的单条对象记录字典。
+        """
+        block_id = record["source_block_id"]
         # 优先使用 MinerU 官方裁图；偶发无裁图时 summarizer 会自动回退到原始 HTML/LaTeX。
         image_path = document.asset(record.get("image_path"))
         context = windows.get(block_id, {"section": "篇首正文", "before": [], "after": []})
         summary = summarizer(record, image_path, context).strip()
         if not summary:
             raise ValueError(f"对象 {block_id} 生成了空摘要。")
-
-        items[block_id] = {
+        entry = {
             "kind": record["kind"],
             "pdf_page": record["pdf_page"],
             "section": context["section"],
             "used_image": image_path is not None,
             "summary": summary,
         }
-        # 每完成一条就原子落盘，长论文中断后可无损断点续跑。
-        _atomic_write_json(cache_path, payload)
-        added += 1
+        return block_id, entry
+
+    if not pending:
+        if not cache_path.is_file():
+            _atomic_write_json(cache_path, payload)
+        return load_enrichment_cache(cache_path)
+
+    if max_workers <= 1 or len(pending) <= 1:
+        for record in pending:
+            block_id, entry = _enrich_one(record)
+            items[block_id] = entry
+            # 每完成一条就原子落盘，长论文中断后可无损断点续跑。
+            _atomic_write_json(cache_path, payload)
+            done += 1
+            if on_progress is not None:
+                on_progress(done, total)
+    else:
+        persist_lock = threading.Lock()
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending))) as executor:
+            futures = [executor.submit(_enrich_one, record) for record in pending]
+            try:
+                for future in as_completed(futures):
+                    block_id, entry = future.result()
+                    with persist_lock:
+                        items[block_id] = entry
+                        _atomic_write_json(cache_path, payload)
+                        done += 1
+                        if on_progress is not None:
+                            on_progress(done, total)
+            except Exception:
+                for future in futures:
+                    future.cancel()
+                raise
 
     return load_enrichment_cache(cache_path)
 
