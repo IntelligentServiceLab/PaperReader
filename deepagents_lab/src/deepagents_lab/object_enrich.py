@@ -1,0 +1,299 @@
+"""用 VLM 结合官方裁图和前后文窗口，为图、表、公式生成可检索语义缓存。"""
+
+import argparse
+import base64
+import json
+import mimetypes
+import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from dotenv import dotenv_values
+from openai import APIError, OpenAI
+
+from .mineru import MinerUDocument
+from .object_extract import VisualKind, iter_objects
+
+_SYSTEM_PROMPT = (
+    "你是论文检索索引助手。请根据给定的论文对象（官方裁图或原始文本）及其紧邻前后文，"
+    "用简洁中文写出一段 2~4 句的可检索语义描述，帮助后续用自然语言或编号搜到该对象。\n"
+    "要求：\n"
+    "1. 说明该对象展示或定义的核心内容、关键模块/指标/变量含义；\n"
+    "2. 如果裁图、题注或前后文中明确提到图号、表号或式号（如 图 3、Table 1、式(5)），请原样保留，不要猜测不存在的编号；\n"
+    "3. 不要逐行抄写整张表的全部明细数值，只概括对比对象、指标和主要结论；\n"
+    "4. 只输出纯文本描述，不要输出 Markdown 标题、项目符号或 JSON。"
+)
+
+# Summarizer 接收单条对象记录、官方裁图路径（可空）和前后文窗口，返回可检索摘要。
+Summarizer = Callable[[dict, Path | None, dict], str]
+
+
+def _block_preview(block: dict, max_chars: int = 300) -> str:
+    """提取单个 MinerU 块的简短文本预览，用于拼装前后文窗口。
+
+    参数：
+        block：MinerU 扁平内容列表中的单个块字典。
+        max_chars：单块保留的最大字符数，按 Python len() 计，默认 300。
+    """
+    block_type = block.get("type")
+    if block_type == "text":
+        text = (block.get("text") or "").strip()
+    elif block_type in ("image", "table"):
+        text = "\n".join(block.get(f"{block_type}_caption") or []).strip()
+    elif block_type == "equation":
+        text = (block.get("text") or "").strip()
+    else:
+        text = ""
+    return text[:max_chars]
+
+
+def _collect_context_windows(document: MinerUDocument, window: int = 2) -> dict[str, dict]:
+    """按阅读顺序为每个对象块收集所属章节及前后相邻文本窗口。
+
+    参数：
+        document：已解包的单篇 MinerU 结果对象。
+        window：向前后各取的相邻非空块数量，默认各 2 块。
+    """
+    section = "篇首正文"
+    sections: list[str] = []
+    previews: list[str] = []
+    # 第 1 遍扫描：按阅读顺序追踪每个块所属的章节标题，并生成简短预览文本。
+    for block in document.blocks:
+        if block.get("type") == "text" and block.get("text_level", 0) > 0:
+            heading = (block.get("text") or "").strip()
+            if heading:
+                section = heading
+        sections.append(section)
+        previews.append(_block_preview(block))
+
+    # 第 2 遍扫描：只为图、表、公式截取前后各 window 个非空块的预览。
+    # 即使 MinerU 漏把“图 3 / 表 1”绑进 caption，只要它落在相邻正文块里，模型也能从窗口看到。
+    windows: dict[str, dict] = {}
+    for index, block in enumerate(document.blocks):
+        if block.get("type") not in ("image", "table", "equation"):
+            continue
+        before = [text for text in previews[max(0, index - window):index] if text]
+        after = [text for text in previews[index + 1:index + 1 + window] if text]
+        windows[document.block_id(index)] = {
+            "section": sections[index],
+            "before": before,
+            "after": after,
+        }
+    return windows
+
+
+def _encode_image_data_url(image_path: Path) -> str:
+    """把本地裁图编码为 data URL，仅用于发给配置的视觉模型。
+
+    参数：
+        image_path：已确认存在的本地裁图文件路径。
+    """
+    mime, _ = mimetypes.guess_type(image_path.name)
+    encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    return f"data:{mime or 'image/jpeg'};base64,{encoded}"
+
+
+def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
+    """构造调用 OpenAI 兼容多模态接口的增强函数。
+
+    参数：
+        client：已配置密钥与地址的 OpenAI 客户端，由调用方管理生命周期。
+        model：支持图像输入的视觉模型 ID。
+    """
+    def summarize(record: dict, image_path: Path | None, context: dict) -> str:
+        """基于官方裁图（缺图时回退原文）和前后文窗口生成一段检索摘要。
+
+        参数：
+            record：iter_objects() 产出的单条对象记录。
+            image_path：官方本地裁图绝对路径；为 None 时回退到原始文本。
+            context：含 section、before、after 的紧邻上下文窗口字典。
+        """
+        kind_label = {"figure": "插图", "table": "表格", "formula": "公式"}[record["kind"]]
+        prompt_lines = [
+            f"对象类型：{kind_label}（PDF 第 {record['pdf_page']} 页）",
+            f"所属章节：{context['section']}",
+        ]
+        if record.get("caption_text"):
+            prompt_lines.append(f"MinerU 附带题注：{record['caption_text']}")
+        if context["before"]:
+            prompt_lines.append("前文相邻块：\n" + "\n".join(context["before"]))
+        if context["after"]:
+            prompt_lines.append("后文相邻块：\n" + "\n".join(context["after"]))
+        if image_path is None:
+            fallback = record.get("latex") or record.get("html") or record.get("search_text") or ""
+            prompt_lines.append(f"（无官方裁图，原始对象内容如下）\n{fallback[:2000]}")
+
+        content: list[dict] = [{"type": "text", "text": "\n\n".join(prompt_lines)}]
+        if image_path is not None:
+            content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(image_path)}})
+
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": content},
+            ],
+            temperature=0.0,
+        )
+        choice = response.choices[0]
+        if choice.finish_reason != "stop":
+            raise RuntimeError(f"视觉增强未正常结束：{choice.finish_reason}")
+        text = (choice.message.content or "").strip()
+        if not text:
+            raise RuntimeError("视觉增强返回了空描述。")
+        return text
+
+    return summarize
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    """将 JSON 原子写入目标路径，避免中途中断损坏缓存。
+
+    参数：
+        path：目标 JSON 文件路径，其父目录必须已存在。
+        payload：可序列化为 JSON 的字典对象。
+    """
+    path = path.resolve()
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".enrich-", suffix=".tmp", delete=False
+    ) as handle:
+        tmp_path = Path(handle.name)
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    tmp_path.replace(path)
+
+
+def load_enrichment_cache(cache_path: Path) -> dict[str, str]:
+    """读取已保存的对象语义增强缓存，返回 source_block_id 到摘要的映射。
+
+    参数：
+        cache_path：enrich_objects() 生成的本地缓存 JSON 路径。
+    """
+    raw = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+    items = raw.get("items") if isinstance(raw, dict) else None
+    if not isinstance(items, dict):
+        raise ValueError(f"增强缓存格式不正确：{cache_path}")
+    return {
+        block_id: entry["summary"].strip()
+        for block_id, entry in items.items()
+        if isinstance(entry, dict) and isinstance(entry.get("summary"), str) and entry["summary"].strip()
+    }
+
+
+def enrich_objects(
+    document: MinerUDocument,
+    cache_path: Path,
+    summarizer: Summarizer,
+    *,
+    kinds: tuple[VisualKind, ...] = ("figure", "table", "formula"),
+    window: int = 2,
+    limit: int | None = None,
+) -> dict[str, str]:
+    """逐个增强 MinerU 对象并增量落盘，已缓存的对象自动跳过。
+
+    参数：
+        document：已解包的单篇 MinerU 结果对象。
+        cache_path：语义增强缓存 JSON 路径；存在时自动续跑。
+        summarizer：接收 (record, image_path, context) 返回摘要字符串的回调。
+        kinds：需要增强的对象类型，默认覆盖图、表和独立公式。
+        window：收集前后相邻非空块的窗口大小，默认各 2 块。
+        limit：本次最多新增强的对象条数；None 表示处理全部未缓存对象。
+    """
+    if window < 0:
+        raise ValueError("window 不能小于 0。")
+    if limit is not None and limit < 0:
+        raise ValueError("limit 不能小于 0。")
+
+    cache_path = cache_path.resolve()
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    # 缓存已存在时直接载入，后续循环会自动跳过已生成过摘要的对象，实现断点续跑。
+    if cache_path.is_file():
+        payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
+            raise ValueError(f"已有增强缓存格式不正确：{cache_path}")
+    else:
+        payload = {"version": 1, "source_dir": document.directory.name, "items": {}}
+
+    items: dict[str, dict] = payload["items"]
+    windows = _collect_context_windows(document, window=window)
+    added = 0
+
+    for record in iter_objects(document, kinds=kinds):
+        block_id = record["source_block_id"]
+        # 已有非空摘要的对象直接跳过，不重复消耗 VLM 费用。
+        if block_id in items and (items[block_id].get("summary") or "").strip():
+            continue
+        # limit 用于小批量试跑（例如 --limit 2），达到配额后立即停止。
+        if limit is not None and added >= limit:
+            break
+
+        # 优先使用 MinerU 官方裁图；偶发无裁图时 summarizer 会自动回退到原始 HTML/LaTeX。
+        image_path = document.asset(record.get("image_path"))
+        context = windows.get(block_id, {"section": "篇首正文", "before": [], "after": []})
+        summary = summarizer(record, image_path, context).strip()
+        if not summary:
+            raise ValueError(f"对象 {block_id} 生成了空摘要。")
+
+        items[block_id] = {
+            "kind": record["kind"],
+            "pdf_page": record["pdf_page"],
+            "section": context["section"],
+            "used_image": image_path is not None,
+            "summary": summary,
+        }
+        # 每完成一条就原子落盘，长论文中断后可无损断点续跑。
+        _atomic_write_json(cache_path, payload)
+        added += 1
+
+    return load_enrichment_cache(cache_path)
+
+
+def _resolve_vlm_config(env_file: Path) -> tuple[str, str, str]:
+    """仅从 .env 读取视觉/对话模型配置，不打印或暴露任何配置值。
+
+    参数：
+        env_file：项目 .env 配置文件路径。
+    """
+    config = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
+    api_key = config.get("OPENAI_API_KEY")
+    base_url = config.get("OPENAI_BASE_URL")
+    model = config.get("MODEL_ID")
+    if api_key and base_url and model:
+        return api_key, base_url, model
+    raise ValueError("请在 .env 中配置 OPENAI_API_KEY、OPENAI_BASE_URL 和 MODEL_ID。")
+
+
+def main() -> None:
+    """命令行入口：为 MinerU 解包目录生成或续跑对象语义增强缓存。"""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mineru", type=Path, required=True, help="已解包的 MinerU 结果目录")
+    parser.add_argument("--output", type=Path, required=True, help="增强缓存 JSON 路径（已存在则断点续跑）")
+    parser.add_argument("--env-file", type=Path, default=Path(".env"), help="模型配置文件路径，不输出配置内容")
+    parser.add_argument("--window", type=int, default=2, help="前后各附带的相邻块数量（默认 2）")
+    parser.add_argument("--limit", type=int, help="本次最多新增强的对象条数，用于先小批量试跑")
+    args = parser.parse_args()
+
+    try:
+        api_key, base_url, model = _resolve_vlm_config(args.env_file)
+    except ValueError as error:
+        parser.error(str(error))
+
+    document = MinerUDocument(args.mineru)
+    print("将把 MinerU 裁图及前后相邻文本发给 .env 中配置的视觉模型，可能计费。", file=sys.stderr)
+    try:
+        with OpenAI(api_key=api_key, base_url=base_url, timeout=90.0, max_retries=0) as client:
+            summaries = enrich_objects(
+                document,
+                args.output,
+                make_vlm_summarizer(client, model),
+                window=args.window,
+                limit=args.limit,
+            )
+    except (APIError, RuntimeError, ValueError) as error:
+        raise SystemExit(f"对象语义增强失败：{type(error).__name__}") from None
+
+    print(f"已保存 {len(summaries)} 条对象语义摘要：{args.output.resolve()}")
+
+
+if __name__ == "__main__":
+    main()
