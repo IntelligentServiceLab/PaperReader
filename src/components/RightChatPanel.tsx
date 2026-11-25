@@ -1,0 +1,884 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Code2,
+  Copy,
+  FileUp,
+  KeyRound,
+  Layers,
+  Loader2,
+  Plus,
+  Send,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type {
+  AiConfigStatus,
+  AnnotationItem,
+  ChatMessage,
+  CitationTarget,
+  PaperStatusResponse,
+  PendingRegion,
+  RunMeta,
+  ToolTraceItem,
+} from '../types/workbench';
+import { AuthCropImage } from './AuthCropImage';
+import { MarkdownContent } from './MarkdownContent';
+
+interface RightChatPanelProps {
+  width: number;
+  paperId: string | null;
+  paperParseStatus?: string;
+  paperIngestStatus?: PaperStatusResponse | null;
+  aiConfig?: AiConfigStatus | null;
+  aiConfigLoaded?: boolean;
+  enablingAi?: boolean;
+  onOpenAiSettings?: (notice?: string) => void;
+  onEnablePaperAi?: () => void;
+  onReuploadPaper?: () => void;
+  activeAnnotation: AnnotationItem | null;
+  activeThreadId: string | null;
+  pendingRegion: PendingRegion | null;
+  messages: ChatMessage[];
+  latestRun: RunMeta | null;
+  busy: boolean;
+  compacting: boolean;
+  focusInputTrigger: number;
+  onNewThread: () => void;
+  onCompactThread: () => void;
+  onClearPendingRegion: () => void;
+  onSendQuestion: (question: string) => void;
+  onStopStreaming: () => void;
+  onCitationClick: (target: CitationTarget, citationId: string) => void;
+  onPreviewImage: (blobUrl: string, caption: string) => void;
+}
+
+const INGEST_STEPS = [
+  { key: 'parsing', label: 'MinerU 排版与图表解析' },
+  { key: 'enriching', label: '视觉模型增强图表与公式' },
+  { key: 'indexing', label: '构建混合检索与向量知识库' },
+] as const;
+
+function resolveIngestStepIndex(stage?: string): number {
+  const s = (stage || '').toLowerCase();
+  if (s === 'indexing') return 2;
+  if (s === 'enriching') return 1;
+  return 0; // queued / parsing
+}
+
+const PIPELINE_STEPS = [
+  { key: 'plan_and_route', label: '规划' },
+  { key: 'execute_tools', label: '检索' },
+  { key: 'reflect_and_decide', label: '评估' },
+  { key: 'synthesize_answer', label: '生成' },
+] as const;
+
+const REGION_QUICK_PROMPTS = [
+  '解释这部分内容',
+  '提炼核心要点',
+  '核对图中/表内数值',
+];
+
+const FULL_PAPER_QUICK_PROMPTS = [
+  '总结本文核心贡献',
+  '梳理方法架构',
+  '概括主要实验结论',
+];
+
+function resolveStageIndex(stage?: string): number {
+  if (!stage) return 0;
+  const idx = PIPELINE_STEPS.findIndex((s) => s.key === stage);
+  return idx >= 0 ? idx : 0;
+}
+
+function getStageBadgeText(stage?: string): string {
+  switch (stage) {
+    case 'plan_and_route':
+      return '规划中';
+    case 'execute_tools':
+      return '检索 / 看图中';
+    case 'reflect_and_decide':
+      return '评估证据中';
+    case 'synthesize_answer':
+      return '生成中';
+    default:
+      return '连接中';
+  }
+}
+
+function CopyMarkdownButton({ markdown }: { markdown: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title="复制原始 Markdown"
+      className="h-6 px-1.5 rounded border border-transparent hover:border-[#E6E4DD] hover:bg-[#FAF9F6] text-[11px] text-[#8C959F] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer transition-colors"
+    >
+      {copied ? (
+        <>
+          <Check className="w-3 h-3 text-[#059669]" />
+          <span className="text-[#047857]">已复制</span>
+        </>
+      ) : (
+        <>
+          <Copy className="w-3 h-3" />
+          <span>复制</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+function TraceInspector({
+  runMeta,
+  promptTokens,
+  completionTokens,
+  cachedTokens,
+  cacheRate,
+}: {
+  runMeta: RunMeta;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  cacheRate: number;
+}) {
+  const [showRawJson, setShowRawJson] = useState(false);
+  const usage = runMeta.usage;
+  const trace: ToolTraceItem[] = runMeta.tool_traces ?? runMeta.trace ?? [];
+
+  return (
+    <details className="mt-3 pt-2.5 border-t border-[#E6E4DD] text-[11.5px] text-[#57606A] group">
+      <summary className="cursor-pointer select-none flex items-center justify-between gap-2 list-none">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="px-2 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] font-mono tabular-nums text-[10.5px] text-[#1F2328]">
+            {usage?.duration_ms ?? 0} ms
+          </span>
+          <span
+            title={`调用 ${usage?.llm_calls ?? 0} 次 · 输入 ${promptTokens} · 输出 ${completionTokens}`}
+            className="px-2 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] font-mono tabular-nums text-[10.5px] text-[#1F2328]"
+          >
+            {usage?.total_tokens ?? 0} tokens
+          </span>
+          <span
+            title={`缓存命中 ${cachedTokens} / 输入 ${promptTokens} tokens`}
+            className={`px-2 py-0.5 rounded-md border font-mono tabular-nums text-[10.5px] ${
+              cachedTokens > 0
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A]'
+            }`}
+          >
+            cache {cacheRate}%
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[11px] text-[#8C959F] group-hover:text-[#57606A] shrink-0">
+          <span>Trace</span>
+          <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+        </span>
+      </summary>
+
+      <div className="mt-2.5 p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E6E4DD] space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+            <span className="px-1.5 py-0.5 rounded bg-white border border-[#E6E4DD]">
+              route: {runMeta.route || 'paper_qa'}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-white border border-[#E6E4DD]">
+              stop: {runMeta.stop_reason || runMeta.status || '-'}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-white border border-[#E6E4DD]">
+              steps: {runMeta.step_count ?? '-'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowRawJson((v) => !v)}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#E6E4DD] bg-white hover:bg-[#F1EFEA] text-[10.5px] text-[#57606A] cursor-pointer"
+          >
+            <Code2 className="w-3 h-3" />
+            <span>{showRawJson ? '时间线视图' : 'Raw JSON'}</span>
+          </button>
+        </div>
+
+        {showRawJson ? (
+          <pre className="p-2 rounded bg-white border border-[#E6E4DD] font-mono text-[11px] max-h-44 overflow-y-auto whitespace-pre-wrap text-[#1F2328]">
+            {JSON.stringify(trace, null, 2)}
+          </pre>
+        ) : trace.length === 0 ? (
+          <div className="text-[11px] text-[#8C959F] py-1">本轮未调用检索工具。</div>
+        ) : (
+          <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+            {trace.map((item, idx) => {
+              const toolName = String(item.tool || item.name || `step_${idx + 1}`);
+              const summaryText =
+                typeof item.summary === 'string' && item.summary.trim()
+                  ? item.summary
+                  : item.args
+                    ? JSON.stringify(item.args)
+                    : '';
+              return (
+                <div
+                  key={`${toolName}-${idx}`}
+                  className="flex items-start gap-2 px-2 py-1.5 rounded bg-white border border-[#E6E4DD]"
+                >
+                  <Wrench className="w-3 h-3 text-[#D97706] mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-medium text-[#1F2328] truncate">
+                        {toolName}
+                      </span>
+                      {item.step !== undefined && (
+                        <span className="font-mono text-[10px] text-[#8C959F] shrink-0">
+                          #{item.step}
+                        </span>
+                      )}
+                    </div>
+                    {summaryText && (
+                      <p className="mt-0.5 text-[11px] text-[#57606A] line-clamp-2 break-all">
+                        {summaryText}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+export function RightChatPanel({
+  width,
+  paperId,
+  paperParseStatus,
+  paperIngestStatus,
+  aiConfig,
+  aiConfigLoaded = false,
+  enablingAi = false,
+  onOpenAiSettings,
+  onEnablePaperAi,
+  onReuploadPaper,
+  activeAnnotation,
+  activeThreadId,
+  pendingRegion,
+  messages,
+  latestRun,
+  busy,
+  compacting,
+  focusInputTrigger,
+  onNewThread,
+  onCompactThread,
+  onClearPendingRegion,
+  onSendQuestion,
+  onStopStreaming,
+  onCitationClick,
+  onPreviewImage,
+}: RightChatPanelProps) {
+  const [input, setInput] = useState('');
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const normalizedParseStatus = (
+    paperIngestStatus?.parseStatus ??
+    paperParseStatus ??
+    'READY'
+  ).toUpperCase();
+  const llmConfigured = aiConfigLoaded ? Boolean(aiConfig?.llm_configured) : true;
+  const isMissingLlmKey = Boolean(paperId) && aiConfigLoaded && !llmConfigured;
+  const isLocalOnly =
+    Boolean(paperId) && !isMissingLlmKey && normalizedParseStatus === 'LOCAL_ONLY';
+  const isIngesting =
+    Boolean(paperId) &&
+    !isMissingLlmKey &&
+    (normalizedParseStatus === 'PROCESSING' || normalizedParseStatus === 'PENDING');
+  const isParseFailed =
+    Boolean(paperId) && !isMissingLlmKey && normalizedParseStatus === 'FAILED';
+  const aiLocked = isMissingLlmKey || isLocalOnly || isIngesting || isParseFailed;
+  const ingestProgress = Math.min(
+    100,
+    Math.max(0, Math.round(paperIngestStatus?.progress ?? 8))
+  );
+  const activeIngestIdx = resolveIngestStepIndex(paperIngestStatus?.stage);
+
+  const hasPersonalMineru = Boolean(aiConfig?.mineru_configured);
+  const mineruUsed = aiConfig?.platform_mineru_used ?? 0;
+  const mineruLimit = Math.max(1, aiConfig?.platform_mineru_limit ?? 3);
+  const mineruRemaining = Math.max(0, mineruLimit - mineruUsed);
+  const canEnableAi = hasPersonalMineru || mineruRemaining > 0;
+
+  useEffect(() => {
+    if (pendingRegion || focusInputTrigger > 0) {
+      inputRef.current?.focus();
+    }
+  }, [pendingRegion, focusInputTrigger]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages]);
+
+  const submit = () => {
+    const trimmed = input.trim();
+    if (!trimmed || !paperId || busy || aiLocked) return;
+    setInput('');
+    onSendQuestion(trimmed);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  const isPinned = Boolean(activeAnnotation || pendingRegion);
+  const sessionLabel = activeAnnotation
+    ? `第 ${activeAnnotation.pdf_page} 页选区标签`
+    : pendingRegion
+      ? `新建第 ${pendingRegion.pdf_page} 页选区标签`
+      : '全篇自由对话';
+
+  const quickPrompts = pendingRegion || activeAnnotation
+    ? REGION_QUICK_PROMPTS
+    : FULL_PAPER_QUICK_PROMPTS;
+
+  return (
+    <aside
+      style={{ width }}
+      className="shrink-0 bg-white border-l border-[#E6E4DD] flex flex-col min-h-0"
+    >
+      {/* Header */}
+      <div className="h-11 px-3.5 border-b border-[#E6E4DD] flex items-center justify-between gap-2 shrink-0">
+        <span
+          className={`text-[12px] font-medium px-2.5 py-0.5 rounded-full border truncate max-w-[170px] ${
+            isPinned
+              ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+              : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#1F2328]'
+          }`}
+          title={sessionLabel}
+        >
+          {sessionLabel}
+        </span>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={!activeThreadId || busy || compacting || aiLocked}
+            onClick={onCompactThread}
+            title="压缩当前会话上下文纪元并释放旧图"
+            className="ios-press h-7 px-2 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-45 text-[11.5px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+          >
+            {compacting ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Layers className="w-3 h-3 text-[#57606A]" />
+            )}
+            <span>压缩上下文</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy || aiLocked}
+            onClick={onNewThread}
+            className="ios-press h-7 px-2 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-45 text-[11.5px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+          >
+            <Plus className="w-3 h-3" />
+            <span>新建全篇对话</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div
+        ref={listRef}
+        className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#F8F7F4]"
+      >
+        {isMissingLlmKey ? (
+          <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8.5 h-8.5 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-[13.5px] font-semibold text-[#1F2328] leading-snug">
+                  配置 API Key 解锁 AI 学术助手
+                </h3>
+                <p className="text-[12px] text-[#57606A] leading-relaxed">
+                  填写个人 OpenAI 兼容多模态密钥（支持百炼 / DeepSeek / 硅基流动 / OpenAI），即时解锁：
+                </p>
+              </div>
+            </div>
+
+            <ul className="space-y-1.5 text-[12px] text-[#57606A] bg-[#FAF9F6] border border-[#E6E4DD] rounded-xl p-3">
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>划词问 AI、保留专业术语的一键中文翻译</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>框选论文图表 / 公式与多模态跨页问答</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>[E1] / [R1] 证据引用溯源与原文高亮定位</span>
+              </li>
+            </ul>
+
+            <button
+              type="button"
+              onClick={() => onOpenAiSettings?.()}
+              className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>立即配置 API Key</span>
+            </button>
+
+            <p className="text-[11px] text-[#8C959F] leading-relaxed text-center">
+              划词 5 色荧光高亮、添加文字框批注与页内搜索当前可免费使用
+            </p>
+          </div>
+        ) : isLocalOnly ? (
+          <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8.5 h-8.5 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-[13.5px] font-semibold text-[#1F2328] leading-snug">
+                  启用 AI 解析与索引
+                </h3>
+                <p className="text-[12px] text-[#57606A] leading-relaxed">
+                  当前论文处于「仅阅读」模式，启用后台版面解析与向量索引后即可解锁智能问答与引用定位。
+                </p>
+              </div>
+            </div>
+
+            {canEnableAi ? (
+              <>
+                <div className="px-3 py-2 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD] flex items-center justify-between text-[11.5px]">
+                  <span className="text-[#57606A]">解析额度状态</span>
+                  {hasPersonalMineru ? (
+                    <span className="text-[#2E9E5B] font-medium">
+                      已配置个人 MinerU Token · 不限篇数
+                    </span>
+                  ) : (
+                    <span className="text-[#B45309] font-medium font-mono tabular-nums">
+                      平台免费剩余 {mineruRemaining} / {mineruLimit} 篇
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={enablingAi}
+                  onClick={() => onEnablePaperAi?.()}
+                  className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  {enablingAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{enablingAi ? '正在启动后台解析…' : '立即启用 AI 解析'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="px-3 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[12px] text-[#92400E] leading-relaxed">
+                  3 篇平台免费新解析额度已用完，填写个人 MinerU Token（官网每日免费 5000 页）即可解锁无限解析。
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenAiSettings?.('填写个人 MinerU API Token 后，即可解锁无限篇新论文解析。')
+                  }
+                  className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>去填写 MinerU Token</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : isIngesting ? (
+          <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
+                <Sparkles className="w-4 h-4 animate-pulse" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[13.5px] font-semibold text-[#1F2328] leading-snug">
+                  左侧 PDF 已可流畅阅读，AI 正在后台解析…
+                </h3>
+                <div className="mt-2 flex items-center gap-2">
+                  <div className="flex-1 h-2 rounded-full bg-[#EFECE5] overflow-hidden">
+                    <div
+                      style={{ width: `${ingestProgress}%` }}
+                      className="h-full rounded-full bg-[#D97706] transition-all duration-300"
+                    />
+                  </div>
+                  <span className="text-[12px] font-mono font-semibold tabular-nums text-[#B45309] shrink-0">
+                    {ingestProgress}%
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              {INGEST_STEPS.map((step, sIdx) => {
+                const done = sIdx < activeIngestIdx;
+                const current = sIdx === activeIngestIdx;
+                return (
+                  <div
+                    key={step.key}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-[12px] transition-colors ${
+                      current
+                        ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E] font-medium'
+                        : done
+                          ? 'bg-[#ECFDF5]/70 border-[#A7F3D0] text-[#047857]'
+                          : 'bg-[#FAF9F6] border-[#E6E4DD] text-[#8C959F]'
+                    }`}
+                  >
+                    <span className="w-4.5 h-4.5 rounded-full flex items-center justify-center shrink-0">
+                      {done ? (
+                        <Check className="w-3.5 h-3.5 text-[#2E9E5B]" />
+                      ) : current ? (
+                        <Loader2 className="w-3.5 h-3.5 text-[#D97706] animate-spin" />
+                      ) : (
+                        <span className="w-2 h-2 rounded-full bg-[#D1D5DB]" />
+                      )}
+                    </span>
+                    <span className="truncate">{step.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="text-[11.5px] text-[#57606A] leading-relaxed bg-[#FAF9F6] border border-[#E6E4DD] rounded-xl px-3 py-2.5">
+              你可以先自由阅读、荧光高亮、添加文字框或 <kbd className="font-mono text-[11px]">Ctrl+F</kbd> 搜索，解析完成后将自动解锁 AI 提问与引用定位。
+            </p>
+          </div>
+        ) : isParseFailed ? (
+          <div className="ios-card mt-3 p-4 space-y-3 border-[#FECACA] bg-[#FEF2F2]/60">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-center text-[#DC2626] shrink-0">
+                <AlertCircle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-[13.5px] font-semibold text-[#991B1B]">
+                  后台 AI 解析失败
+                </h3>
+                <p className="text-[12px] text-[#B91C1C] leading-relaxed break-words">
+                  {paperIngestStatus?.errorMessage || 'PDF 解析或索引构建未能完成，请尝试重新上传。'}
+                </p>
+              </div>
+            </div>
+            {onReuploadPaper && (
+              <button
+                type="button"
+                onClick={onReuploadPaper}
+                className="ios-press w-full h-9 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>重新上传解析</span>
+              </button>
+            )}
+          </div>
+        ) : !messages.length ? (
+          <div className="ios-card mt-3 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-[12.5px] font-medium text-[#1F2328]">
+              <Sparkles className="w-4 h-4 text-[#D97706]" />
+              <span>
+                {pendingRegion
+                  ? `已锚定第 ${pendingRegion.pdf_page} 页选区，点击快捷提问或自由输入`
+                  : '针对当前论文提问，或划词 / 框选页面图表精读'}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {quickPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={!paperId || busy}
+                  onClick={() => onSendQuestion(prompt)}
+                  className="ios-press w-full text-left px-3 py-2 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FFFBEB] hover:border-[#F59E0B]/70 text-[12px] text-[#57606A] hover:text-[#1F2328] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((msg, idx) => {
+            if (msg.role === 'system') {
+              return (
+                <div
+                  key={msg.message_id ?? `sys-${idx}`}
+                  className="px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[12px]"
+                >
+                  {msg.content}
+                </div>
+              );
+            }
+
+            if (msg.role === 'user') {
+              return (
+                <div
+                  key={msg.message_id ?? `usr-${idx}`}
+                  className="ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs"
+                >
+                  <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+                </div>
+              );
+            }
+
+            const isLastAssistant = idx === messages.length - 1;
+            const runMeta = msg.runMeta ?? msg._runMeta ?? (isLastAssistant ? latestRun : null);
+            const sentImages = runMeta?.sent_images ?? [];
+            const usage = runMeta?.usage;
+            const promptTokens = Number(usage?.prompt_tokens ?? 0);
+            const completionTokens = Number(usage?.completion_tokens ?? 0);
+            const cachedTokens = Number(usage?.cached_tokens ?? 0);
+            const cacheRate =
+              usage?.cache_hit_rate != null
+                ? usage.cache_hit_rate
+                : promptTokens > 0
+                  ? Math.round((cachedTokens / promptTokens) * 1000) / 10
+                  : 0;
+            const activeStepIdx = resolveStageIndex(msg.statusStage);
+
+            return (
+              <div
+                key={msg.message_id ?? `ast-${idx}`}
+                className="px-3.5 py-3 rounded-2xl border border-[#E6E4DD] bg-white text-[13px] text-[#1F2328] shadow-[0_2px_8px_rgba(28,25,23,0.03)]"
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[11px] font-semibold tracking-wide text-[#8C959F]">
+                    AI 工作台
+                  </span>
+                  {msg.isStreaming ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] text-[10.5px] font-medium">
+                      <Loader2 className="w-3 h-3 animate-spin text-[#D97706]" />
+                      <span>{getStageBadgeText(msg.statusStage)}</span>
+                    </span>
+                  ) : msg.content ? (
+                    <CopyMarkdownButton markdown={msg.content} />
+                  ) : null}
+                </div>
+
+                {/* 4-Stage SSE Pipeline Stepper */}
+                {msg.isStreaming && !msg.content && (
+                  <div className="mb-2.5 p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD] space-y-2">
+                    <div className="flex items-center justify-between gap-1">
+                      {PIPELINE_STEPS.map((step, sIdx) => {
+                        const done = sIdx < activeStepIdx;
+                        const current = sIdx === activeStepIdx;
+                        return (
+                          <div key={step.key} className="flex items-center gap-1 flex-1 min-w-0">
+                            <span
+                              className={`w-4 h-4 rounded-full flex items-center justify-center text-[9.5px] shrink-0 ${
+                                done
+                                  ? 'bg-[#2E9E5B] text-white'
+                                  : current
+                                    ? 'bg-[#D97706] text-white'
+                                    : 'bg-[#E5E7EB] text-[#8C959F]'
+                              }`}
+                            >
+                              {done ? (
+                                <Check className="w-2.5 h-2.5" />
+                              ) : current ? (
+                                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                              ) : (
+                                sIdx + 1
+                              )}
+                            </span>
+                            <span
+                              className={`text-[11px] truncate ${
+                                current
+                                  ? 'text-[#1F2328] font-medium'
+                                  : done
+                                    ? 'text-[#047857]'
+                                    : 'text-[#8C959F]'
+                              }`}
+                            >
+                              {step.label}
+                            </span>
+                            {sIdx < PIPELINE_STEPS.length - 1 && (
+                              <span
+                                className={`h-px flex-1 ${
+                                  done ? 'bg-[#A7F3D0]' : 'bg-[#E5E7EB]'
+                                }`}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {msg.statusMessage && (
+                      <div className="text-[11.5px] text-[#57606A]">
+                        {msg.statusMessage}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {msg.content && (
+                  <MarkdownContent
+                    content={msg.content}
+                    citationTargets={msg.citation_targets}
+                    onCitationClick={onCitationClick}
+                  />
+                )}
+
+                {/* Sent crop thumbnails (fetched with JWT -> Blob URL) */}
+                {sentImages.length > 0 && (
+                  <div className="mt-3 pt-2.5 border-t border-[#E6E4DD] flex flex-wrap gap-2">
+                    {sentImages.map((img, imgIdx) => {
+                      if (!img.url) return null;
+                      const cid = img.citation_id || '图';
+                      const pages = (img.pdf_pages ?? []).join(',');
+                      const label = `[${cid}] p.${pages || '-'}`;
+                      const caption = `[${cid}] ${img.kind || ''} · 第 ${pages || '-'} 页`;
+                      return (
+                        <AuthCropImage
+                          key={`${img.url}-${imgIdx}`}
+                          url={img.url}
+                          alt={label}
+                          caption={caption}
+                          onPreview={onPreviewImage}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+
+                {runMeta && !msg.isStreaming && (
+                  <TraceInspector
+                    runMeta={runMeta}
+                    promptTokens={promptTokens}
+                    completionTokens={completionTokens}
+                    cachedTokens={cachedTokens}
+                    cacheRate={cacheRate}
+                  />
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Unified Composer */}
+      <div className="p-3 bg-white border-t border-[#E6E4DD] shrink-0 space-y-2">
+        {/* Compact quick chips when a region is newly selected while chat already has messages */}
+        {pendingRegion && messages.length > 0 && !busy && !aiLocked && (
+          <div className="flex flex-wrap gap-1.5">
+            {REGION_QUICK_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => onSendQuestion(prompt)}
+                className="px-2.5 py-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-[#D1D5DB] bg-[#FAF9F6] focus-within:bg-white focus-within:border-[#D97706] focus-within:ring-4 focus-within:ring-[#D97706]/15 transition-all overflow-hidden">
+          {pendingRegion && (
+            <div className="px-3 py-1.5 bg-[#FEF3C7] border-b border-[#FDE68A] text-[#92400E] text-[11.5px] flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium font-mono tabular-nums truncate">
+                  已选第 {pendingRegion.pdf_page} 页 [
+                  {pendingRegion.bbox.map((v) => Math.round(v)).join(', ')}]
+                </div>
+                {pendingRegion.selected_text && (
+                  <div className="text-[11px] text-[#B45309] truncate">
+                    “{pendingRegion.selected_text}”
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClearPendingRegion}
+                title="清除选区"
+                className="p-0.5 rounded hover:bg-[#FDE68A] text-[#92400E] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={!paperId || aiLocked}
+            placeholder={
+              isMissingLlmKey
+                ? '请先配置个人 LLM API Key 解锁提问…'
+                : isLocalOnly
+                  ? '启用 AI 解析与索引后即可提问…'
+                  : isIngesting
+                    ? 'AI 索引构建完成后自动解锁提问…'
+                    : isParseFailed
+                      ? '论文解析失败，请先重新上传解析…'
+                      : '针对论文或框选区域提问…'
+            }
+            className="w-full min-h-[58px] max-h-[140px] resize-y px-3 pt-2.5 pb-1 bg-transparent focus:outline-none text-[13px] text-[#1F2328] placeholder:text-[#8C959F] disabled:cursor-not-allowed disabled:opacity-65"
+          />
+
+          <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#8C959F]">
+              Enter 发送 · Shift+Enter 换行 · Ctrl+/ 聚焦
+            </span>
+
+            {busy ? (
+              <button
+                type="button"
+                onClick={onStopStreaming}
+                title="停止当前生成"
+                className="ios-press h-8 px-3.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!paperId || aiLocked || !input.trim()}
+                className="ios-press h-8 px-3.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors shadow-xs"
+              >
+                <Send className="w-3 h-3" />
+                <span>发送</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+}

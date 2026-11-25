@@ -1,0 +1,293 @@
+export type BBox = [number, number, number, number];
+
+export type ReaderTheme = 'paper' | 'sepia' | 'night';
+
+export interface UserProfile {
+  id?: number | string;
+  username: string;
+  email?: string | null;
+  role?: string;
+}
+
+export interface CaptchaResponse {
+  captchaId: string;
+  imageDataUrl: string;
+  expiresInSeconds: number;
+}
+
+export interface AuthResponse {
+  token?: string;
+  accessToken?: string;
+  jwt?: string;
+  user?: UserProfile;
+  username?: string;
+  email?: string | null;
+}
+
+export interface PaperItem {
+  paper_id: string;
+  title?: string;
+  alias_title?: string | null;
+  original_title?: string;
+  file_name?: string;
+  file_size_bytes?: number;
+  total_pages?: number;
+  last_page?: number;
+  is_completed?: boolean;
+  completed_at?: string | null;
+  annotation_count?: number;
+  thread_count?: number;
+  parse_status?: string;
+  error_message?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | 'ink';
+
+export type HighlightKind = 'highlight' | 'textbox';
+
+export interface PdfHighlightItem {
+  id: number;
+  paper_id: string;
+  pdf_page: number;
+  kind?: HighlightKind;
+  font_size?: number;
+  rects: BBox[];
+  color: HighlightColor;
+  selected_text: string;
+  comment?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TocItem {
+  title: string;
+  level: number;
+  pdf_page: number;
+  source_block_id?: string;
+  bbox?: BBox | null;
+}
+
+export interface AnnotationItem {
+  annotation_id: string;
+  paper_id: string;
+  thread_id: string;
+  pdf_page: number;
+  bbox: BBox;
+  coord_space?: string;
+  selected_text?: string;
+  anchor_block_ids?: string[];
+  note?: string;
+  title?: string;
+  created_at?: string;
+}
+
+export interface ThreadItem {
+  thread_id: string;
+  paper_id: string;
+  annotation_id?: string | null;
+  title: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CitationHighlight {
+  pdf_page: number;
+  bbox: BBox;
+  kind?: string;
+  source_block_id?: string;
+}
+
+export interface CitationTarget {
+  citation_id?: string;
+  kind?: string;
+  pdf_pages?: number[];
+  highlights: CitationHighlight[];
+  text?: string;
+}
+
+export interface SentImage {
+  citation_id?: string;
+  kind?: string;
+  path?: string;
+  url?: string;
+  pdf_pages?: number[];
+}
+
+export interface RunUsage {
+  duration_ms: number;
+  llm_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+  cache_hit_rate?: number;
+}
+
+export interface ToolTraceItem {
+  step?: number;
+  tool?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+  summary?: string;
+  [key: string]: unknown;
+}
+
+export interface RunMeta {
+  run_id?: string;
+  thread_id?: string;
+  paper_id?: string;
+  annotation_id?: string | null;
+  route?: string;
+  status?: string;
+  stop_reason?: string;
+  step_count?: number;
+  answer?: string;
+  citation_targets?: Record<string, CitationTarget>;
+  sent_images?: SentImage[];
+  tool_traces?: ToolTraceItem[];
+  trace?: ToolTraceItem[];
+  usage?: RunUsage;
+}
+
+export interface ChatMessage {
+  message_id?: string;
+  thread_id?: string;
+  run_id?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  citation_targets?: Record<string, CitationTarget>;
+  created_at?: string;
+  runMeta?: RunMeta | null;
+  _runMeta?: RunMeta | null;
+  isStreaming?: boolean;
+  statusStage?: string;
+  statusMessage?: string;
+}
+
+export interface OpenAnnotationResponse {
+  annotation_id?: string;
+  thread_id: string;
+  annotation: AnnotationItem;
+  messages: ChatMessage[];
+  latest_run: RunMeta | null;
+}
+
+export interface OpenThreadResponse {
+  thread: ThreadItem;
+  messages: ChatMessage[];
+  latest_run: RunMeta | null;
+}
+
+export interface CompactThreadResponse {
+  thread_id: string;
+  epoch_index?: number;
+  summary?: string;
+  compacted?: boolean;
+}
+
+export interface PendingRegion {
+  pdf_page: number;
+  bbox: BBox;
+  selected_text?: string;
+  rects?: BBox[];
+}
+
+export interface PaperUploadResponse {
+  paperId: string;
+  title: string;
+  parseStatus: string;
+  jobId?: string;
+  instantHit?: boolean;
+  instant_hit?: boolean;
+  mineruQuotaExceeded?: boolean;
+  mineru_quota_exceeded?: boolean;
+}
+
+export interface AiConfigStatus {
+  llm_configured: boolean;
+  provider_name: string | null;
+  base_url: string | null;
+  model_name: string | null;
+  api_key_masked: string | null;
+  mineru_configured: boolean;
+  mineru_token_masked: string | null;
+  platform_mineru_used: number;
+  platform_mineru_limit: number;
+  last_verified_at?: string | null;
+}
+
+export interface SaveAiConfigPayload {
+  provider_name?: string;
+  base_url?: string;
+  model_name?: string;
+  api_key?: string;
+  mineru_token?: string;
+  clear_mineru_token?: boolean;
+}
+
+export interface TestAiConfigResponse {
+  ok: boolean;
+  latency_ms?: number;
+  message: string;
+}
+
+export interface PaperStatusResponse {
+  paperId: string;
+  parseStatus: string;
+  stage: string;
+  progress: number;
+  errorMessage?: string | null;
+}
+
+export interface UpdateAnnotationRequest {
+  title?: string;
+  note?: string;
+}
+
+export interface AskStreamRequest {
+  question: string;
+  thread_id?: string;
+  annotation_id?: string;
+  region?: PendingRegion;
+  selected_text?: string;
+  note?: string;
+}
+
+export type SseEvent =
+  | {
+      type: 'status';
+      stage?: string;
+      message?: string;
+      run_id?: string;
+    }
+  | {
+      type: 'token';
+      content?: string;
+      run_id?: string;
+    }
+  | {
+      type: 'done';
+      result: RunMeta & {
+        answer: string;
+        thread_id: string;
+        annotation_id?: string | null;
+      };
+    }
+  | {
+      type: 'error';
+      detail?: string;
+      message?: string;
+    };
+
+export interface UsageSummary {
+  total_calls: number;
+  total_tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  avg_cache_hit_rate: number;
+  avg_duration_ms: number;
+  total_sent_images?: number;
+}
