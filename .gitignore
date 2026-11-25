@@ -18,6 +18,9 @@ target/
 *.jar
 !.mvn/wrapper/maven-wrapper.jar
 
+# Runtime data (uploaded PDFs, local DB dumps, etc.)
+data/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
