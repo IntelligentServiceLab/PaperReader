@@ -1,0 +1,134 @@
+package com.workbench.config;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.stereotype.Component;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+/**
+ * 启动自动数据库增量迁移组件（严格兼容 MySQL 5.7）：
+ * 1. paper_doc 补充 total_pages；
+ * 2. user_paper_rel 补充 is_completed、completed_at；
+ * 3. 创建 user_pdf_highlight 表。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class PaperSchemaInitializer implements ApplicationRunner {
+
+    private static final String CHECK_TABLE_SQL =
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES " +
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
+
+    private static final String CHECK_COLUMN_SQL =
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS " +
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?";
+
+    private static final String CREATE_HIGHLIGHT_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS user_pdf_highlight (" +
+            "    id            BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    user_id       BIGINT       NOT NULL," +
+            "    paper_id      VARCHAR(128) NOT NULL," +
+            "    pdf_page      INT          NOT NULL COMMENT '1-based 页码'," +
+            "    kind          VARCHAR(16)  NOT NULL DEFAULT 'highlight' COMMENT '批注类型: highlight / textbox'," +
+            "    rects_json    JSON         NOT NULL COMMENT '多行 0-1000 归一化矩形数组 [[x0,y0,x1,y1],...]'," +
+            "    color         VARCHAR(16)  NOT NULL DEFAULT 'yellow' COMMENT 'yellow/green/blue/pink/purple/ink'," +
+            "    font_size     INT          NOT NULL DEFAULT 14 COMMENT '文字框字号(px)'," +
+            "    selected_text TEXT         NOT NULL COMMENT '划选原文'," +
+            "    comment       TEXT         DEFAULT NULL COMMENT '用户批注备注'," +
+            "    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    KEY idx_user_paper_page (user_id, paper_id, pdf_page)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户私有 PDF 多色文字高亮与批注表'";
+
+    private final ObjectProvider<DataSource> dataSourceProvider;
+
+    @Override
+    public void run(ApplicationArguments args) {
+        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (dataSource == null) {
+            return;
+        }
+        try (Connection conn = dataSource.getConnection()) {
+            ensureColumnExists(
+                    conn,
+                    "paper_doc",
+                    "total_pages",
+                    "ALTER TABLE paper_doc ADD COLUMN total_pages INT NOT NULL DEFAULT 0 COMMENT 'PDF 总页数'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_paper_rel",
+                    "is_completed",
+                    "ALTER TABLE user_paper_rel ADD COLUMN is_completed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否手动标记已读完'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_paper_rel",
+                    "completed_at",
+                    "ALTER TABLE user_paper_rel ADD COLUMN completed_at DATETIME DEFAULT NULL COMMENT '标记已读完时间'"
+            );
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute(CREATE_HIGHLIGHT_TABLE_SQL);
+            }
+            ensureColumnExists(
+                    conn,
+                    "user_pdf_highlight",
+                    "kind",
+                    "ALTER TABLE user_pdf_highlight ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'highlight' COMMENT '批注类型: highlight / textbox'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_pdf_highlight",
+                    "font_size",
+                    "ALTER TABLE user_pdf_highlight ADD COLUMN font_size INT NOT NULL DEFAULT 14 COMMENT '文字框字号(px)'"
+            );
+        } catch (SQLException ex) {
+            log.warn("Skipped MySQL schema auto-migration: {}", ex.getMessage());
+        }
+    }
+
+    private void ensureColumnExists(Connection conn,
+                                    String tableName,
+                                    String columnName,
+                                    String alterSql) throws SQLException {
+        if (!tableExists(conn, tableName)) {
+            return;
+        }
+        if (!columnExists(conn, tableName, columnName)) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute(alterSql);
+            }
+            log.info("Auto-migrated MySQL table {}: added column {}", tableName, columnName);
+        }
+    }
+
+    private boolean tableExists(Connection conn, String tableName) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(CHECK_TABLE_SQL)) {
+            ps.setString(1, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getInt(1) > 0;
+            }
+        }
+    }
+
+    private boolean columnExists(Connection conn, String tableName, String columnName) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(CHECK_COLUMN_SQL)) {
+            ps.setString(1, tableName);
+            ps.setString(2, columnName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getInt(1) > 0;
+            }
+        }
+    }
+}

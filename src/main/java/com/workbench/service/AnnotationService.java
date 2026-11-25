@@ -1,0 +1,244 @@
+package com.workbench.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.workbench.client.PythonAiClient;
+import com.workbench.common.BizException;
+import com.workbench.common.CropUrlRewriter;
+import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.entity.PaperDoc;
+import com.workbench.entity.UserAnnotationAcl;
+import com.workbench.mapper.UserAnnotationAclMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 多用户文档标签与会话隔离服务（基于 user_annotation_acl 强制校验归属与合并自定义笔记/标题）。
+ */
+@Service
+@RequiredArgsConstructor
+public class AnnotationService {
+
+    private final UserAnnotationAclMapper userAnnotationAclMapper;
+    private final PaperService paperService;
+    private final PythonAiClient pythonAiClient;
+
+    public Map<String, Object> listPaperAnnotations(Long userId, String paperId) {
+        PaperDoc doc = paperService.assertUserHasPaperDoc(userId, paperId);
+        if (!"READY".equalsIgnoreCase(doc.getParseStatus())) {
+            Map<String, Object> empty = new HashMap<>();
+            empty.put("annotations", Collections.emptyList());
+            return empty;
+        }
+
+        List<UserAnnotationAcl> userAcls = userAnnotationAclMapper.selectList(
+                Wrappers.<UserAnnotationAcl>lambdaQuery()
+                        .eq(UserAnnotationAcl::getUserId, userId)
+                        .eq(UserAnnotationAcl::getPaperId, paperId)
+                        .isNotNull(UserAnnotationAcl::getAnnotationId)
+        );
+        Map<String, UserAnnotationAcl> aclMap = new HashMap<>();
+        if (userAcls != null) {
+            for (UserAnnotationAcl acl : userAcls) {
+                aclMap.put(acl.getAnnotationId(), acl);
+            }
+        }
+
+        Map<String, Object> pythonResp = pythonAiClient.getPaperAnnotations(paperId);
+        List<Map<String, Object>> filtered = filterByIdKey(
+                pythonResp != null ? pythonResp.get("annotations") : null,
+                "annotation_id",
+                aclMap.keySet()
+        ).stream()
+                .map(item -> {
+                    Map<String, Object> copy = new HashMap<>(item);
+                    UserAnnotationAcl acl = aclMap.get(copy.get("annotation_id"));
+                    mergeAclMetadata(copy, acl);
+                    return copy;
+                })
+                .collect(Collectors.toList());
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("annotations", filtered);
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> openAnnotation(Long userId, String annotationId) {
+        UserAnnotationAcl acl = requireOwnedAnnotation(userId, annotationId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+
+        Map<String, Object> opened = new HashMap<>(pythonAiClient.openAnnotation(annotationId));
+        CropUrlRewriter.rewriteSentImagesInMap(opened);
+
+        Object annObj = opened.get("annotation");
+        if (annObj instanceof Map) {
+            Map<String, Object> annCopy = new HashMap<>((Map<String, Object>) annObj);
+            mergeAclMetadata(annCopy, acl);
+            opened.put("annotation", annCopy);
+        }
+        return opened;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> updateAnnotation(Long userId, String annotationId, UpdateAnnotationRequest request) {
+        UserAnnotationAcl acl = requireOwnedAnnotation(userId, annotationId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+
+        if (request != null) {
+            if (request.getTitle() != null) {
+                String trimmed = request.getTitle().trim();
+                acl.setTitle(trimmed.length() <= 255 ? trimmed : trimmed.substring(0, 255));
+            }
+            if (request.getNote() != null) {
+                acl.setNote(request.getNote());
+            }
+        }
+        LocalDateTime now = LocalDateTime.now();
+        acl.setUpdatedAt(now);
+        userAnnotationAclMapper.updateById(acl);
+
+        Map<String, Object> updated = new HashMap<>();
+        updated.put("annotation_id", acl.getAnnotationId());
+        updated.put("paper_id", acl.getPaperId());
+        updated.put("thread_id", acl.getThreadId());
+        updated.put("pdf_page", acl.getPdfPage());
+        updated.put("title", acl.getTitle());
+        updated.put("note", acl.getNote());
+        updated.put("updated_at", now);
+        return updated;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> deleteAnnotation(Long userId, String annotationId) {
+        UserAnnotationAcl acl = requireOwnedAnnotation(userId, annotationId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+
+        Map<String, Object> deletedResp;
+        try {
+            deletedResp = pythonAiClient.deleteAnnotation(annotationId);
+        } catch (BizException ex) {
+            if (ex.getCode() == 404) {
+                deletedResp = new HashMap<>();
+                deletedResp.put("deleted", true);
+                deletedResp.put("annotation_id", annotationId);
+                deletedResp.put("thread_id", acl.getThreadId());
+                deletedResp.put("paper_id", acl.getPaperId());
+            } else {
+                throw ex;
+            }
+        }
+        userAnnotationAclMapper.deleteById(acl.getId());
+        return deletedResp;
+    }
+
+    public Map<String, Object> listPaperThreads(Long userId, String paperId) {
+        PaperDoc doc = paperService.assertUserHasPaperDoc(userId, paperId);
+        if (!"READY".equalsIgnoreCase(doc.getParseStatus())) {
+            Map<String, Object> empty = new HashMap<>();
+            empty.put("threads", Collections.emptyList());
+            return empty;
+        }
+
+        List<UserAnnotationAcl> userAcls = userAnnotationAclMapper.selectList(
+                Wrappers.<UserAnnotationAcl>lambdaQuery()
+                        .eq(UserAnnotationAcl::getUserId, userId)
+                        .eq(UserAnnotationAcl::getPaperId, paperId)
+        );
+        Set<String> allowedThreadIds = userAcls == null
+                ? Collections.emptySet()
+                : userAcls.stream()
+                        .map(UserAnnotationAcl::getThreadId)
+                        .collect(Collectors.toSet());
+
+        Map<String, Object> pythonResp = pythonAiClient.getPaperThreads(paperId);
+        List<Map<String, Object>> filtered = filterByIdKey(
+                pythonResp != null ? pythonResp.get("threads") : null,
+                "thread_id",
+                allowedThreadIds
+        );
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("threads", filtered);
+        return result;
+    }
+
+    public Map<String, Object> openThread(Long userId, String threadId) {
+        UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+
+        Map<String, Object> opened = pythonAiClient.openThread(threadId);
+        CropUrlRewriter.rewriteSentImagesInMap(opened);
+        return opened;
+    }
+
+    public Map<String, Object> compactThread(Long userId, String threadId) {
+        UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+        return pythonAiClient.compactThread(threadId);
+    }
+
+    public UserAnnotationAcl requireOwnedAnnotation(Long userId, String annotationId) {
+        UserAnnotationAcl acl = userAnnotationAclMapper.selectOne(
+                Wrappers.<UserAnnotationAcl>lambdaQuery()
+                        .eq(UserAnnotationAcl::getAnnotationId, annotationId)
+        );
+        if (acl == null) {
+            throw BizException.notFound("未找到标签: " + annotationId);
+        }
+        if (!userId.equals(acl.getUserId())) {
+            throw BizException.forbidden("无权操作其他用户的文档标签");
+        }
+        return acl;
+    }
+
+    public UserAnnotationAcl requireOwnedThread(Long userId, String threadId) {
+        UserAnnotationAcl acl = userAnnotationAclMapper.selectOne(
+                Wrappers.<UserAnnotationAcl>lambdaQuery()
+                        .eq(UserAnnotationAcl::getThreadId, threadId)
+        );
+        if (acl == null) {
+            throw BizException.notFound("未找到会话: " + threadId);
+        }
+        if (!userId.equals(acl.getUserId())) {
+            throw BizException.forbidden("无权操作其他用户的会话");
+        }
+        return acl;
+    }
+
+    private void mergeAclMetadata(Map<String, Object> target, UserAnnotationAcl acl) {
+        if (acl == null) {
+            return;
+        }
+        if (StringUtils.hasText(acl.getTitle())) {
+            target.put("title", acl.getTitle());
+        }
+        if (acl.getNote() != null) {
+            target.put("note", acl.getNote());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> filterByIdKey(Object rawList, String idKey, Set<String> allowedIds) {
+        if (!(rawList instanceof List) || allowedIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return ((List<Object>) rawList).stream()
+                .filter(item -> item instanceof Map)
+                .map(item -> (Map<String, Object>) item)
+                .filter(map -> {
+                    Object idVal = map.get(idKey);
+                    return idVal instanceof String && allowedIds.contains(idVal);
+                })
+                .collect(Collectors.toList());
+    }
+}

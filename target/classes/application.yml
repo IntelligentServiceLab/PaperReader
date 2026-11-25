@@ -1,0 +1,54 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: paper-workbench-server
+  main:
+    web-application-type: servlet
+  servlet:
+    multipart:
+      max-file-size: ${MAX_UPLOAD_FILE_SIZE:50MB}
+      max-request-size: ${MAX_UPLOAD_REQUEST_SIZE:52MB}
+  mvc:
+    async:
+      request-timeout: ${SSE_TIMEOUT_MS:600000}
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:paper_workbench}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:qwe123}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+jwt:
+  # 生产环境务必通过环境变量 JWT_SECRET 注入高强度随机密钥（至少 32 字节）
+  secret: ${JWT_SECRET:local-dev-placeholder-secret-override-via-env-var-32bytes}
+  # 短效 Access Token 默认 30 分钟
+  expiration-ms: ${JWT_EXPIRATION_MS:1800000}
+
+auth:
+  refresh-expiration-days: ${AUTH_REFRESH_EXPIRATION_DAYS:14}
+  refresh-cookie-name: ${AUTH_REFRESH_COOKIE_NAME:workbench_refresh_token}
+  refresh-cookie-secure: ${AUTH_REFRESH_COOKIE_SECURE:false}
+  refresh-cookie-path: ${AUTH_REFRESH_COOKIE_PATH:/api/v1/auth}
+  captcha-expire-seconds: ${AUTH_CAPTCHA_EXPIRE_SECONDS:180}
+  max-failed-login-attempts: ${AUTH_MAX_FAILED_LOGIN_ATTEMPTS:5}
+  lock-minutes: ${AUTH_LOCK_MINUTES:15}
+
+ai:
+  python-base-url: ${AI_PYTHON_BASE_URL:http://127.0.0.1:8000}
+  sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:600000}
+  connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:10000}
+  response-timeout-ms: ${AI_RESPONSE_TIMEOUT_MS:600000}
+
+cors:
+  allowed-origin-patterns: ${CORS_ALLOWED_ORIGIN_PATTERNS:*}
+
+storage:
+  pdf-dir: ${STORAGE_PDF_DIR:./data/pdfs}
