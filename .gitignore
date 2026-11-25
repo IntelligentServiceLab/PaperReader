@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# Java / Maven build output
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
