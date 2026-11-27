@@ -42,6 +42,9 @@ _TOKEN_EMITTER: ContextVar[Callable[[str], None] | None] = ContextVar(
 _THINKING_MODE: ContextVar[bool | None] = ContextVar(
     "_THINKING_MODE", default=None
 )
+_LLM_STAGE: ContextVar[str] = ContextVar(
+    "_LLM_STAGE", default="unknown"
+)
 
 
 def _emit_status(stage: str, message: str) -> None:
@@ -109,9 +112,12 @@ def _record_openai_usage(response: Any) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return
-    acc["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
-    acc["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
-    acc["total_tokens"] += int(getattr(usage, "total_tokens", 0) or 0)
+    p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+    c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+    t_tok = int(getattr(usage, "total_tokens", 0) or 0)
+    acc["prompt_tokens"] += p_tok
+    acc["completion_tokens"] += c_tok
+    acc["total_tokens"] += t_tok
 
     details = getattr(usage, "prompt_tokens_details", None)
     if isinstance(details, dict):
@@ -121,6 +127,20 @@ def _record_openai_usage(response: Any) -> None:
     else:
         cached = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
     acc["cached_tokens"] += cached
+
+    stage = _LLM_STAGE.get()
+    call_hit_rate = round((cached / p_tok) * 100, 1) if p_tok > 0 else 0.0
+    acc.setdefault("calls", []).append({
+        "stage": stage,
+        "prompt_tokens": p_tok,
+        "completion_tokens": c_tok,
+        "total_tokens": t_tok,
+        "cached_tokens": cached,
+        "cache_hit_rate": call_hit_rate,
+    })
+    if stage == "answerer":
+        # 仅记录回答器单次上下文长度（不累加多轮/多节点开销），供纪元压缩水位线判断。
+        acc["answer_prompt_tokens"] = p_tok
 
 
 def _invoke_guarded_caller(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
@@ -151,6 +171,9 @@ def _snapshot_usage() -> dict[str, Any]:
             "total_tokens": 0,
             "cached_tokens": 0,
             "cache_hit_rate": 0.0,
+            "answer_prompt_tokens": 0,
+            "answer_cache_hit_rate": 0.0,
+            "calls": [],
         }
     started_at = acc.get("_started_at")
     duration_ms = (
@@ -161,6 +184,14 @@ def _snapshot_usage() -> dict[str, Any]:
     prompt_tokens = int(acc.get("prompt_tokens", 0))
     cached_tokens = int(acc.get("cached_tokens", 0))
     hit_rate = round((cached_tokens / prompt_tokens) * 100, 1) if prompt_tokens > 0 else 0.0
+    calls = [dict(c) for c in (acc.get("calls") or [])]
+    answer_calls = [c for c in calls if c.get("stage") == "answerer"]
+    answer_prompt_tokens = int(acc.get("answer_prompt_tokens") or 0)
+    ans_sum_prompt = sum(int(c.get("prompt_tokens") or 0) for c in answer_calls)
+    ans_sum_cached = sum(int(c.get("cached_tokens") or 0) for c in answer_calls)
+    answer_hit_rate = (
+        round((ans_sum_cached / ans_sum_prompt) * 100, 1) if ans_sum_prompt > 0 else 0.0
+    )
     return {
         "duration_ms": max(0, duration_ms),
         "llm_calls": int(acc.get("llm_calls", 0)),
@@ -169,6 +200,9 @@ def _snapshot_usage() -> dict[str, Any]:
         "total_tokens": int(acc.get("total_tokens", 0)),
         "cached_tokens": cached_tokens,
         "cache_hit_rate": hit_rate,
+        "answer_prompt_tokens": answer_prompt_tokens,
+        "answer_cache_hit_rate": answer_hit_rate,
+        "calls": calls,
     }
 
 _VALID_ROUTES = {"chitchat", "clarify", "paper_qa"}
@@ -211,8 +245,11 @@ _PLANNER_SYSTEM_PROMPT = (
     "\"simple\" 用于概念解释、术语定义、框选单个公式/图/表的直接讲解（如“实时数据库是啥？”、“讲解一下这个公式”、“这张图讲了什么？”）；"
     "\"complex\" 仅用于多表/多方法对比、多公式联合推导、数值计算或提升幅度分析、跨章节综述或需要多步核查的问题。\n"
     "- resolved_question: 字符串，结合历史对话和选区锚点补全指代后的完整独立问题。\n"
-    "- sub_queries: 字符串数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询；"
-    "对于“XX 是指什么”类概念解释题，只生成 1 条聚焦该术语的查询，不要过度拆分成字段清单、设备型号等无关维度）；"
+    "- sub_queries: 对象数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询；"
+    "对于“XX 是指什么”类概念解释题，只生成 1 条聚焦该术语的查询，不要过度拆分成字段清单、设备型号等无关维度）。"
+    "请先根据系统前缀中的【目录结构】与【导言与前文概览】判断论文主体语种（切勿因中文论文附带英文 Abstract 而误判为英文论文），"
+    "每项格式为 {\"query\": \"<语义检索句>\", \"bm25_query\": \"<与论文主体同语种的高密度关键词/专有名词/缩写/图表编号>\"}："
+    "若论文为英文而用户用中文提问，bm25_query 必须填写英文核心学术术语与原文关键词；若涉及图表/公式，保留 Table 1 / Fig. 2 等英文编号及必要中文词以兼顾图表 VLM 摘要；"
     "注意选区仅用于消解指代和提供关注线索，不要把检索范围锁死在选区页。\n"
     "- need_visual_ids: 字符串数组（可空），仅当选区明确框中了图/表/公式且问题直接指向其视觉细节时，"
     "列入对应的 object_id 以便按需看图。\n"
@@ -230,7 +267,9 @@ _REFLECTOR_SYSTEM_PROMPT = (
     "- reason: 字符串，简短说明充分或不足的原因。\n"
     "- need_visual_ids: 字符串数组，仅当问题明确指向某目标对象且尚未查看（在 uninspected_visual_objects 中）时填入其 object_id；"
     "严禁把同页无关对象拉进来凑数，也禁止再发同义 search_paper 重复搜索。\n"
-    "- sub_queries: 字符串数组（最多 2 条），仅当目标内容完全未命中时才换新词补充检索。\n"
+    "- sub_queries: 对象数组（最多 2 条），仅当目标内容完全未命中时才换新词补充检索；"
+    "每项格式为 {\"query\": \"<语义检索句>\", \"bm25_query\": \"<与论文主体同语种的高密度关键词/专有名词/缩写/图表编号>\"}，"
+    "请依据系统前缀中的目录与导言正文判断论文主体语种，英文论文务必在 bm25_query 中填入英文核心术语与 Table/Fig 编号。\n"
     "- need_parent_ids: 字符串数组，仅允许形如 paper:parent:N 的父块 ID。\n"
     "- calculations: 字符串数组，需要确定性复算的纯算术表达式（如提升比例、差值、均值）。"
 )
@@ -347,6 +386,51 @@ def _clean_str_list(values: Any, *, max_items: int | None = None) -> list[str]:
         if max_items is not None and len(out) >= max_items:
             break
     return out
+
+
+def _clean_sub_queries(values: Any, *, max_items: int | None = None) -> list[dict[str, str]]:
+    """将规划/反思输出的 sub_queries 规范化为去重后的 `{"query": ..., "bm25_query": ...}` 列表。
+
+    同时兼容新格式对象字典与旧格式纯字符串（自动补 `bm25_query: ""`）。
+
+    参数：
+        values：待规范化的列表或可迭代对象。
+        max_items：可选最大保留条数；为 None 时不截断。
+    """
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in values:
+        if isinstance(item, str):
+            query = item.strip()
+            bm25_query = ""
+        elif isinstance(item, dict):
+            query = str(item.get("query") or "").strip()
+            bm25_query = str(item.get("bm25_query") or "").strip()
+        else:
+            continue
+        if not query:
+            continue
+        key = (_normalize_query_key(query), _normalize_query_key(bm25_query))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"query": query, "bm25_query": bm25_query})
+        if max_items is not None and len(out) >= max_items:
+            break
+    return out
+
+
+def _sub_query_dedup_key(item: dict[str, str]) -> str:
+    """为结构化子查询生成稳定的跨步去重键，同时覆盖语义查询与 BM25 关键词查询。
+
+    参数：
+        item：包含 `query` 与可选 `bm25_query` 的字典。
+    """
+    q_norm = _normalize_query_key(item.get("query", ""))
+    b_norm = _normalize_query_key(item.get("bm25_query", ""))
+    return f"{q_norm}|bm25:{b_norm}" if b_norm else q_norm
 
 
 def _compact_history(history: list[dict[str, Any]], *, max_messages: int = 8) -> list[dict[str, str]]:
@@ -636,6 +720,7 @@ def compact_thread_epoch(
     ]
 
     # 压缩阶段关闭思考模式且不向前端推送流式正文 token。
+    t_stage = _LLM_STAGE.set("compact")
     t_think = _THINKING_MODE.set(False)
     t_tok = _TOKEN_EMITTER.set(None)
     try:
@@ -645,6 +730,7 @@ def compact_thread_epoch(
     finally:
         _TOKEN_EMITTER.reset(t_tok)
         _THINKING_MODE.reset(t_think)
+        _LLM_STAGE.reset(t_stage)
 
     if not summary_text:
         summary_text = _fallback_epoch_summary(epoch_state)
@@ -678,6 +764,51 @@ def _materialize_epoch_messages(epoch_messages: list[dict[str, Any]]) -> list[di
                     )
             out.append({"role": "user", "content": parts})
     return out
+
+
+def _clean_sub_queries(values: Any, *, max_items: int | None = None) -> list[dict[str, str]]:
+    """将规划/反思输出的 sub_queries 规范化为去重后的 `{"query": ..., "bm25_query": ...}` 列表。
+
+    同时兼容新格式对象字典与旧格式纯字符串（自动补 `bm25_query: ""`）。
+
+    参数：
+        values：待规范化的列表或可迭代对象。
+        max_items：可选最大保留条数；为 None 时不截断。
+    """
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in values:
+        if isinstance(item, str):
+            query = item.strip()
+            bm25_query = ""
+        elif isinstance(item, dict):
+            query = str(item.get("query") or "").strip()
+            bm25_query = str(item.get("bm25_query") or "").strip()
+        else:
+            continue
+        if not query:
+            continue
+        key = (_normalize_query_key(query), _normalize_query_key(bm25_query))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"query": query, "bm25_query": bm25_query})
+        if max_items is not None and len(out) >= max_items:
+            break
+    return out
+
+
+def _sub_query_dedup_key(item: dict[str, str]) -> str:
+    """为结构化子查询生成稳定的跨步去重键，同时覆盖语义查询与 BM25 关键词查询。
+
+    参数：
+        item：包含 `query` 与可选 `bm25_query` 的字典。
+    """
+    q_norm = _normalize_query_key(item.get("query", ""))
+    b_norm = _normalize_query_key(item.get("bm25_query", ""))
+    return f"{q_norm}|bm25:{b_norm}" if b_norm else q_norm
 
 
 def _build_incremental_context(
@@ -1351,7 +1482,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
             return {
                 "route": "paper_qa",
                 "resolved_question": question,
-                "sub_queries": [question] if question else [],
+                "sub_queries": [{"query": question, "bm25_query": ""}] if question else [],
                 "need_visual_ids": [],
                 "need_parent_ids": [],
                 "calculations": [],
@@ -1521,23 +1652,27 @@ def build_paper_agent_graph(
         question = (state.get("question") or "").strip()
         history = _compact_history(state.get("history") or [], max_messages=8)
         origin_anchor = state.get("origin_anchor")
-        decision = _invoke_guarded_caller(
-            planner,
-            {
-                "paper_id": state.get("paper_id", ""),
-                "question": question,
-                "history": history,
-                "origin_anchor": origin_anchor,
-                "paper_static_prefix": _get_paper_prefix(state),
-            },
-        ) or {}
+        t_stage = _LLM_STAGE.set("planner")
+        try:
+            decision = _invoke_guarded_caller(
+                planner,
+                {
+                    "paper_id": state.get("paper_id", ""),
+                    "question": question,
+                    "history": history,
+                    "origin_anchor": origin_anchor,
+                    "paper_static_prefix": _get_paper_prefix(state),
+                },
+            ) or {}
+        finally:
+            _LLM_STAGE.reset(t_stage)
 
         raw_route = str(decision.get("route") or "paper_qa").strip().lower()
         route = raw_route if raw_route in _VALID_ROUTES else "paper_qa"
         raw_complexity = str(decision.get("complexity") or "complex").strip().lower()
         complexity = raw_complexity if raw_complexity in ("simple", "complex") else "complex"
         resolved_question = str(decision.get("resolved_question") or "").strip() or question
-        sub_queries = _clean_str_list(decision.get("sub_queries"), max_items=2)
+        sub_queries = _clean_sub_queries(decision.get("sub_queries"), max_items=2)
         need_visual_ids = _clean_str_list(decision.get("need_visual_ids"))
         need_parent_ids = _filter_parent_ids(decision.get("need_parent_ids"))
         calculations = _clean_str_list(decision.get("calculations"))
@@ -1545,7 +1680,7 @@ def build_paper_agent_graph(
 
         if route == "paper_qa":
             if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
-                sub_queries = [resolved_question]
+                sub_queries = [{"query": resolved_question, "bm25_query": ""}]
         else:
             sub_queries = []
             need_visual_ids = []
@@ -1605,16 +1740,18 @@ def build_paper_agent_graph(
 
         # 每步最多执行 2 条不重复查询，避免同义/重复检索空耗预算。
         searches_this_step = 0
-        for query in _clean_str_list(state.get("sub_queries"), max_items=2):
+        for item in _clean_sub_queries(state.get("sub_queries"), max_items=2):
             if toolchain.remaining_tool_calls <= 0 or searches_this_step >= 2:
                 break
-            qkey = _normalize_query_key(query)
+            query = item["query"]
+            bm25_query = item.get("bm25_query", "")
+            qkey = _sub_query_dedup_key(item)
             if qkey in seen_query_keys:
                 continue
             seen_query_keys.add(qkey)
-            executed_queries.append(query)
+            executed_queries.append(qkey)
             searches_this_step += 1
-            res = toolchain.search_paper(query)
+            res = toolchain.search_paper(query, bm25_query=bm25_query or None)
             if res.get("ok"):
                 evidence = _merge_evidence(evidence, res.get("evidence", []))
                 parent_contexts = _merge_parent_contexts(parent_contexts, res.get("parent_contexts", []))
@@ -1710,25 +1847,29 @@ def build_paper_agent_graph(
             if obj.get("object_id") and obj.get("object_id") not in inspected_set
         ]
 
-        decision = _invoke_guarded_caller(
-            reflector,
-            {
-                "question": state.get("question", ""),
-                "resolved_question": state.get("resolved_question", ""),
-                "origin_anchor": state.get("origin_anchor"),
-                "step_count": step_count,
-                "budget": budget.to_dict(),
-                "remaining_tool_calls": toolchain.remaining_tool_calls,
-                "remaining_images": toolchain.remaining_images,
-                "executed_queries": list(state.get("executed_queries") or []),
-                "evidence": evidence_summary,
-                "parent_contexts": parent_summary,
-                "uninspected_visual_objects": uninspected_visual_objects,
-                "inspected_image_ids": inspected_ids,
-                "calculations": list(state.get("calculations") or []),
-                "paper_static_prefix": _get_paper_prefix(state),
-            },
-        ) or {}
+        t_stage = _LLM_STAGE.set("reflector")
+        try:
+            decision = _invoke_guarded_caller(
+                reflector,
+                {
+                    "question": state.get("question", ""),
+                    "resolved_question": state.get("resolved_question", ""),
+                    "origin_anchor": state.get("origin_anchor"),
+                    "step_count": step_count,
+                    "budget": budget.to_dict(),
+                    "remaining_tool_calls": toolchain.remaining_tool_calls,
+                    "remaining_images": toolchain.remaining_images,
+                    "executed_queries": list(state.get("executed_queries") or []),
+                    "evidence": evidence_summary,
+                    "parent_contexts": parent_summary,
+                    "uninspected_visual_objects": uninspected_visual_objects,
+                    "inspected_image_ids": inspected_ids,
+                    "calculations": list(state.get("calculations") or []),
+                    "paper_static_prefix": _get_paper_prefix(state),
+                },
+            ) or {}
+        finally:
+            _LLM_STAGE.reset(t_stage)
 
         if decision.get("sufficient", True):
             return {
@@ -1739,10 +1880,10 @@ def build_paper_agent_graph(
                 "pending_calculations": [],
             }
 
-        seen_query_keys = {_normalize_query_key(q) for q in (state.get("executed_queries") or [])}
+        seen_query_keys = set(state.get("executed_queries") or [])
         next_queries = [
-            q for q in _clean_str_list(decision.get("sub_queries"), max_items=2)
-            if _normalize_query_key(q) not in seen_query_keys
+            item for item in _clean_sub_queries(decision.get("sub_queries"), max_items=2)
+            if _sub_query_dedup_key(item) not in seen_query_keys
         ]
         next_visuals = _clean_str_list(decision.get("need_visual_ids"))
         next_parents = _filter_parent_ids(decision.get("need_parent_ids"))
@@ -1794,6 +1935,7 @@ def build_paper_agent_graph(
                 messages.append({"role": item["role"], "content": item["content"]})
             messages.append({"role": "user", "content": question})
             emitted = {"any": False}
+            t_stage = _LLM_STAGE.set("chitchat")
             t_think = _THINKING_MODE.set(False)
             try:
                 if token_cb is not None:
@@ -1811,6 +1953,7 @@ def build_paper_agent_graph(
                     answer_text = _invoke_guarded_caller(answerer, messages).strip()
             finally:
                 _THINKING_MODE.reset(t_think)
+                _LLM_STAGE.reset(t_stage)
             return {
                 "answer": answer_text,
                 "sent_images": [],
@@ -1883,6 +2026,7 @@ def build_paper_agent_graph(
         allowed_ids = list(updated_meta["allowed_ids"])
         emitted = {"any": False}
         want_thinking = state.get("complexity", "complex") == "complex"
+        t_stage = _LLM_STAGE.set("answerer")
         t_think = _THINKING_MODE.set(want_thinking)
         try:
             if token_cb is not None:
@@ -1900,6 +2044,7 @@ def build_paper_agent_graph(
                 answer_text = _invoke_guarded_caller(answerer, messages).strip()
         finally:
             _THINKING_MODE.reset(t_think)
+            _LLM_STAGE.reset(t_stage)
 
         user_text = str(messages[-1]["content"][0]["text"])
         user_images = [
@@ -1996,7 +2141,7 @@ def build_paper_agent_graph(
             )
             if route == "paper_qa" and state.get("epoch_state"):
                 ep = dict(state["epoch_state"])
-                ep["last_prompt_tokens"] = int(usage_snapshot.get("prompt_tokens") or 0)
+                ep["last_prompt_tokens"] = int(usage_snapshot.get("answer_prompt_tokens") or 0)
                 store.save_thread_epoch(thread_id, ep)
 
         return {
@@ -2153,6 +2298,8 @@ def run_paper_agent(
         "completion_tokens": 0,
         "total_tokens": 0,
         "cached_tokens": 0,
+        "answer_prompt_tokens": 0,
+        "calls": [],
     }
     usage_token = _USAGE_ACCUMULATOR.set(usage_acc)
     try:

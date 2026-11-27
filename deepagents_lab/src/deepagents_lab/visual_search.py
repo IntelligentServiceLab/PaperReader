@@ -167,20 +167,28 @@ class VisualIndex:
             instance._vectors = None
         return instance
 
-    def search(self, query: str, *, k: int = 5) -> list[tuple[Document, float, dict[str, int]]]:
+    def search(
+        self,
+        query: str,
+        *,
+        k: int = 5,
+        bm25_query: str | None = None,
+    ) -> list[tuple[Document, float, dict[str, int]]]:
         """查询全文和结构化对象。
 
         参数：
             query：用户的自然语言查询。
             k：每条召回通道的数量上限；无向量时即 BM25 的上限。
+            bm25_query：可选的 BM25 专用关键词查询，为空时回退使用 `query`。
         """
         if not self._document_count or not query.strip() or k <= 0:
             return []
+        effective_bm25_query = (bm25_query or "").strip() or query
         if self._vectors is None:
             # 单路也返回同样的排名结构，融合分仅反映 BM25 名次。
             return [(doc, 1 / (60 + rank), {"bm25": rank})
-                    for rank, (doc, _) in enumerate(self._bm25.search(query, k=k), 1)]
-        return search_hybrid(query, self._bm25, self._vectors, k=k)
+                    for rank, (doc, _) in enumerate(self._bm25.search(effective_bm25_query, k=k), 1)]
+        return search_hybrid(query, self._bm25, self._vectors, k=k, bm25_query=bm25_query)
 
     def resolve(self, object_id: str, *, include_image: bool = False) -> dict:
         """读取对象的原文证据及可选裁图。

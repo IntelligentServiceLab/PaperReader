@@ -123,6 +123,27 @@ uv run python -m deepagents_lab.zilliz_store search "attention mechanism"
 # 7. 运行离线回归测试
 uv run python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+---
+
+## Docker 部署（服务器上线）
+
+前端、Spring Boot 业务网关、Python AI/RAG 服务与 MySQL 已提供完整容器化编排，单机一键启动：
+
+```bash
+cd deploy
+cp .env.example .env
+sh init-env.sh          # 生成随机 JWT / 加密密钥与数据库密码
+vim .env                # 补齐 OPENAI_*、ZILLIZ_*、MINERU_API_TOKEN 等
+docker compose up -d --build
+```
+
+完成后浏览器访问 `http://服务器IP` 即可注册使用。只有前端容器暴露端口，数据库与两个后端服务仅在 Docker 内网互通。
+
+完整步骤、环境变量说明、数据备份与恢复、HTTPS 升级、ARM64 适配和故障排查见 **[deploy/DEPLOY.md](deploy/DEPLOY.md)**。
+
+---
+
 # 科研阅读工作台 RAG & Agent 演进规划
 
 > 本文档记录项目从单轮多模态 RAG 底座迈向“生产级科研阅读工作台 Agent”的完整路线。开发顺序坚持 **先评测校准（阶段一）→ 再建高 Agent（阶段二）→ 再扩展多文档向量库 Qdrant（阶段三）→ 最后产品化与前端联动（阶段四）**。

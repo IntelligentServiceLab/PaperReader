@@ -305,6 +305,7 @@ class PaperToolchain:
         *,
         k: int = 10,
         top_k: int = 6,
+        bm25_query: str | None = None,
     ) -> dict[str, Any]:
         """检索论文正文与关联对象摘要，默认不加载任何裁图以实现渐进式按需读图。
 
@@ -312,12 +313,16 @@ class PaperToolchain:
             query：自然语言检索查询。
             k：各召回通道的候选数量上限，必须为正整数，默认 10。
             top_k：全局入选证据数上限，必须为正整数，默认 6。
+            bm25_query：可选的 BM25 专用关键词查询（如英文论文中的英文核心术语与图表编号）。
 
         返回：
             包含 `ok`、`query`、`evidence`、`parent_contexts`、`available_objects` 与
             `sent_images`（默认为空列表）的结构化结果字典。
         """
-        args = {"query": query, "k": k, "top_k": top_k}
+        cleaned_bm25 = bm25_query.strip() if isinstance(bm25_query, str) and bm25_query.strip() else None
+        args: dict[str, Any] = {"query": query, "k": k, "top_k": top_k}
+        if cleaned_bm25 is not None:
+            args["bm25_query"] = cleaned_bm25
         budget_err = self._consume_tool_call("search_paper", args)
         if budget_err is not None:
             return {
@@ -342,7 +347,7 @@ class PaperToolchain:
                 "sent_images": [],
             }
 
-        hits = self.visual_index.search(query, k=k)
+        hits = self.visual_index.search(query, k=k, bm25_query=cleaned_bm25)
         # 显式传入 image_kinds=() 与 max_images=0，确保检索阶段绝不无脑加载官方裁图。
         context = build_answer_context(
             hits,

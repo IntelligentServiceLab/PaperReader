@@ -12,17 +12,20 @@ def search_hybrid(
     vector_store: VectorStore,
     *,
     k: int = 5,
+    bm25_query: str | None = None,
 ) -> list[tuple[Document, float, dict[str, int]]]:
-    """用同一问题召回两路子块，返回 RRF 排名，不回查父块。
+    """用语义查询与可选 BM25 关键词查询召回两路子块，返回 RRF 排名，不回查父块。
 
     参数：
-        query：用户的原始问题，原样传给两路检索。
+        query：用户的自然语言语义查询，传给向量检索（及未指定 `bm25_query` 时的 BM25 检索）。
         bm25：已用论文子块构建好的 BM25 索引。
         vector_store：用同一批子块构建好的向量索引。
         k：每路最多召回的子块数，默认 5；不截断融合结果。
+        bm25_query：可选的 BM25 专用关键词查询（例如英文论文下的英文专业术语），为空时回退使用 `query`。
     """
     # bm25_hits 和 vector_hits 分别保留各路的原始排名。
-    bm25_hits = bm25.search(query, k=k)
+    effective_bm25_query = (bm25_query or "").strip() or query
+    bm25_hits = bm25.search(effective_bm25_query, k=k)
     vector_hits = vector_store.similarity_search_with_score(query, k=k)
     return fuse_rrf(bm25_hits, vector_hits)
 
