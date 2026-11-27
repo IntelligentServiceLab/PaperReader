@@ -28,7 +28,6 @@ import type {
 } from '../types/workbench';
 import { AuthCropImage } from './AuthCropImage';
 import { MarkdownContent } from './MarkdownContent';
-import { copyTextToClipboard } from '../utils/clipboard';
 
 interface RightChatPanelProps {
   width: number;
@@ -116,7 +115,7 @@ function CopyMarkdownButton({ markdown }: { markdown: string }) {
 
   const handleCopy = async () => {
     try {
-      await copyTextToClipboard(markdown);
+      await navigator.clipboard.writeText(markdown);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -479,7 +478,7 @@ export function RightChatPanel({
                   <span className="text-[#57606A]">解析额度状态</span>
                   {hasPersonalMineru ? (
                     <span className="text-[#2E9E5B] font-medium">
-                      已配置个人 MinerU Token
+                      已配置个人 MinerU Token · 不限篇数
                     </span>
                   ) : (
                     <span className="text-[#B45309] font-medium font-mono tabular-nums">
@@ -505,13 +504,13 @@ export function RightChatPanel({
             ) : (
               <>
                 <div className="px-3 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[12px] text-[#92400E] leading-relaxed">
-                  3 篇平台免费新解析额度已用完，填写个人 MinerU Token（官网每日免费 5000 页）即可继续启用 AI 解析。
+                  3 篇平台免费新解析额度已用完，填写个人 MinerU Token（官网每日免费 5000 页）即可解锁无限解析。
                 </div>
 
                 <button
                   type="button"
                   onClick={() =>
-                    onOpenAiSettings?.('填写个人 MinerU API Token 后，即可继续解析新论文。')
+                    onOpenAiSettings?.('填写个人 MinerU API Token 后，即可解锁无限篇新论文解析。')
                   }
                   className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                 >
@@ -635,9 +634,9 @@ export function RightChatPanel({
               return (
                 <div
                   key={msg.message_id ?? `sys-${idx}`}
-                  className="px-3 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[12px]"
+                  className="px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[12px]"
                 >
-                  <MarkdownContent content={msg.content} className="markdown-body-system" />
+                  {msg.content}
                 </div>
               );
             }

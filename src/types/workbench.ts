@@ -15,12 +15,6 @@ export interface CaptchaResponse {
   expiresInSeconds: number;
 }
 
-export interface ForgotPasswordSendCodeResponse {
-  message: string;
-  cooldownSeconds: number;
-  expiresInSeconds: number;
-}
-
 export interface AuthResponse {
   token?: string;
   accessToken?: string;
@@ -296,63 +290,4 @@ export interface UsageSummary {
   avg_cache_hit_rate: number;
   avg_duration_ms: number;
   total_sent_images?: number;
-}
-
-export type GroupRole = 'LEADER' | 'MEMBER';
-export type GroupRecommendScope = 'ALL' | 'SPECIFIC';
-
-export interface GroupSummary {
-  id: number;
-  group_code?: string | null;
-  name: string;
-  description: string | null;
-  my_role: GroupRole;
-  leader_username: string;
-  member_count: number;
-  paper_count: number;
-  created_at: string;
-}
-
-export interface GroupMemberItem {
-  user_id: number;
-  username: string;
-  role: GroupRole;
-  joined_at: string;
-}
-
-export interface GroupDetail extends GroupSummary {
-  members: GroupMemberItem[];
-}
-
-export interface GroupCompletedReader {
-  user_id: number;
-  username: string;
-  completed_at?: string | null;
-}
-
-export interface GroupRecommendedMember {
-  user_id: number;
-  username: string;
-}
-
-export interface GroupPaperItem {
-  paper_id: string;
-  title: string;
-  original_title?: string | null;
-  file_name?: string | null;
-  file_size_bytes?: number;
-  total_pages?: number;
-  parse_status?: string;
-  shared_by_user_id: number;
-  shared_by_username: string;
-  is_recommended: boolean;
-  recommend_scope?: GroupRecommendScope | null;
-  recommended_members: GroupRecommendedMember[];
-  recommended_to_me: boolean;
-  guide_note?: string | null;
-  completed_readers: GroupCompletedReader[];
-  my_completed: boolean;
-  in_my_shelf?: boolean;
-  created_at?: string;
-  updated_at?: string;
 }

@@ -23,7 +23,6 @@ import type {
   ReaderTheme,
 } from '../types/workbench';
 import { getHighlightColorMeta, mergeBBoxes } from '../utils/highlights';
-import { bindTextLayerSelection } from '../utils/pdfTextSelection';
 import { HighlightEditPopover } from './HighlightEditPopover';
 import { PageTextBoxLayer, type DraftTextBoxState } from './PageTextBoxLayer';
 import { PdfSearchBar } from './PdfSearchBar';
@@ -59,12 +58,8 @@ interface PdfWorkspaceProps {
   activeCitationId: string | null;
   highlightVersion: number;
   searchOpen: boolean;
-  hasOpenModal?: boolean;
   searchFocusTrigger: number;
   onCloseSearch: () => void;
-  onClearCitation?: () => void;
-  onClearActiveHighlight?: () => void;
-  onFocusCitation?: () => void;
   onTotalPagesChange: (total: number) => void;
   onPdfDocChange?: (doc: PDFDocumentProxy | null) => void;
   onCurrentPageChange: (page: number) => void;
@@ -156,7 +151,6 @@ interface PageBoxProps {
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
   highlightVersion: number;
-  onClearCitation?: () => void;
   searchQuery: string;
   activeMatchIndexInPage: number | null;
   selectedTextBoxId: number | null;
@@ -355,7 +349,6 @@ function PdfPageView({
   activeHighlights,
   activeCitationId,
   highlightVersion,
-  onClearCitation,
   searchQuery,
   activeMatchIndexInPage,
   selectedTextBoxId,
@@ -406,7 +399,6 @@ function PdfPageView({
     let cancelled = false;
     let renderTask: RenderTask | null = null;
     let textLayerInstance: pdfjsLib.TextLayer | null = null;
-    let cleanupSelection: (() => void) | null = null;
 
     pdfDoc
       .getPage(pageNum)
@@ -458,7 +450,6 @@ function PdfPageView({
           });
           await textLayerInstance.render();
           if (!cancelled) {
-            cleanupSelection = bindTextLayerSelection(targetTextEl);
             setTextLayerReady((v) => v + 1);
           }
         }
@@ -469,7 +460,6 @@ function PdfPageView({
 
     return () => {
       cancelled = true;
-      cleanupSelection?.();
       renderTask?.cancel();
       textLayerInstance?.cancel();
     };
@@ -652,22 +642,21 @@ function PdfPageView({
           return (
             <div
               key={ann.annotation_id}
-              data-annotation-box
               style={bboxToStyle(ann.bbox)}
               title={`[${ann.annotation_id}] ${ann.selected_text || `第 ${ann.pdf_page} 页标签`}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenAnnotation(ann.annotation_id);
               }}
-              className={`group pointer-events-auto absolute rounded-[8px] border-[1.5px] cursor-pointer transition-all duration-150 ${
+              className={`group pointer-events-auto absolute rounded-[3px] border-[1.5px] cursor-pointer transition-all ${
                 isActive
-                  ? 'border-[#D97706] bg-[rgba(217,119,6,0.04)] shadow-[0_0_0_3px_rgba(217,119,6,0.14)]'
-                  : 'border-[rgba(217,119,6,0.48)] bg-transparent hover:border-[#D97706] hover:bg-[rgba(217,119,6,0.035)] hover:shadow-[0_0_0_2px_rgba(217,119,6,0.10)]'
+                  ? 'border-[#D97706] bg-[rgba(245,158,11,0.22)] shadow-[0_0_0_2px_rgba(217,119,6,0.16)]'
+                  : 'border-[rgba(217,119,6,0.52)] bg-[rgba(245,158,11,0.10)] hover:border-[#D97706] hover:bg-[rgba(245,158,11,0.20)]'
               }`}
             >
               <span
-                className={`absolute -top-[22px] left-1 bg-[#D97706]/95 backdrop-blur-xs text-white text-[10px] font-semibold font-mono px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/45 whitespace-nowrap pointer-events-none transition-all duration-150 ${
-                  isActive ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0'
+                className={`absolute -top-[19px] -left-[1px] bg-[#D97706] text-white text-[10px] font-semibold font-mono px-1.5 py-[1px] rounded-t-[3px] rounded-br-[3px] whitespace-nowrap pointer-events-none transition-opacity ${
+                  isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                 }`}
               >
                 #{ann.annotation_id.slice(-6)}
@@ -680,9 +669,9 @@ function PdfPageView({
         {showPending && pendingRegion && (
           <div
             style={bboxToStyle(pendingRegion.bbox)}
-            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.05)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.10)] pointer-events-none"
+            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(245,158,11,0.16)] rounded-[3px] pointer-events-none"
           >
-            <span className="absolute -top-[22px] left-1 bg-[#B45309]/95 backdrop-blur-xs text-white text-[10px] font-medium px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/40 whitespace-nowrap">
+            <span className="absolute -top-[19px] -left-[1px] bg-[#B45309] text-white text-[10px] font-medium px-1.5 py-[1px] rounded-t-[3px] rounded-br-[3px] whitespace-nowrap">
               待提问选区
             </span>
           </div>
@@ -697,9 +686,9 @@ function PdfPageView({
               width: `${dragRect.widthPct.toFixed(2)}%`,
               height: `${dragRect.heightPct.toFixed(2)}%`,
             }}
-            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.06)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.10)] pointer-events-none"
+            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(245,158,11,0.18)] rounded-[3px] pointer-events-none"
           >
-            <span className="absolute -bottom-6 right-1 px-2 py-0.5 rounded-full bg-[#1C1917]/80 backdrop-blur-xs text-white font-mono text-[10px] tabular-nums shadow-xs whitespace-nowrap">
+            <span className="absolute -bottom-5 right-0 px-1.5 py-0.5 rounded bg-[#1F2328]/85 text-white font-mono text-[10px] tabular-nums whitespace-nowrap">
               {dragRect.bboxLabel}
             </span>
           </div>
@@ -710,28 +699,11 @@ function PdfPageView({
           <div
             key={`${highlightVersion}-${pageNum}-${idx}`}
             style={bboxToStyle(hl.bbox)}
-            className="absolute border-[1.5px] border-[rgba(37,99,235,0.88)] bg-[rgba(37,99,235,0.035)] rounded-[8px] pointer-events-none cite-highlight-pulse"
+            className="absolute border-2 border-[rgba(37,99,235,0.9)] bg-[rgba(37,99,235,0.14)] rounded-[3px] pointer-events-none cite-highlight-pulse"
           >
             {idx === 0 && activeCitationId && (
-              <span
-                data-citation-badge
-                className="pointer-events-auto absolute -top-[22px] right-1 pl-2 pr-1 py-[1px] rounded-full bg-[#2563EB]/92 backdrop-blur-xs text-white font-mono text-[10px] font-semibold whitespace-nowrap shadow-xs ring-1 ring-white/45 inline-flex items-center gap-1"
-              >
-                <span>[{activeCitationId}]</span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onMouseUp={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClearCitation?.();
-                  }}
-                  title="关闭引用定位框 (Esc)"
-                  aria-label="关闭引用定位框"
-                  className="p-0.5 rounded-full hover:bg-white/25 text-white/85 hover:text-white cursor-pointer inline-flex items-center justify-center"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
+              <span className="absolute -top-[20px] -left-[1px] px-1.5 py-[1px] rounded-t-[3px] rounded-br-[3px] bg-[#2563EB] text-white font-mono text-[10px] font-semibold whitespace-nowrap shadow-xs">
+                [{activeCitationId}]
               </span>
             )}
           </div>
@@ -793,12 +765,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeCitationId,
     highlightVersion,
     searchOpen,
-    hasOpenModal = false,
     searchFocusTrigger,
     onCloseSearch,
-    onClearCitation,
-    onClearActiveHighlight,
-    onFocusCitation,
     onTotalPagesChange,
     onPdfDocChange,
     onCurrentPageChange,
@@ -1000,11 +968,10 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Esc key exits select/textbox mode, clears text selection / highlight edit popover, or dismisses citation box
+  // Esc key exits select/textbox mode or clears text selection / highlight edit popover
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        if (hasOpenModal || searchOpen) return;
         if (draftTextBox) {
           setDraftTextBox(null);
         } else if (editingTextBoxId !== null) {
@@ -1013,9 +980,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           setSelectedTextBoxId(null);
         } else if (editingHighlight) {
           setEditingHighlight(null);
-          onClearActiveHighlight?.();
-        } else if (activeHighlightId !== null && onClearActiveHighlight) {
-          onClearActiveHighlight();
         } else if (textSelection) {
           setTextSelection(null);
           window.getSelection()?.removeAllRanges();
@@ -1023,29 +987,21 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           onExitSelectMode();
         } else if (textBoxMode) {
           onExitTextBoxMode();
-        } else if (activeCitationId && onClearCitation) {
-          onClearCitation();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    hasOpenModal,
-    searchOpen,
     selectMode,
     textBoxMode,
     textSelection,
     editingHighlight,
-    activeHighlightId,
     draftTextBox,
     editingTextBoxId,
     selectedTextBoxId,
-    activeCitationId,
     onExitSelectMode,
     onExitTextBoxMode,
-    onClearCitation,
-    onClearActiveHighlight,
   ]);
 
   useEffect(() => {
@@ -1265,24 +1221,24 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     }
   };
 
-  const tryOpenClickedHighlight = (ev: ReactMouseEvent<HTMLDivElement>): boolean => {
+  const tryOpenClickedHighlight = (ev: ReactMouseEvent<HTMLDivElement>) => {
     const target = ev.target;
     const pageEl =
       target instanceof Element ? target.closest<HTMLElement>('[data-page]') : null;
     const rootEl = containerRef.current;
     if (!pageEl || !rootEl) {
       setEditingHighlight(null);
-      return false;
+      return;
     }
 
     const pageNum = Number(pageEl.getAttribute('data-page'));
     if (!Number.isFinite(pageNum)) {
       setEditingHighlight(null);
-      return false;
+      return;
     }
 
     const pageRect = pageEl.getBoundingClientRect();
-    if (pageRect.width <= 0 || pageRect.height <= 0) return false;
+    if (pageRect.width <= 0 || pageRect.height <= 0) return;
 
     const nx = ((ev.clientX - pageRect.left) / pageRect.width) * 1000;
     const ny = ((ev.clientY - pageRect.top) / pageRect.height) * 1000;
@@ -1297,7 +1253,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
 
     if (!hit || !hit.rects.length) {
       setEditingHighlight(null);
-      return false;
+      return;
     }
 
     const merged = mergeBBoxes(hit.rects);
@@ -1322,8 +1278,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       top: placeBelow ? bottomRel : topRel,
       placeBelow,
     });
-    onClearActiveHighlight?.();
-    return true;
   };
 
   const handleTextMouseUp = (ev: ReactMouseEvent<HTMLDivElement>) => {
@@ -1331,45 +1285,18 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       setTextSelection(null);
-      const openedHighlight = tryOpenClickedHighlight(ev);
-      if (
-        !openedHighlight &&
-        !textBoxMode &&
-        !(
-          ev.target instanceof Element &&
-          ev.target.closest('[data-annotation-box], [data-citation-badge], textarea, input, button')
-        )
-      ) {
-        const scroller = scrollRef.current;
-        const clickedScrollbar =
-          scroller &&
-          ev.target === scroller &&
-          (ev.clientX >= scroller.getBoundingClientRect().left + scroller.clientWidth ||
-            ev.clientY >= scroller.getBoundingClientRect().top + scroller.clientHeight);
-        if (!clickedScrollbar) {
-          if (activeHighlightId !== null && onClearActiveHighlight) {
-            onClearActiveHighlight();
-          }
-          if (activeCitationId && onClearCitation) {
-            onClearCitation();
-          }
-        }
-      }
+      tryOpenClickedHighlight(ev);
       return;
     }
 
     const selectedText = sel.toString().trim();
     if (!selectedText) {
       setTextSelection(null);
-      const openedHighlight = tryOpenClickedHighlight(ev);
-      if (!openedHighlight && activeHighlightId !== null && onClearActiveHighlight) {
-        onClearActiveHighlight();
-      }
+      tryOpenClickedHighlight(ev);
       return;
     }
 
     setEditingHighlight(null);
-    onClearActiveHighlight?.();
 
     const range = sel.getRangeAt(0);
     const ancestorNode = range.commonAncestorContainer;
@@ -1482,37 +1409,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
         </div>
       )}
 
-      {/* Floating Citation Locator Pill */}
-      {!selectMode &&
-        !textBoxMode &&
-        activeCitationId &&
-        activeHighlights.length > 0 &&
-        paperId &&
-        !loading &&
-        !error && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pl-3 pr-1.5 py-1.5 rounded-full bg-[#1F2328]/88 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
-            <button
-              type="button"
-              onClick={() => onFocusCitation?.()}
-              title="点击重新定位到该引用区域"
-              className="inline-flex items-center gap-1.5 hover:text-[#93C5FD] transition-colors cursor-pointer"
-            >
-              <span className="w-2 h-2 rounded-full bg-[#60A5FA] animate-pulse" />
-              <span className="font-mono font-semibold">[{activeCitationId}]</span>
-              <span className="text-white/85">引用定位中 · 点击空白处或 Esc 关闭</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onClearCitation?.()}
-              title="关闭引用定位框 (Esc)"
-              aria-label="关闭引用定位框"
-              className="p-0.5 rounded-full hover:bg-white/15 text-white/80 hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
       {/* In-PDF Full-Text Search Bar */}
       <PdfSearchBar
         open={searchOpen && Boolean(pdfDoc)}
@@ -1573,17 +1469,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           onSaveComment={(id, comment) => onUpdateHighlight(id, { comment })}
           onAskAi={(hl) => {
             setEditingHighlight(null);
-            onClearActiveHighlight?.();
             onAskHighlight(hl);
           }}
           onDelete={async (id) => {
             setEditingHighlight(null);
             await onDeleteHighlight(id);
           }}
-          onClose={() => {
-            setEditingHighlight(null);
-            onClearActiveHighlight?.();
-          }}
+          onClose={() => setEditingHighlight(null)}
         />
       )}
 
@@ -1654,7 +1546,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               activeHighlights={activeHighlights}
               activeCitationId={activeCitationId}
               highlightVersion={highlightVersion}
-              onClearCitation={onClearCitation}
               searchQuery={effectiveSearchQuery}
               activeMatchIndexInPage={
                 activeMatch && activeMatch.pageNum === pageNum

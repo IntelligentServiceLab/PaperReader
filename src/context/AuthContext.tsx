@@ -21,7 +21,6 @@ interface AuthContextValue {
   user: UserProfile | null;
   initializing: boolean;
   completeAuth: (token: string, user?: UserProfile | null) => void;
-  updateUser: (nextUser: UserProfile) => void;
   logout: () => void;
   signOut: () => Promise<void>;
   signOutAll: () => Promise<void>;
@@ -61,10 +60,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (nextUser) {
       setUser(nextUser);
     }
-  }, []);
-
-  const updateUser = useCallback((nextUser: UserProfile) => {
-    setUser(nextUser);
   }, []);
 
   useEffect(() => {
@@ -115,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ token, user, initializing, completeAuth, updateUser, logout, signOut, signOutAll }}
+      value={{ token, user, initializing, completeAuth, logout, signOut, signOutAll }}
     >
       {children}
     </AuthContext.Provider>

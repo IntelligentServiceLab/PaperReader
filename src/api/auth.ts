@@ -1,9 +1,4 @@
-import type {
-  AuthResponse,
-  CaptchaResponse,
-  ForgotPasswordSendCodeResponse,
-  UserProfile,
-} from '../types/workbench';
+import type { AuthResponse, CaptchaResponse, UserProfile } from '../types/workbench';
 import { apiJson } from './client';
 
 export interface LoginPayload {
@@ -15,7 +10,7 @@ export interface LoginPayload {
 
 export interface RegisterPayload {
   username: string;
-  email: string;
+  email?: string;
   password: string;
   captchaId: string;
   captchaCode: string;
@@ -24,23 +19,6 @@ export interface RegisterPayload {
 export interface ChangePasswordPayload {
   oldPassword: string;
   newPassword: string;
-}
-
-export interface ForgotPasswordSendCodePayload {
-  identifier: string;
-  captchaId: string;
-  captchaCode: string;
-}
-
-export interface ResetPasswordPayload {
-  identifier: string;
-  code: string;
-  newPassword: string;
-}
-
-export interface UpdateEmailPayload {
-  currentPassword: string;
-  newEmail: string;
 }
 
 export function extractToken(res: AuthResponse): string | null {
@@ -96,29 +74,6 @@ export async function logoutAllApi(): Promise<void> {
 
 export async function changePasswordApi(payload: ChangePasswordPayload): Promise<void> {
   await apiJson<unknown>('/api/v1/auth/change-password', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function sendForgotPasswordCodeApi(
-  payload: ForgotPasswordSendCodePayload
-): Promise<ForgotPasswordSendCodeResponse> {
-  return apiJson<ForgotPasswordSendCodeResponse>('/api/v1/auth/forgot-password/send-code', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function resetPasswordApi(payload: ResetPasswordPayload): Promise<void> {
-  await apiJson<unknown>('/api/v1/auth/forgot-password/reset', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function updateEmailApi(payload: UpdateEmailPayload): Promise<UserProfile> {
-  return apiJson<UserProfile>('/api/v1/auth/update-email', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
