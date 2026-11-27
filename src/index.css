@@ -339,10 +339,10 @@
 
 @keyframes citePulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.45);
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.32);
   }
   50% {
-    box-shadow: 0 0 0 8px rgba(217, 119, 6, 0);
+    box-shadow: 0 0 0 6px rgba(37, 99, 235, 0);
   }
 }
 
@@ -409,12 +409,19 @@
   color: transparent;
 }
 
+.textLayer br::selection,
+.textLayer br::-moz-selection {
+  background: transparent;
+}
+
 .textLayer .endOfContent {
   display: block;
   position: absolute;
   inset: 100% 0 0;
   z-index: 0;
   cursor: default;
+  -webkit-user-select: none;
+  -moz-user-select: none;
   user-select: none;
 }
 
@@ -439,6 +446,26 @@
   line-height: 1.68;
   color: var(--text-main);
   word-break: break-word;
+}
+
+.markdown-body.markdown-body-system {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #047857;
+}
+
+.markdown-body.markdown-body-system h1,
+.markdown-body.markdown-body-system h2,
+.markdown-body.markdown-body-system h3,
+.markdown-body.markdown-body-system h4 {
+  font-size: 12.5px;
+  color: #065f46;
+}
+
+.markdown-body.markdown-body-system code {
+  font-size: 11.5px;
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #065f46;
 }
 
 .markdown-body > *:first-child {

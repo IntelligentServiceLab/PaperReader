@@ -1,6 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { GroupDetailPage } from './pages/GroupDetailPage';
+import { GroupsPage } from './pages/GroupsPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { LoginPage } from './pages/LoginPage';
 import { WorkbenchPage } from './pages/WorkbenchPage';
@@ -44,6 +46,22 @@ export function App() {
             element={
               <RequireAuth>
                 <LibraryPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/groups"
+            element={
+              <RequireAuth>
+                <GroupsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/groups/:groupId"
+            element={
+              <RequireAuth>
+                <GroupDetailPage />
               </RequireAuth>
             }
           />

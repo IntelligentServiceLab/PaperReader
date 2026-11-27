@@ -67,6 +67,17 @@ export async function testAiConfigApi(
   return { ok, latency_ms, message };
 }
 
+export async function fetchProviderModelsApi(payload: {
+  base_url?: string;
+  api_key?: string;
+}): Promise<string[]> {
+  const res = await apiJson<{ models?: string[]; count?: number }>('/api/v1/ai-config/models', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return Array.isArray(res?.models) ? res.models : [];
+}
+
 export async function deleteAiConfigApi(): Promise<AiConfigStatus> {
   const res = await apiJson<Record<string, unknown> | undefined>('/api/v1/ai-config', {
     method: 'DELETE',

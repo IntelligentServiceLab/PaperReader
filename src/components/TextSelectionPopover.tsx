@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Languages, Sparkles } from 'lucide-react';
 import type { HighlightColor } from '../types/workbench';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { HIGHLIGHT_COLORS } from '../utils/highlights';
 
 interface TextSelectionPopoverProps {
@@ -28,7 +29,7 @@ export function TextSelectionPopover({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(selectedText);
+      await copyTextToClipboard(selectedText);
       setCopied(true);
       window.setTimeout(() => {
         setCopied(false);
