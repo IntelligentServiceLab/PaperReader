@@ -7,12 +7,17 @@ import com.workbench.config.SecurityUtils;
 import com.workbench.dto.AuthLoginResp;
 import com.workbench.dto.CaptchaResp;
 import com.workbench.dto.ChangePasswordRequest;
+import com.workbench.dto.ForgotPasswordSendCodeRequest;
+import com.workbench.dto.ForgotPasswordSendCodeResp;
 import com.workbench.dto.IssuedTokenPair;
 import com.workbench.dto.LoginRequest;
 import com.workbench.dto.RegisterRequest;
+import com.workbench.dto.ResetPasswordRequest;
+import com.workbench.dto.UpdateEmailRequest;
 import com.workbench.dto.UserProfileResp;
 import com.workbench.service.AuthService;
 import com.workbench.service.CaptchaService;
+import com.workbench.service.PasswordResetService;
 import com.workbench.service.RefreshTokenService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -39,6 +44,7 @@ public class AuthController {
     private final AuthService authService;
     private final CaptchaService captchaService;
     private final RefreshTokenService refreshTokenService;
+    private final PasswordResetService passwordResetService;
     private final AuthProperties authProperties;
 
     @GetMapping("/captcha")
@@ -108,6 +114,32 @@ public class AuthController {
                 extractUserAgent(httpRequest));
         setRefreshCookie(httpResponse, pair.getRefreshToken());
         return ApiResult.ok(pair.getAuthResp());
+    }
+
+    @PostMapping("/forgot-password/send-code")
+    public ApiResult<ForgotPasswordSendCodeResp> sendForgotPasswordCode(
+            @Valid @RequestBody ForgotPasswordSendCodeRequest request,
+            HttpServletRequest httpRequest) {
+        return ApiResult.ok(passwordResetService.sendResetCode(
+                request, extractClientIp(httpRequest), extractUserAgent(httpRequest)));
+    }
+
+    @PostMapping("/forgot-password/reset")
+    public ApiResult<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest request,
+                                         HttpServletRequest httpRequest) {
+        passwordResetService.resetPassword(
+                request, extractClientIp(httpRequest), extractUserAgent(httpRequest));
+        return ApiResult.ok();
+    }
+
+    @PostMapping("/update-email")
+    public ApiResult<UserProfileResp> updateEmail(@Valid @RequestBody UpdateEmailRequest request,
+                                                  HttpServletRequest httpRequest) {
+        return ApiResult.ok(authService.updateEmail(
+                SecurityUtils.currentUserId(),
+                request,
+                extractClientIp(httpRequest),
+                extractUserAgent(httpRequest)));
     }
 
     @GetMapping("/me")

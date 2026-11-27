@@ -5,8 +5,10 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.common.HashUtils;
+import com.workbench.config.AiProperties;
 import com.workbench.config.PaperSchemaInitializer;
 import com.workbench.config.StorageProperties;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.PaperShelfItemResp;
 import com.workbench.dto.PaperStatusResp;
 import com.workbench.dto.PaperUploadResp;
@@ -77,7 +79,10 @@ class PaperUploadAndStatusTest {
     private UserPdfHighlightMapper userPdfHighlightMapper;
     @Mock
     private PythonAiClient pythonAiClient;
+    @Mock
+    private UserAiConfigService userAiConfigService;
 
+    private AiProperties aiProperties;
     private PaperService paperService;
 
     @BeforeEach
@@ -86,14 +91,28 @@ class PaperUploadAndStatusTest {
                 new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserPaperRel.class);
         StorageProperties storageProperties = new StorageProperties();
         storageProperties.setPdfDir(tempDir.toString());
+        aiProperties = new AiProperties();
+        aiProperties.setPlatformMineruFreeLimit(3);
         paperService = new PaperService(
                 paperDocMapper,
                 userPaperRelMapper,
                 userAnnotationAclMapper,
                 userPdfHighlightMapper,
                 pythonAiClient,
-                storageProperties
+                storageProperties,
+                userAiConfigService,
+                aiProperties
         );
+    }
+
+    private DecryptedLlmConfig sampleLlmConfig(String mineruToken) {
+        return DecryptedLlmConfig.builder()
+                .providerName("openai")
+                .baseUrl("https://api.openai.com/v1")
+                .modelName("gpt-4o-mini")
+                .apiKey("sk-user-test-key-1234")
+                .mineruToken(mineruToken)
+                .build();
     }
 
     @Test
@@ -169,6 +188,10 @@ class PaperUploadAndStatusTest {
 
         when(paperDocMapper.selectOne(any())).thenReturn(null);
         when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+        when(userAiConfigService.getOptionalDecryptedConfig(1L)).thenReturn(sampleLlmConfig(null));
+        when(userAiConfigService.getOptionalDecryptedConfig(2L)).thenReturn(sampleLlmConfig(null));
+        when(userAiConfigService.countPlatformMineruUsed(1L)).thenReturn(0);
+        when(userAiConfigService.countPlatformMineruUsed(2L)).thenReturn(0);
 
         PythonIngestResponse ingestA = new PythonIngestResponse();
         ingestA.setJobId("job_a");
@@ -176,7 +199,7 @@ class PaperUploadAndStatusTest {
         PythonIngestResponse ingestB = new PythonIngestResponse();
         ingestB.setJobId("job_b");
         ingestB.setStatus("queued");
-        when(pythonAiClient.ingestPaper(anyString(), anyString())).thenReturn(ingestA, ingestB);
+        when(pythonAiClient.ingestPaper(anyString(), anyString(), any())).thenReturn(ingestA, ingestB);
 
         MockMultipartFile fileA = new MockMultipartFile(
                 "file", "same_name.pdf", "application/pdf", pdfBytesA);
@@ -192,7 +215,7 @@ class PaperUploadAndStatusTest {
         assertFalse(respA.isInstantHit());
         assertFalse(respB.isInstantHit());
         verify(paperDocMapper, times(2)).insert(any(PaperDoc.class));
-        verify(pythonAiClient, times(2)).ingestPaper(anyString(), anyString());
+        verify(pythonAiClient, times(2)).ingestPaper(anyString(), anyString(), any());
     }
 
     @Test
@@ -268,11 +291,13 @@ class PaperUploadAndStatusTest {
         byte[] pdfBytes = "%PDF-1.7\nnew content\n".getBytes(StandardCharsets.UTF_8);
         when(paperDocMapper.selectOne(any())).thenReturn(null);
         when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+        when(userAiConfigService.getOptionalDecryptedConfig(5L)).thenReturn(sampleLlmConfig(null));
+        when(userAiConfigService.countPlatformMineruUsed(5L)).thenReturn(0);
 
         PythonIngestResponse ingestResp = new PythonIngestResponse();
         ingestResp.setJobId("job_abc123");
         ingestResp.setStatus("queued");
-        when(pythonAiClient.ingestPaper(anyString(), anyString())).thenReturn(ingestResp);
+        when(pythonAiClient.ingestPaper(anyString(), anyString(), any())).thenReturn(ingestResp);
 
         MockMultipartFile file = new MockMultipartFile(
                 "file", "attention_paper.pdf", "application/pdf", pdfBytes);
@@ -558,10 +583,215 @@ class PaperUploadAndStatusTest {
         assertTrue(toc.isEmpty());
         verify(pythonAiClient, never()).getPaperToc(anyString());
 
-        // 若本地文件不存在，则回退代理到 Python
+        // 若本地文件（含兜底目录）均不存在，则回退代理到 Python
+        Files.deleteIfExists(localPdf);
         processingDoc.setStoragePath(tempDir.resolve("missing.pdf").toString());
         MockHttpServletResponse fallbackResp = new MockHttpServletResponse();
         paperService.streamPaperPdf(1L, "paper_local", fallbackResp);
         verify(pythonAiClient, times(1)).streamPaperPdf("paper_local", fallbackResp);
+    }
+
+    @Test
+    void uploadWithoutLlmKeyFallsBackToLocalOnlyAndAllowsLocalPdfReading() throws Exception {
+        byte[] pdfBytes = "%PDF-1.7\nlocal only paper\n".getBytes(StandardCharsets.UTF_8);
+        when(paperDocMapper.selectOne(any())).thenReturn(null);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+        when(userAiConfigService.getOptionalDecryptedConfig(1L)).thenReturn(null);
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "local_only.pdf", "application/pdf", pdfBytes);
+        PaperUploadResp resp = paperService.uploadPdf(1L, file, null);
+
+        assertEquals("LOCAL_ONLY", resp.getParseStatus());
+        assertFalse(resp.isInstantHit());
+        assertNull(resp.getJobId());
+        assertNull(resp.getMineruQuotaExceeded());
+        verify(pythonAiClient, never()).ingestPaper(anyString(), anyString(), any());
+        verify(pythonAiClient, never()).ingestPaper(anyString(), anyString());
+
+        ArgumentCaptor<PaperDoc> docCaptor = ArgumentCaptor.forClass(PaperDoc.class);
+        verify(paperDocMapper).insert(docCaptor.capture());
+        PaperDoc savedDoc = docCaptor.getValue();
+        assertEquals("LOCAL_ONLY", savedDoc.getParseStatus());
+        assertEquals(Boolean.FALSE, savedDoc.getUsedPlatformMineru());
+        assertTrue(Files.isRegularFile(Paths.get(savedDoc.getStoragePath())));
+
+        // LOCAL_ONLY 状态下可正常直出本地 PDF 与返回空 TOC，且状态为 local_only
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(1L);
+        rel.setPaperId(savedDoc.getPaperId());
+        when(paperDocMapper.selectOne(any())).thenReturn(savedDoc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+
+        MockHttpServletResponse pdfResp = new MockHttpServletResponse();
+        paperService.streamPaperPdf(1L, savedDoc.getPaperId(), pdfResp);
+        assertArrayEquals(pdfBytes, pdfResp.getContentAsByteArray());
+        assertTrue(paperService.getPaperToc(1L, savedDoc.getPaperId()).isEmpty());
+        assertEquals("local_only", paperService.getPaperStatus(1L, savedDoc.getPaperId()).getStage());
+    }
+
+    @Test
+    void platformMineruQuotaAllowsThreePapersBlocksFourthAndDoesNotResetOnShelfRemoval() {
+        DecryptedLlmConfig llmWithoutMineru = sampleLlmConfig(null);
+        when(userAiConfigService.getOptionalDecryptedConfig(8L)).thenReturn(llmWithoutMineru);
+        when(userAiConfigService.requireDecryptedLlmConfig(8L)).thenReturn(llmWithoutMineru);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+
+        // 第 1~3 篇成功消耗平台免费额度
+        when(userAiConfigService.countPlatformMineruUsed(8L)).thenReturn(0, 1, 2);
+        PythonIngestResponse ingestResp = new PythonIngestResponse();
+        ingestResp.setJobId("job_quota");
+        ingestResp.setStatus("queued");
+        when(pythonAiClient.ingestPaper(anyString(), anyString(), eq(llmWithoutMineru))).thenReturn(ingestResp);
+
+        for (int i = 1; i <= 3; i++) {
+            when(paperDocMapper.selectOne(any())).thenReturn(null);
+            byte[] pdf = ("%PDF-1.7\npaper-" + i + "\n").getBytes(StandardCharsets.UTF_8);
+            MockMultipartFile file = new MockMultipartFile("file", "p" + i + ".pdf", "application/pdf", pdf);
+            PaperUploadResp r = paperService.uploadPdf(8L, file, null);
+            assertEquals("PROCESSING", r.getParseStatus());
+            assertNull(r.getMineruQuotaExceeded());
+        }
+
+        ArgumentCaptor<PaperDoc> docCaptor = ArgumentCaptor.forClass(PaperDoc.class);
+        verify(paperDocMapper, times(3)).insert(docCaptor.capture());
+        for (PaperDoc doc : docCaptor.getAllValues()) {
+            assertEquals(Boolean.TRUE, doc.getUsedPlatformMineru());
+        }
+
+        // 从书架删除第 1 篇不会删除 paper_doc，额度仍为 3
+        PaperDoc doc1 = docCaptor.getAllValues().get(0);
+        doc1.setId(101L);
+        UserPaperRel rel1 = new UserPaperRel();
+        rel1.setId(201L);
+        rel1.setUserId(8L);
+        rel1.setPaperId(doc1.getPaperId());
+        when(paperDocMapper.selectOne(any())).thenReturn(doc1);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel1);
+        paperService.removePaperFromShelf(8L, doc1.getPaperId());
+        verify(paperDocMapper, never()).deleteById(any(Serializable.class));
+
+        // 第 4 篇未填个人 MinerU Token 时落盘为 LOCAL_ONLY 且标记 mineru_quota_exceeded=true
+        when(paperDocMapper.selectOne(any())).thenReturn(null);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+        when(userAiConfigService.countPlatformMineruUsed(8L)).thenReturn(3);
+        byte[] pdf4 = "%PDF-1.7\npaper-4\n".getBytes(StandardCharsets.UTF_8);
+        MockMultipartFile file4 = new MockMultipartFile("file", "p4.pdf", "application/pdf", pdf4);
+        PaperUploadResp resp4 = paperService.uploadPdf(8L, file4, null);
+
+        assertEquals("LOCAL_ONLY", resp4.getParseStatus());
+        assertEquals(Boolean.TRUE, resp4.getMineruQuotaExceeded());
+        verify(pythonAiClient, times(3)).ingestPaper(anyString(), anyString(), any());
+
+        // 对第 4 篇调用 enable-ai 在未填 MinerU Token 时被 403 拦截
+        PaperDoc doc4 = new PaperDoc();
+        doc4.setId(104L);
+        doc4.setPaperId(resp4.getPaperId());
+        doc4.setParseStatus("LOCAL_ONLY");
+        doc4.setStoragePath(tempDir.resolve(resp4.getPaperId() + ".pdf").toString());
+        UserPaperRel rel4 = new UserPaperRel();
+        rel4.setUserId(8L);
+        rel4.setPaperId(resp4.getPaperId());
+        when(paperDocMapper.selectOne(any())).thenReturn(doc4);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel4);
+
+        BizException quotaEx = assertThrows(BizException.class,
+                () -> paperService.enablePaperAi(8L, resp4.getPaperId()));
+        assertEquals(403, quotaEx.getCode());
+        assertTrue(quotaEx.getMessage().contains("3 篇免费公共解析额度"));
+
+        // 全站秒传 READY 论文不受额度限制，也不消耗额度
+        PaperDoc readyGlobalDoc = new PaperDoc();
+        readyGlobalDoc.setId(999L);
+        readyGlobalDoc.setPaperId("paper_global_ready");
+        readyGlobalDoc.setTitle("Global Ready");
+        readyGlobalDoc.setParseStatus("READY");
+        when(paperDocMapper.selectOne(any())).thenReturn(readyGlobalDoc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+        PaperUploadResp instantResp = paperService.uploadPdf(8L, file4, null);
+        assertTrue(instantResp.isInstantHit());
+        assertEquals("READY", instantResp.getParseStatus());
+    }
+
+    @Test
+    void personalMineruTokenBypassesThreePaperLimitForUploadAndEnableAi() {
+        DecryptedLlmConfig fullConfig = sampleLlmConfig("mru-personal-token-5000");
+        when(userAiConfigService.getOptionalDecryptedConfig(9L)).thenReturn(fullConfig);
+        when(userAiConfigService.requireDecryptedLlmConfig(9L)).thenReturn(fullConfig);
+        when(paperDocMapper.selectOne(any())).thenReturn(null);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+
+        PythonIngestResponse ingestResp = new PythonIngestResponse();
+        ingestResp.setJobId("job_personal");
+        ingestResp.setStatus("queued");
+        when(pythonAiClient.ingestPaper(anyString(), anyString(), eq(fullConfig))).thenReturn(ingestResp);
+
+        byte[] pdfBytes = "%PDF-1.7\npaper-personal-mineru\n".getBytes(StandardCharsets.UTF_8);
+        MockMultipartFile file = new MockMultipartFile("file", "p_personal.pdf", "application/pdf", pdfBytes);
+        PaperUploadResp uploadResp = paperService.uploadPdf(9L, file, null);
+
+        assertEquals("PROCESSING", uploadResp.getParseStatus());
+        assertEquals("job_personal", uploadResp.getJobId());
+        verify(userAiConfigService, never()).countPlatformMineruUsed(9L);
+
+        ArgumentCaptor<PaperDoc> docCaptor = ArgumentCaptor.forClass(PaperDoc.class);
+        verify(paperDocMapper).insert(docCaptor.capture());
+        PaperDoc saved = docCaptor.getValue();
+        assertEquals(Boolean.FALSE, saved.getUsedPlatformMineru());
+
+        // 对已存在的 LOCAL_ONLY 论文调用 enable-ai 也可突破 3 篇限制
+        saved.setId(55L);
+        saved.setParseStatus("LOCAL_ONLY");
+        saved.setIngestJobId(null);
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(9L);
+        rel.setPaperId(saved.getPaperId());
+        when(paperDocMapper.selectOne(any())).thenReturn(saved);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+
+        PaperStatusResp enableResp = paperService.enablePaperAi(9L, saved.getPaperId());
+        assertEquals("PROCESSING", enableResp.getParseStatus());
+        assertEquals(Boolean.FALSE, saved.getUsedPlatformMineru());
+        verify(pythonAiClient, times(2)).ingestPaper(anyString(), anyString(), eq(fullConfig));
+    }
+
+    @Test
+    void resolveLocalPdfPathFallsBackToConfiguredPdfDirAfterDirectoryMigration() throws Exception {
+        byte[] pdfBytes = "%PDF-1.7\nmigrated-pdf-content\n".getBytes(StandardCharsets.UTF_8);
+        String paperId = "paper_migrated_001";
+        Path migratedPdf = tempDir.resolve(paperId + ".pdf");
+        Files.write(migratedPdf, pdfBytes);
+
+        PaperDoc doc = new PaperDoc();
+        doc.setId(88L);
+        doc.setPaperId(paperId);
+        doc.setFileName("migrated.pdf");
+        doc.setParseStatus("LOCAL_ONLY");
+        doc.setStoragePath("C:/old-removed-location/data/pdfs/" + paperId + ".pdf");
+
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(1L);
+        rel.setPaperId(paperId);
+
+        when(paperDocMapper.selectOne(any())).thenReturn(doc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+
+        // streamPaperPdf 自动回退到当前 storageProperties.getPdfDir()/paperId.pdf
+        MockHttpServletResponse pdfResp = new MockHttpServletResponse();
+        paperService.streamPaperPdf(1L, paperId, pdfResp);
+        assertArrayEquals(pdfBytes, pdfResp.getContentAsByteArray());
+        verify(pythonAiClient, never()).streamPaperPdf(anyString(), any());
+
+        // enablePaperAi 也自动兜底解析到当前目录 PDF 并刷新 storagePath
+        DecryptedLlmConfig config = sampleLlmConfig("mru-token-1");
+        when(userAiConfigService.requireDecryptedLlmConfig(1L)).thenReturn(config);
+        PythonIngestResponse ingestResp = new PythonIngestResponse();
+        ingestResp.setJobId("job_migrated");
+        when(pythonAiClient.ingestPaper(eq(paperId), eq(migratedPdf.toAbsolutePath().normalize().toString()), eq(config)))
+                .thenReturn(ingestResp);
+
+        PaperStatusResp statusResp = paperService.enablePaperAi(1L, paperId);
+        assertEquals("PROCESSING", statusResp.getParseStatus());
+        assertEquals(migratedPdf.toAbsolutePath().normalize().toString(), doc.getStoragePath());
     }
 }

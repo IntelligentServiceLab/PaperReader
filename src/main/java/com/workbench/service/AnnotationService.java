@@ -4,11 +4,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
 import com.workbench.mapper.UserAnnotationAclMapper;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -25,12 +26,29 @@ import java.util.stream.Collectors;
  * 多用户文档标签与会话隔离服务（基于 user_annotation_acl 强制校验归属与合并自定义笔记/标题）。
  */
 @Service
-@RequiredArgsConstructor
 public class AnnotationService {
 
     private final UserAnnotationAclMapper userAnnotationAclMapper;
     private final PaperService paperService;
     private final PythonAiClient pythonAiClient;
+    private final UserAiConfigService userAiConfigService;
+
+    @Autowired
+    public AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
+                             PaperService paperService,
+                             PythonAiClient pythonAiClient,
+                             UserAiConfigService userAiConfigService) {
+        this.userAnnotationAclMapper = userAnnotationAclMapper;
+        this.paperService = paperService;
+        this.pythonAiClient = pythonAiClient;
+        this.userAiConfigService = userAiConfigService;
+    }
+
+    AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
+                      PaperService paperService,
+                      PythonAiClient pythonAiClient) {
+        this(userAnnotationAclMapper, paperService, pythonAiClient, null);
+    }
 
     public Map<String, Object> listPaperAnnotations(Long userId, String paperId) {
         PaperDoc doc = paperService.assertUserHasPaperDoc(userId, paperId);
@@ -184,7 +202,11 @@ public class AnnotationService {
     public Map<String, Object> compactThread(Long userId, String threadId) {
         UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
         paperService.assertUserHasPaper(userId, acl.getPaperId());
-        return pythonAiClient.compactThread(threadId);
+        if (userAiConfigService == null) {
+            throw BizException.forbidden("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能");
+        }
+        DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
+        return pythonAiClient.compactThread(threadId, llmConfig);
     }
 
     public UserAnnotationAcl requireOwnedAnnotation(Long userId, String annotationId) {

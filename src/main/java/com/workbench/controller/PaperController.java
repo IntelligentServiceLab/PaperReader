@@ -54,6 +54,11 @@ public class PaperController {
         return ApiResult.ok(paperService.getPaperStatus(SecurityUtils.currentUserId(), paperId));
     }
 
+    @PostMapping("/{paperId}/enable-ai")
+    public ApiResult<PaperStatusResp> enablePaperAi(@PathVariable("paperId") String paperId) {
+        return ApiResult.ok(paperService.enablePaperAi(SecurityUtils.currentUserId(), paperId));
+    }
+
     @PatchMapping("/{paperId}")
     public ApiResult<PaperShelfItemResp> renamePaper(
             @PathVariable("paperId") String paperId,

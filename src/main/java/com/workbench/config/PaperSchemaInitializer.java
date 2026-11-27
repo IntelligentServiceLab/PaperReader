@@ -69,6 +69,67 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    UNIQUE KEY uk_user_id (user_id)" +
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户个人 AI 模型与 MinerU 密钥配置表'";
 
+    private static final String CREATE_RESEARCH_GROUP_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS research_group (" +
+            "    id                 BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    group_code         VARCHAR(16)  NOT NULL COMMENT '小组邀请码(如 GRP-8X2K9A)'," +
+            "    name               VARCHAR(100) NOT NULL COMMENT '小组名称'," +
+            "    description        VARCHAR(500) DEFAULT NULL COMMENT '小组简介'," +
+            "    join_password_hash VARCHAR(128) NOT NULL COMMENT '加组口令 BCrypt 哈希'," +
+            "    leader_user_id     BIGINT       NOT NULL COMMENT '组长用户 ID'," +
+            "    created_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    UNIQUE KEY uk_group_code (group_code)," +
+            "    KEY idx_leader (leader_user_id)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='科研小组主表'";
+
+    private static final String CREATE_GROUP_MEMBER_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS group_member (" +
+            "    id        BIGINT      NOT NULL AUTO_INCREMENT," +
+            "    group_id  BIGINT      NOT NULL," +
+            "    user_id   BIGINT      NOT NULL," +
+            "    role      VARCHAR(16) NOT NULL DEFAULT 'MEMBER' COMMENT 'LEADER / MEMBER'," +
+            "    joined_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    UNIQUE KEY uk_group_user (group_id, user_id)," +
+            "    KEY idx_user_id (user_id)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='科研小组成员表'";
+
+    private static final String CREATE_GROUP_PAPER_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS group_paper (" +
+            "    id                        BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    group_id                  BIGINT       NOT NULL," +
+            "    paper_id                  VARCHAR(128) NOT NULL," +
+            "    shared_by_user_id         BIGINT       NOT NULL COMMENT '共享人用户 ID'," +
+            "    is_recommended            TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否组长推荐'," +
+            "    recommended_user_ids_json JSON         DEFAULT NULL COMMENT '指定推荐成员 user_id 数组；NULL/空数组表示推荐全组'," +
+            "    guide_note                TEXT         DEFAULT NULL COMMENT '组长推荐语/导读笔记'," +
+            "    created_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    UNIQUE KEY uk_group_paper (group_id, paper_id)," +
+            "    KEY idx_group_rec (group_id, is_recommended, updated_at)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='小组共享论文与推荐导读表'";
+
+    private static final String CREATE_PASSWORD_RESET_CODE_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS sys_password_reset_code (" +
+            "    id             BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键'," +
+            "    user_id        BIGINT       NOT NULL COMMENT '所属用户 ID'," +
+            "    email          VARCHAR(128) NOT NULL COMMENT '接收验证码的邮箱快照'," +
+            "    code_hash      CHAR(64)     NOT NULL COMMENT 'SHA-256(userId:code) 摘要'," +
+            "    attempt_count  INT          NOT NULL DEFAULT 0 COMMENT '已尝试校验次数'," +
+            "    max_attempts   INT          NOT NULL DEFAULT 5 COMMENT '最大允许校验次数'," +
+            "    expires_at     DATETIME     NOT NULL COMMENT '过期时间'," +
+            "    used_at        DATETIME     DEFAULT NULL COMMENT '使用时间'," +
+            "    invalidated_at DATETIME     DEFAULT NULL COMMENT '主动失效时间（重发/超限）'," +
+            "    client_ip      VARCHAR(64)  DEFAULT NULL COMMENT '请求方 IP'," +
+            "    created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    KEY idx_user_created (user_id, created_at)," +
+            "    KEY idx_user_active (user_id, used_at, invalidated_at, expires_at)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='邮箱找回密码一次性验证码表'";
+
     private final ObjectProvider<DataSource> dataSourceProvider;
 
     @Override
@@ -105,6 +166,10 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute(CREATE_HIGHLIGHT_TABLE_SQL);
                 stmt.execute(CREATE_USER_AI_CONFIG_TABLE_SQL);
+                stmt.execute(CREATE_RESEARCH_GROUP_TABLE_SQL);
+                stmt.execute(CREATE_GROUP_MEMBER_TABLE_SQL);
+                stmt.execute(CREATE_GROUP_PAPER_TABLE_SQL);
+                stmt.execute(CREATE_PASSWORD_RESET_CODE_TABLE_SQL);
             }
             ensureColumnExists(
                     conn,

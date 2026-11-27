@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class CaptchaService {
 
-    private static final String CHAR_POOL = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
+    private static final String CHAR_POOL = "23456789ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
     private static final int CODE_LENGTH = 4;
     private static final String[] TEXT_COLORS = {
             "#1e293b", "#0f766e", "#1d4ed8", "#6d28d9", "#b45309", "#be123c"

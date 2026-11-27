@@ -5,7 +5,9 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.common.HashUtils;
+import com.workbench.config.AiProperties;
 import com.workbench.config.StorageProperties;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.PaperShelfItemResp;
 import com.workbench.dto.PaperStatusResp;
 import com.workbench.dto.PaperUploadResp;
@@ -55,6 +57,8 @@ public class PaperService {
     private final UserPdfHighlightMapper userPdfHighlightMapper;
     private final PythonAiClient pythonAiClient;
     private final StorageProperties storageProperties;
+    private final UserAiConfigService userAiConfigService;
+    private final AiProperties aiProperties;
 
     @Autowired
     public PaperService(PaperDocMapper paperDocMapper,
@@ -62,13 +66,27 @@ public class PaperService {
                         UserAnnotationAclMapper userAnnotationAclMapper,
                         UserPdfHighlightMapper userPdfHighlightMapper,
                         PythonAiClient pythonAiClient,
-                        StorageProperties storageProperties) {
+                        StorageProperties storageProperties,
+                        UserAiConfigService userAiConfigService,
+                        AiProperties aiProperties) {
         this.paperDocMapper = paperDocMapper;
         this.userPaperRelMapper = userPaperRelMapper;
         this.userAnnotationAclMapper = userAnnotationAclMapper;
         this.userPdfHighlightMapper = userPdfHighlightMapper;
         this.pythonAiClient = pythonAiClient;
         this.storageProperties = storageProperties;
+        this.userAiConfigService = userAiConfigService;
+        this.aiProperties = aiProperties != null ? aiProperties : new AiProperties();
+    }
+
+    PaperService(PaperDocMapper paperDocMapper,
+                 UserPaperRelMapper userPaperRelMapper,
+                 UserAnnotationAclMapper userAnnotationAclMapper,
+                 UserPdfHighlightMapper userPdfHighlightMapper,
+                 PythonAiClient pythonAiClient,
+                 StorageProperties storageProperties) {
+        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, userPdfHighlightMapper,
+                pythonAiClient, storageProperties, null, new AiProperties());
     }
 
     PaperService(PaperDocMapper paperDocMapper,
@@ -76,14 +94,16 @@ public class PaperService {
                  UserAnnotationAclMapper userAnnotationAclMapper,
                  PythonAiClient pythonAiClient,
                  StorageProperties storageProperties) {
-        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null, pythonAiClient, storageProperties);
+        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null,
+                pythonAiClient, storageProperties, null, new AiProperties());
     }
 
     PaperService(PaperDocMapper paperDocMapper,
                  UserPaperRelMapper userPaperRelMapper,
                  UserAnnotationAclMapper userAnnotationAclMapper,
                  PythonAiClient pythonAiClient) {
-        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null, pythonAiClient, new StorageProperties());
+        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null,
+                pythonAiClient, new StorageProperties(), null, new AiProperties());
     }
 
     public List<PaperShelfItemResp> listUserPapers(Long userId) {
@@ -194,6 +214,30 @@ public class PaperService {
         String defaultTitle = stripPdfExtension(safeFileName);
         String docTitle = requestedAlias != null ? requestedAlias : defaultTitle;
 
+        DecryptedLlmConfig userConfig = userAiConfigService != null
+                ? userAiConfigService.getOptionalDecryptedConfig(userId)
+                : null;
+        boolean llmConfigured = isLlmConfigured(userConfig);
+        boolean hasPersonalMineru = llmConfigured && userConfig.hasMineruToken();
+        boolean quotaExceeded = false;
+        boolean shouldIngest = false;
+        boolean usePlatformMineru = false;
+
+        if (llmConfigured) {
+            if (hasPersonalMineru) {
+                shouldIngest = true;
+            } else {
+                int used = userAiConfigService.countPlatformMineruUsed(userId);
+                int limit = aiProperties.getPlatformMineruFreeLimit();
+                if (used < limit) {
+                    shouldIngest = true;
+                    usePlatformMineru = true;
+                } else {
+                    quotaExceeded = true;
+                }
+            }
+        }
+
         Path savedPath = writePdfToStorage(paperId, bytes);
         try {
             PaperDoc doc = existing != null ? existing : new PaperDoc();
@@ -204,20 +248,35 @@ public class PaperService {
             doc.setFileSizeBytes((long) bytes.length);
             doc.setStoragePath(savedPath.toString());
             doc.setTotalPages(doc.getTotalPages() != null ? doc.getTotalPages() : 0);
-            doc.setParseStatus("PROCESSING");
+            doc.setParseStatus(shouldIngest ? "PROCESSING" : "LOCAL_ONLY");
+            doc.setUsedPlatformMineru(shouldIngest && usePlatformMineru);
             doc.setErrorMessage(null);
+            doc.setIngestJobId(null);
             doc.setUpdatedAt(now);
             if (existing == null) {
                 doc.setCreatedBy(userId);
                 doc.setCreatedAt(now);
                 paperDocMapper.insert(doc);
             } else {
+                if (shouldIngest && usePlatformMineru) {
+                    doc.setCreatedBy(userId);
+                }
                 paperDocMapper.updateById(doc);
             }
 
             ensureUserPaperRel(userId, paperId, requestedAlias, now);
 
-            PythonIngestResponse ingestResp = pythonAiClient.ingestPaper(paperId, savedPath.toString());
+            if (!shouldIngest) {
+                return PaperUploadResp.builder()
+                        .paperId(paperId)
+                        .title(docTitle)
+                        .parseStatus("LOCAL_ONLY")
+                        .instantHit(false)
+                        .mineruQuotaExceeded(quotaExceeded ? Boolean.TRUE : null)
+                        .build();
+            }
+
+            PythonIngestResponse ingestResp = pythonAiClient.ingestPaper(paperId, savedPath.toString(), userConfig);
             if (ingestResp == null || !StringUtils.hasText(ingestResp.getJobId())) {
                 throw BizException.badGateway("下游 Python 入库服务未返回有效任务 ID");
             }
@@ -244,6 +303,83 @@ public class PaperService {
     }
 
     @Transactional(rollbackFor = Exception.class)
+    public PaperStatusResp enablePaperAi(Long userId, String paperId) {
+        PaperDoc doc = assertUserHasPaperDoc(userId, paperId);
+        String currentStatus = doc.getParseStatus() != null
+                ? doc.getParseStatus().toUpperCase(Locale.ROOT)
+                : "LOCAL_ONLY";
+
+        if ("READY".equals(currentStatus)) {
+            return PaperStatusResp.builder()
+                    .paperId(paperId)
+                    .parseStatus("READY")
+                    .stage("completed")
+                    .progress(100)
+                    .errorMessage(null)
+                    .build();
+        }
+        if ("PROCESSING".equals(currentStatus) && StringUtils.hasText(doc.getIngestJobId())) {
+            return getPaperStatus(userId, paperId);
+        }
+
+        if (userAiConfigService == null) {
+            throw BizException.forbidden("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能");
+        }
+        DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
+
+        boolean usePlatformMineru = false;
+        if (!llmConfig.hasMineruToken()) {
+            int used = userAiConfigService.countPlatformMineruUsed(userId);
+            int limit = aiProperties.getPlatformMineruFreeLimit();
+            if (used >= limit) {
+                throw BizException.forbidden(
+                        "你已用完 " + limit + " 篇免费公共解析额度，请在「AI 配置」中填写个人 MinerU Token（官网每日免费 5000 页）"
+                );
+            }
+            usePlatformMineru = true;
+        }
+
+        Path localPdf = resolveLocalPdfPath(doc);
+        if (localPdf == null) {
+            throw BizException.badRequest("未找到该论文的本地 PDF 文件，请重新上传");
+        }
+
+        doc.setStoragePath(localPdf.toString());
+        doc.setParseStatus("PROCESSING");
+        doc.setErrorMessage(null);
+        doc.setIngestJobId(null);
+        doc.setUsedPlatformMineru(usePlatformMineru);
+        if (usePlatformMineru) {
+            doc.setCreatedBy(userId);
+        }
+        doc.setUpdatedAt(LocalDateTime.now());
+        paperDocMapper.updateById(doc);
+
+        PythonIngestResponse ingestResp = pythonAiClient.ingestPaper(paperId, localPdf.toString(), llmConfig);
+        if (ingestResp == null || !StringUtils.hasText(ingestResp.getJobId())) {
+            throw BizException.badGateway("下游 Python 入库服务未返回有效任务 ID");
+        }
+        doc.setIngestJobId(ingestResp.getJobId().trim());
+        doc.setUpdatedAt(LocalDateTime.now());
+        paperDocMapper.updateById(doc);
+
+        return PaperStatusResp.builder()
+                .paperId(paperId)
+                .parseStatus("PROCESSING")
+                .stage("queued")
+                .progress(0)
+                .errorMessage(null)
+                .build();
+    }
+
+    private boolean isLlmConfigured(DecryptedLlmConfig config) {
+        return config != null
+                && config.hasLlmKey()
+                && StringUtils.hasText(config.getBaseUrl())
+                && StringUtils.hasText(config.getModelName());
+    }
+
+    @Transactional(rollbackFor = Exception.class)
     public PaperStatusResp getPaperStatus(Long userId, String paperId) {
         PaperDoc doc = assertUserHasPaperDoc(userId, paperId);
         String status = doc.getParseStatus() != null ? doc.getParseStatus().toUpperCase(Locale.ROOT) : "READY";
@@ -254,6 +390,15 @@ public class PaperService {
                     .parseStatus("READY")
                     .stage("completed")
                     .progress(100)
+                    .errorMessage(null)
+                    .build();
+        }
+        if ("LOCAL_ONLY".equals(status)) {
+            return PaperStatusResp.builder()
+                    .paperId(paperId)
+                    .parseStatus("LOCAL_ONLY")
+                    .stage("local_only")
+                    .progress(0)
                     .errorMessage(null)
                     .build();
         }
@@ -457,14 +602,47 @@ public class PaperService {
 
     public void streamPaperPdf(Long userId, String paperId, HttpServletResponse response) {
         PaperDoc doc = assertUserHasPaperDoc(userId, paperId);
-        if (StringUtils.hasText(doc.getStoragePath())) {
-            Path localPdf = Paths.get(doc.getStoragePath()).toAbsolutePath().normalize();
-            if (Files.isRegularFile(localPdf)) {
-                streamLocalPdfFile(localPdf, doc.getFileName(), response);
-                return;
-            }
+        Path localPdf = resolveLocalPdfPath(doc);
+        if (localPdf != null) {
+            streamLocalPdfFile(localPdf, doc.getFileName(), response);
+            return;
         }
         pythonAiClient.streamPaperPdf(paperId, response);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public boolean ensurePaperBoundToUser(Long userId, String paperId) {
+        assertPaperExists(paperId);
+        if (findUserPaperRel(userId, paperId) != null) {
+            return true;
+        }
+        insertNewUserPaperRel(userId, paperId, null, LocalDateTime.now());
+        return false;
+    }
+
+    private Path resolveLocalPdfPath(PaperDoc doc) {
+        if (doc == null) {
+            return null;
+        }
+        if (StringUtils.hasText(doc.getStoragePath())) {
+            Path stored = Paths.get(doc.getStoragePath()).toAbsolutePath().normalize();
+            if (Files.isRegularFile(stored)) {
+                return stored;
+            }
+        }
+        if (StringUtils.hasText(doc.getPaperId())
+                && storageProperties != null
+                && StringUtils.hasText(storageProperties.getPdfDir())) {
+            Path fallback = Paths.get(storageProperties.getPdfDir())
+                    .toAbsolutePath()
+                    .normalize()
+                    .resolve(doc.getPaperId() + ".pdf")
+                    .normalize();
+            if (Files.isRegularFile(fallback)) {
+                return fallback;
+            }
+        }
+        return null;
     }
 
     private void streamLocalPdfFile(Path localPdf, String preferredName, HttpServletResponse response) {
@@ -535,12 +713,16 @@ public class PaperService {
         return rel;
     }
 
-    private UserPaperRel ensureUserPaperRel(Long userId, String paperId, String aliasTitle, LocalDateTime now) {
-        UserPaperRel rel = userPaperRelMapper.selectOne(
+    private UserPaperRel findUserPaperRel(Long userId, String paperId) {
+        return userPaperRelMapper.selectOne(
                 Wrappers.<UserPaperRel>lambdaQuery()
                         .eq(UserPaperRel::getUserId, userId)
                         .eq(UserPaperRel::getPaperId, paperId)
         );
+    }
+
+    private UserPaperRel ensureUserPaperRel(Long userId, String paperId, String aliasTitle, LocalDateTime now) {
+        UserPaperRel rel = findUserPaperRel(userId, paperId);
         if (rel != null) {
             if (StringUtils.hasText(aliasTitle) && !aliasTitle.equals(rel.getAliasTitle())) {
                 rel.setAliasTitle(aliasTitle);
@@ -549,7 +731,11 @@ public class PaperService {
             }
             return rel;
         }
-        rel = new UserPaperRel();
+        return insertNewUserPaperRel(userId, paperId, aliasTitle, now);
+    }
+
+    private UserPaperRel insertNewUserPaperRel(Long userId, String paperId, String aliasTitle, LocalDateTime now) {
+        UserPaperRel rel = new UserPaperRel();
         rel.setUserId(userId);
         rel.setPaperId(paperId);
         rel.setAliasTitle(aliasTitle);

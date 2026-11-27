@@ -10,11 +10,13 @@ import com.workbench.config.MyBatisConfig;
 import com.workbench.config.SecurityConfig;
 import com.workbench.dto.AuthLoginResp;
 import com.workbench.dto.CaptchaResp;
+import com.workbench.dto.ForgotPasswordSendCodeResp;
 import com.workbench.dto.IssuedTokenPair;
 import com.workbench.dto.UsageSummaryResp;
 import com.workbench.dto.UserProfileResp;
 import com.workbench.service.AuthService;
 import com.workbench.service.CaptchaService;
+import com.workbench.service.PasswordResetService;
 import com.workbench.service.RefreshTokenService;
 import com.workbench.service.UsageService;
 import org.junit.jupiter.api.Test;
@@ -88,6 +90,9 @@ class AuthAndSecurityWebTest {
     private RefreshTokenService refreshTokenService;
 
     @MockBean
+    private PasswordResetService passwordResetService;
+
+    @MockBean
     private UsageService usageService;
 
     @Test
@@ -103,6 +108,12 @@ class AuthAndSecurityWebTest {
         mockMvc.perform(post("/api/v1/auth/change-password")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"oldPassword\":\"OldPass@1\",\"newPassword\":\"NewPass@2\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+
+        mockMvc.perform(post("/api/v1/auth/update-email")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"OldPass@1\",\"newEmail\":\"new@lab.org\"}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(401));
 
@@ -175,6 +186,26 @@ class AuthAndSecurityWebTest {
         mockMvc.perform(post("/api/v1/auth/logout"))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("Max-Age=0")));
+
+        when(passwordResetService.sendResetCode(any(), any(), any())).thenReturn(
+                ForgotPasswordSendCodeResp.builder()
+                        .message("如果该账号存在且已绑定邮箱，6 位验证码已发送至对应邮箱")
+                        .cooldownSeconds(60)
+                        .expiresInSeconds(600)
+                        .build()
+        );
+        mockMvc.perform(post("/api/v1/auth/forgot-password/send-code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"researcher\",\"captchaId\":\"cap_1\",\"captchaCode\":\"Ab3d\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.cooldownSeconds").value(60));
+
+        mockMvc.perform(post("/api/v1/auth/forgot-password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"identifier\":\"researcher\",\"code\":\"123456\",\"newPassword\":\"NewPass@2027\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
     }
 
     @Test
@@ -217,5 +248,16 @@ class AuthAndSecurityWebTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total_calls").value(5))
                 .andExpect(jsonPath("$.data.total_tokens").value(12000));
+
+        when(authService.updateEmail(eq(7L), any(), any(), any())).thenReturn(
+                UserProfileResp.builder().id(7L).username("alice").email("alice@lab.org").role("USER").status(1).build()
+        );
+        mockMvc.perform(post("/api/v1/auth/update-email")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPassword\":\"StrongPass@1\",\"newEmail\":\"alice@lab.org\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.email").value("alice@lab.org"));
     }
 }

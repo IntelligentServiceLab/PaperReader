@@ -26,7 +26,22 @@ public class AuthProperties {
 
     private int lockMinutes = 15;
 
+    private int passwordResetCodeExpireSeconds = 600;
+
+    private int passwordResetResendCooldownSeconds = 60;
+
+    private int passwordResetMaxAttempts = 5;
+
+    private MailProperties mail = new MailProperties();
+
     public long getRefreshExpirationSeconds() {
         return refreshExpirationDays * 86400L;
+    }
+
+    @Data
+    public static class MailProperties {
+        private boolean enabled = false;
+        private String from = "";
+        private boolean devLogFallback = true;
     }
 }

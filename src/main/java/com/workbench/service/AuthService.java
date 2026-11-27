@@ -7,6 +7,7 @@ import com.workbench.dto.ChangePasswordRequest;
 import com.workbench.dto.IssuedTokenPair;
 import com.workbench.dto.LoginRequest;
 import com.workbench.dto.RegisterRequest;
+import com.workbench.dto.UpdateEmailRequest;
 import com.workbench.dto.UserProfileResp;
 import com.workbench.entity.SysUser;
 import com.workbench.mapper.SysUserMapper;
@@ -19,6 +20,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Locale;
 
 /**
  * 企业级用户认证服务：图形验证码、密码策略、用户名/邮箱登录、防爆破锁定、双令牌轮换与改密吊销。
@@ -87,14 +89,17 @@ public class AuthService {
             throw BizException.conflict("用户名已存在: " + username);
         }
 
-        String email = StringUtils.hasText(request.getEmail()) ? request.getEmail().trim() : null;
-        if (email != null) {
-            SysUser existingByEmail = sysUserMapper.selectOne(
-                    Wrappers.<SysUser>lambdaQuery().eq(SysUser::getEmail, email)
-            );
-            if (existingByEmail != null) {
-                throw BizException.conflict("邮箱已被注册: " + email);
-            }
+        String email = StringUtils.hasText(request.getEmail())
+                ? request.getEmail().trim().toLowerCase(Locale.ROOT)
+                : null;
+        if (email == null) {
+            throw BizException.badRequest("邮箱不能为空");
+        }
+        SysUser existingByEmail = sysUserMapper.selectOne(
+                Wrappers.<SysUser>lambdaQuery().eq(SysUser::getEmail, email)
+        );
+        if (existingByEmail != null) {
+            throw BizException.conflict("邮箱已被注册: " + email);
         }
 
         LocalDateTime now = LocalDateTime.now(clock);
@@ -128,7 +133,7 @@ public class AuthService {
                 Wrappers.<SysUser>lambdaQuery()
                         .eq(SysUser::getUsername, identifier)
                         .or()
-                        .eq(SysUser::getEmail, identifier)
+                        .eq(SysUser::getEmail, identifier.toLowerCase(Locale.ROOT))
         );
 
         if (user != null && user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
@@ -203,11 +208,50 @@ public class AuthService {
         return pair;
     }
 
+    @Transactional(rollbackFor = Exception.class, noRollbackFor = BizException.class)
+    public UserProfileResp updateEmail(Long userId,
+                                       UpdateEmailRequest request,
+                                       String clientIp,
+                                       String userAgent) {
+        SysUser user = sysUserMapper.selectById(userId);
+        if (user == null) {
+            throw BizException.notFound("用户不存在");
+        }
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPasswordHash())) {
+            authAuditService.record(userId, user.getUsername(), "EMAIL_UPDATE", false,
+                    "修改邮箱失败：当前密码错误", clientIp, userAgent);
+            throw BizException.badRequest("当前密码错误");
+        }
+
+        String newEmail = request.getNewEmail().trim().toLowerCase(Locale.ROOT);
+        SysUser existingByEmail = sysUserMapper.selectOne(
+                Wrappers.<SysUser>lambdaQuery()
+                        .eq(SysUser::getEmail, newEmail)
+                        .ne(SysUser::getId, userId)
+        );
+        if (existingByEmail != null) {
+            throw BizException.conflict("邮箱已被其他账号使用: " + newEmail);
+        }
+
+        LocalDateTime now = LocalDateTime.now(clock);
+        user.setEmail(newEmail);
+        user.setUpdatedAt(now);
+        sysUserMapper.updateById(user);
+
+        authAuditService.record(userId, user.getUsername(), "EMAIL_UPDATE", true,
+                "绑定/修改邮箱成功: " + newEmail, clientIp, userAgent);
+        return toUserProfileResp(user);
+    }
+
     public UserProfileResp getUserProfile(Long userId) {
         SysUser user = sysUserMapper.selectById(userId);
         if (user == null) {
             throw BizException.notFound("用户不存在");
         }
+        return toUserProfileResp(user);
+    }
+
+    private UserProfileResp toUserProfileResp(SysUser user) {
         return UserProfileResp.builder()
                 .id(user.getId())
                 .username(user.getUsername())

@@ -8,6 +8,8 @@ import com.workbench.dto.ChangePasswordRequest;
 import com.workbench.dto.IssuedTokenPair;
 import com.workbench.dto.LoginRequest;
 import com.workbench.dto.RegisterRequest;
+import com.workbench.dto.UpdateEmailRequest;
+import com.workbench.dto.UserProfileResp;
 import com.workbench.entity.SysRefreshToken;
 import com.workbench.entity.SysUser;
 import com.workbench.mapper.SysRefreshTokenMapper;
@@ -183,5 +185,56 @@ class AuthServiceTest {
         verify(sysRefreshTokenMapper, times(1)).insert(any(SysRefreshToken.class));
         verify(authAuditService).record(
                 any(), eq("new_user-1"), eq("REGISTER"), eq(true), any(), eq("127.0.0.1"), eq("Firefox"));
+    }
+
+    @Test
+    void registerRejectsMissingEmail() {
+        CaptchaService.GeneratedCaptcha captcha = captchaService.generateInternal();
+        RegisterRequest req = new RegisterRequest();
+        req.setUsername("no_email_user");
+        req.setEmail("   ");
+        req.setPassword("ValidPass@99");
+        req.setCaptchaId(captcha.resp.getCaptchaId());
+        req.setCaptchaCode(captcha.rawCode);
+
+        when(sysUserMapper.selectOne(any())).thenReturn(null);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> authService.register(req, "127.0.0.1", "Firefox"));
+        assertEquals(400, ex.getCode());
+    }
+
+    @Test
+    void updateEmailVerifiesPasswordChecksConflictAndNormalizesEmail() {
+        SysUser user = new SysUser();
+        user.setId(15L);
+        user.setUsername("eve");
+        user.setEmail("eve_old@lab.org");
+        user.setPasswordHash(passwordEncoder.encode("StrongPass@1"));
+        user.setRole("USER");
+        user.setStatus(1);
+
+        when(sysUserMapper.selectById(15L)).thenReturn(user);
+
+        UpdateEmailRequest wrongPwdReq = new UpdateEmailRequest();
+        wrongPwdReq.setCurrentPassword("WrongPass!1");
+        wrongPwdReq.setNewEmail("Eve.New@Lab.org");
+
+        BizException wrongPwdEx = assertThrows(BizException.class,
+                () -> authService.updateEmail(15L, wrongPwdReq, "127.0.0.1", "Edge"));
+        assertEquals(400, wrongPwdEx.getCode());
+
+        UpdateEmailRequest validReq = new UpdateEmailRequest();
+        validReq.setCurrentPassword("StrongPass@1");
+        validReq.setNewEmail("  Eve.New@Lab.org  ");
+
+        when(sysUserMapper.selectOne(any())).thenReturn(null);
+
+        UserProfileResp updated = authService.updateEmail(15L, validReq, "127.0.0.1", "Edge");
+        assertEquals("eve.new@lab.org", updated.getEmail());
+        assertEquals("eve.new@lab.org", user.getEmail());
+        verify(sysUserMapper).updateById(user);
+        verify(authAuditService).record(
+                eq(15L), eq("eve"), eq("EMAIL_UPDATE"), eq(true), any(), eq("127.0.0.1"), eq("Edge"));
     }
 }

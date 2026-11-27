@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
+import com.workbench.common.GlobalExceptionHandler;
 import com.workbench.config.AiProperties;
 import com.workbench.config.AuthUserPrincipal;
 import com.workbench.controller.ChatController;
 import com.workbench.dto.AskRequest;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.RegionPayloadDto;
 import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.PaperDoc;
@@ -54,6 +56,8 @@ class ChatProxyServiceSseTest {
     @Mock
     private AnnotationService annotationService;
     @Mock
+    private UserAiConfigService userAiConfigService;
+    @Mock
     private PythonAiClient pythonAiClient;
     @Mock
     private UserAnnotationAclMapper userAnnotationAclMapper;
@@ -72,13 +76,16 @@ class ChatProxyServiceSseTest {
         chatProxyService = new ChatProxyService(
                 paperService,
                 annotationService,
+                userAiConfigService,
                 pythonAiClient,
                 userAnnotationAclMapper,
                 aiUsageLedgerMapper,
                 objectMapper,
                 aiProperties
         );
-        mockMvc = MockMvcBuilders.standaloneSetup(new ChatController(chatProxyService)).build();
+        mockMvc = MockMvcBuilders.standaloneSetup(new ChatController(chatProxyService))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
     }
 
     @AfterEach
@@ -159,6 +166,12 @@ class ChatProxyServiceSseTest {
         PaperDoc readyDoc = new PaperDoc();
         readyDoc.setPaperId("paper-1");
         readyDoc.setParseStatus("READY");
+        DecryptedLlmConfig llmConfig = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.openai.com/v1")
+                .modelName("gpt-4o-mini")
+                .apiKey("sk-user-secret")
+                .build();
+        when(userAiConfigService.requireDecryptedLlmConfig(12L)).thenReturn(llmConfig);
         when(paperService.assertUserHasPaperDoc(12L, "paper-1")).thenReturn(readyDoc);
         when(userAnnotationAclMapper.selectOne(any())).thenReturn(null);
         when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
@@ -173,7 +186,7 @@ class ChatProxyServiceSseTest {
                 .data("{\"type\":\"done\",\"result\":{\"thread_id\":\"thr_1\",\"run_id\":\"run_1\",\"route\":\"chitchat\",\"stop_reason\":\"completed\",\"sent_images\":[],\"usage\":{\"duration_ms\":500,\"llm_calls\":1,\"prompt_tokens\":100,\"completion_tokens\":20,\"total_tokens\":120,\"cached_tokens\":0}}}")
                 .build();
 
-        when(pythonAiClient.streamAsk(eq("paper-1"), any()))
+        when(pythonAiClient.streamAsk(eq("paper-1"), any(), eq(llmConfig)))
                 .thenReturn(Flux.just(statusEv, tokenEv, doneEv));
 
         MvcResult mvcResult = mockMvc.perform(post("/api/v1/papers/paper-1/ask/stream")
@@ -207,6 +220,13 @@ class ChatProxyServiceSseTest {
 
     @Test
     void askStreamRejectsNonReadyPaperWithFriendlyConflictMessage() {
+        DecryptedLlmConfig llmConfig = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.openai.com/v1")
+                .modelName("gpt-4o-mini")
+                .apiKey("sk-user-secret")
+                .build();
+        when(userAiConfigService.requireDecryptedLlmConfig(12L)).thenReturn(llmConfig);
+
         PaperDoc processingDoc = new PaperDoc();
         processingDoc.setPaperId("paper-proc");
         processingDoc.setParseStatus("PROCESSING");
@@ -220,5 +240,27 @@ class ChatProxyServiceSseTest {
         assertEquals(409, ex.getCode());
         assertTrue(ex.getMessage().contains("后台解析"));
         verify(pythonAiClient, never()).streamAsk(any(), any());
+        verify(pythonAiClient, never()).streamAsk(any(), any(), any());
+    }
+
+    @Test
+    void askStreamRejectsUnconfiguredLlmKeyWith403() throws Exception {
+        AuthUserPrincipal principal = new AuthUserPrincipal(12L, "alice", "USER");
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, Collections.emptyList())
+        );
+
+        when(userAiConfigService.requireDecryptedLlmConfig(12L))
+                .thenThrow(BizException.forbidden("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能"));
+
+        MvcResult res = mockMvc.perform(post("/api/v1/papers/paper-1/ask/stream")
+                        .contentType("application/json")
+                        .content("{\"question\":\"你好\"}"))
+                .andExpect(status().isForbidden())
+                .andReturn();
+
+        String json = res.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(json.contains("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能"));
+        verify(pythonAiClient, never()).streamAsk(any(), any(), any());
     }
 }

@@ -17,6 +17,7 @@ public class RegisterRequest {
     @Size(min = 3, max = 32, message = "用户名长度需在 3 到 32 个字符之间")
     private String username;
 
+    @NotBlank(message = "邮箱不能为空")
     @Email(message = "邮箱格式不正确")
     @Size(max = 128, message = "邮箱长度不能超过 128 个字符")
     private String email;

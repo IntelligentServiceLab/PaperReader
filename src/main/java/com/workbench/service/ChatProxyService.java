@@ -9,6 +9,7 @@ import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
 import com.workbench.config.AiProperties;
 import com.workbench.dto.AskRequest;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.InterruptRequest;
 import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.PaperDoc;
@@ -46,6 +47,7 @@ public class ChatProxyService {
 
     private final PaperService paperService;
     private final AnnotationService annotationService;
+    private final UserAiConfigService userAiConfigService;
     private final PythonAiClient pythonAiClient;
     private final UserAnnotationAclMapper userAnnotationAclMapper;
     private final AiUsageLedgerMapper aiUsageLedgerMapper;
@@ -53,6 +55,7 @@ public class ChatProxyService {
     private final AiProperties aiProperties;
 
     public SseEmitter askStream(Long userId, String paperId, AskRequest request) {
+        DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
         validateAskPermissions(userId, paperId, request);
 
         SseEmitter emitter = new SseEmitter(aiProperties.getSseTimeoutMs()) {
@@ -65,7 +68,7 @@ public class ChatProxyService {
         };
         AtomicBoolean completed = new AtomicBoolean(false);
 
-        Disposable subscription = pythonAiClient.streamAsk(paperId, request)
+        Disposable subscription = pythonAiClient.streamAsk(paperId, request, llmConfig)
                 .subscribe(
                         sse -> onUpstreamSseEvent(userId, paperId, request, sse, emitter, completed),
                         err -> onUpstreamError(err, emitter, completed),
@@ -91,6 +94,9 @@ public class ChatProxyService {
 
     public void validateAskPermissions(Long userId, String paperId, AskRequest request) {
         PaperDoc doc = paperService.assertUserHasPaperDoc(userId, paperId);
+        if ("LOCAL_ONLY".equalsIgnoreCase(doc.getParseStatus())) {
+            throw BizException.conflict("该论文尚未开启 AI 解析，请先点击「开启 AI 解析」");
+        }
         if (!"READY".equalsIgnoreCase(doc.getParseStatus())) {
             throw BizException.conflict("论文正在后台解析与构建 AI 索引中，请待右侧进度完成后再提问");
         }

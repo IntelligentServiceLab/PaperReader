@@ -18,6 +18,20 @@ spring:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:paper_workbench}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:qwe123}
+  mail:
+    host: ${MAIL_HOST:smtp.qq.com}
+    port: ${MAIL_PORT:465}
+    username: ${MAIL_USERNAME:2215093517@qq.com}
+    password: ${MAIL_PASSWORD:gjdgefnajetbdhgg}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: ${MAIL_SMTP_AUTH:true}
+          starttls:
+            enable: ${MAIL_STARTTLS:true}
+          ssl:
+            enable: ${MAIL_SSL_ENABLE:false}
 
 mybatis-plus:
   configuration:
@@ -40,6 +54,13 @@ auth:
   captcha-expire-seconds: ${AUTH_CAPTCHA_EXPIRE_SECONDS:180}
   max-failed-login-attempts: ${AUTH_MAX_FAILED_LOGIN_ATTEMPTS:5}
   lock-minutes: ${AUTH_LOCK_MINUTES:15}
+  password-reset-code-expire-seconds: ${AUTH_RESET_CODE_EXPIRE_SECONDS:600}
+  password-reset-resend-cooldown-seconds: ${AUTH_RESET_RESEND_COOLDOWN_SECONDS:60}
+  password-reset-max-attempts: ${AUTH_RESET_MAX_ATTEMPTS:5}
+  mail:
+    enabled: ${AUTH_MAIL_ENABLED:false}
+    from: ${AUTH_MAIL_FROM:}
+    dev-log-fallback: ${AUTH_MAIL_DEV_LOG_FALLBACK:true}
 
 ai:
   python-base-url: ${AI_PYTHON_BASE_URL:http://127.0.0.1:8000}

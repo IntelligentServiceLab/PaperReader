@@ -2,6 +2,7 @@ package com.workbench.service;
 
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
+import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
@@ -25,6 +26,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -245,5 +248,49 @@ class AnnotationAclIsolationTest {
         assertEquals(0, ((List<Object>) threads.get("threads")).size());
         verify(pythonAiClient, never()).getPaperAnnotations(any());
         verify(pythonAiClient, never()).getPaperThreads(any());
+    }
+
+    @Test
+    void compactThreadRequiresLlmKeyAndForwardsConfig() {
+        UserAiConfigService userAiConfigService = mock(UserAiConfigService.class);
+        PaperService paperService = new PaperService(
+                paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, pythonAiClient);
+        AnnotationService annotationService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient, userAiConfigService);
+
+        UserAnnotationAcl acl = new UserAnnotationAcl();
+        acl.setUserId(1L);
+        acl.setPaperId("paper-1");
+        acl.setThreadId("thr_1");
+        PaperDoc doc = new PaperDoc();
+        doc.setPaperId("paper-1");
+        doc.setParseStatus("READY");
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(1L);
+        rel.setPaperId("paper-1");
+
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(acl);
+        when(paperDocMapper.selectOne(any())).thenReturn(doc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+        when(userAiConfigService.requireDecryptedLlmConfig(1L))
+                .thenThrow(BizException.forbidden("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能"));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> annotationService.compactThread(1L, "thr_1"));
+        assertEquals(403, ex.getCode());
+        verify(pythonAiClient, never()).compactThread(any(), any());
+
+        DecryptedLlmConfig llmConfig = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.openai.com/v1")
+                .modelName("gpt-4o-mini")
+                .apiKey("sk-compact-key")
+                .build();
+        doReturn(llmConfig).when(userAiConfigService).requireDecryptedLlmConfig(1L);
+        Map<String, Object> compactResp = Collections.singletonMap("compacted", true);
+        when(pythonAiClient.compactThread("thr_1", llmConfig)).thenReturn(compactResp);
+
+        Map<String, Object> res = annotationService.compactThread(1L, "thr_1");
+        assertEquals(true, res.get("compacted"));
+        verify(pythonAiClient).compactThread("thr_1", llmConfig);
     }
 }
