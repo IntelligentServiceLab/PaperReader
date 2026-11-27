@@ -330,6 +330,11 @@ export function WorkbenchPage() {
     setTheme((prev) => nextReaderTheme(prev));
   };
 
+  const clearCitationHighlight = useCallback(() => {
+    setActiveHighlights([]);
+    setActiveCitationId(null);
+  }, []);
+
   const selectPaper = useCallback(
     async (paperId: string, syncUrl = true) => {
       streamAbortRef.current?.abort();
@@ -343,8 +348,7 @@ export function WorkbenchPage() {
       setPendingRegion(null);
       setMessages([]);
       setLatestRun(null);
-      setActiveHighlights([]);
-      setActiveCitationId(null);
+      clearCitationHighlight();
       setHighlights([]);
       setPdfDoc(null);
       setSearchOpen(false);
@@ -372,7 +376,7 @@ export function WorkbenchPage() {
         setBannerError(err instanceof Error ? err.message : '加载论文元数据失败');
       }
     },
-    [navigate]
+    [navigate, clearCitationHighlight]
   );
 
   useEffect(() => {
@@ -603,8 +607,7 @@ export function WorkbenchPage() {
       setPendingRegion(null);
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
-      setActiveHighlights([]);
-      setActiveCitationId(null);
+      clearCitationHighlight();
       if (data.annotation?.pdf_page) {
         pdfRef.current?.scrollToHighlight(data.annotation.pdf_page, data.annotation.bbox);
       }
@@ -645,8 +648,7 @@ export function WorkbenchPage() {
         setPendingRegion(null);
         setMessages([]);
         setLatestRun(null);
-        setActiveHighlights([]);
-        setActiveCitationId(null);
+        clearCitationHighlight();
       }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '删除文档标签失败');
@@ -790,8 +792,7 @@ export function WorkbenchPage() {
       setPendingRegion(null);
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
-      setActiveHighlights([]);
-      setActiveCitationId(null);
+      clearCitationHighlight();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '打开全篇会话失败');
     }
@@ -804,8 +805,7 @@ export function WorkbenchPage() {
     setPendingRegion(null);
     setMessages([]);
     setLatestRun(null);
-    setActiveHighlights([]);
-    setActiveCitationId(null);
+    clearCitationHighlight();
   };
 
   const handleCompactThread = async () => {
@@ -820,7 +820,7 @@ export function WorkbenchPage() {
         {
           role: 'system',
           content: res.summary
-            ? `上下文纪元已压缩${epochLabel}：${res.summary}`
+            ? `**上下文纪元已压缩${epochLabel}**\n\n${res.summary}`
             : `上下文纪元已压缩${epochLabel}，已释放前序冗余图片与上下文。`,
         },
       ]);
@@ -879,8 +879,7 @@ export function WorkbenchPage() {
     setPendingRegion(region);
     setActiveAnnotationId(null);
     setActiveThreadId(null);
-    setActiveHighlights([]);
-    setActiveCitationId(null);
+    clearCitationHighlight();
     setChatFocusTrigger((v) => v + 1);
   };
 
@@ -923,6 +922,15 @@ export function WorkbenchPage() {
       pdfRef.current?.scrollToHighlight(firstPage, first?.bbox);
     }
   };
+
+  const handleFocusCitation = useCallback(() => {
+    if (!activeHighlights.length) return;
+    setHighlightVersion((v) => v + 1);
+    const first = activeHighlights[0];
+    if (first?.pdf_page) {
+      pdfRef.current?.scrollToHighlight(first.pdf_page, first.bbox);
+    }
+  }, [activeHighlights]);
 
   const sendQuestionInternal = async (
     question: string,
@@ -969,6 +977,7 @@ export function WorkbenchPage() {
 
     setBusy(true);
     setBannerError(null);
+    clearCitationHighlight();
     activeRunIdRef.current = null;
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
 
@@ -1116,8 +1125,7 @@ export function WorkbenchPage() {
     setPendingRegion(region);
     setMessages([]);
     setLatestRun(null);
-    setActiveHighlights([]);
-    setActiveCitationId(null);
+    clearCitationHighlight();
     void sendQuestionInternal(
       '请将我选中的这段内容准确翻译为中文，保留专业术语',
       region
@@ -1183,7 +1191,10 @@ export function WorkbenchPage() {
           }
           setSelectMode((v) => {
             const next = !v;
-            if (next) setTextBoxMode(false);
+            if (next) {
+              setTextBoxMode(false);
+              clearCitationHighlight();
+            }
             return next;
           });
         }}
@@ -1191,7 +1202,10 @@ export function WorkbenchPage() {
         onToggleTextBoxMode={() => {
           setTextBoxMode((v) => {
             const next = !v;
-            if (next) setSelectMode(false);
+            if (next) {
+              setSelectMode(false);
+              clearCitationHighlight();
+            }
             return next;
           });
         }}
@@ -1283,8 +1297,14 @@ export function WorkbenchPage() {
             activeCitationId={activeCitationId}
             highlightVersion={highlightVersion}
             searchOpen={searchOpen}
+            hasOpenModal={
+              uploadOpen || usageOpen || securityOpen || aiSettingsOpen || Boolean(previewImg)
+            }
             searchFocusTrigger={searchFocusTrigger}
             onCloseSearch={() => setSearchOpen(false)}
+            onClearCitation={clearCitationHighlight}
+            onClearActiveHighlight={() => setActiveHighlightId(null)}
+            onFocusCitation={handleFocusCitation}
             onTotalPagesChange={handleTotalPagesChange}
             onPdfDocChange={setPdfDoc}
             onCurrentPageChange={handleCurrentPageChange}

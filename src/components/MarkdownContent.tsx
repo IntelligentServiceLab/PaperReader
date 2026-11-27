@@ -8,6 +8,7 @@ interface MarkdownContentProps {
   content: string;
   citationTargets?: Record<string, CitationTarget>;
   onCitationClick?: (target: CitationTarget, citationId: string) => void;
+  className?: string;
 }
 
 function escapeHtml(str: string): string {
@@ -71,6 +72,7 @@ export function MarkdownContent({
   content,
   citationTargets,
   onCitationClick,
+  className,
 }: MarkdownContentProps) {
   const html = useMemo(() => {
     const raw = content || '';
@@ -128,7 +130,7 @@ export function MarkdownContent({
 
   return (
     <div
-      className="markdown-body"
+      className={className ? `markdown-body ${className}` : 'markdown-body'}
       onClick={handleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />

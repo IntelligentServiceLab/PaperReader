@@ -3,45 +3,31 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
-  BarChart3,
   BookOpen,
   CheckCircle2,
   FileUp,
-  KeyRound,
   Loader2,
-  LogOut,
-  Moon,
   Search,
-  Shield,
-  Sun,
-  SunMedium,
   X,
 } from 'lucide-react';
-import { fetchAiConfigApi } from '../api/aiConfig';
 import {
   fetchPaperStatusApi,
   listPapersApi,
   removePaperApi,
   togglePaperCompletedApi,
 } from '../api/papers';
-import { AccountSecurityModal } from '../components/AccountSecurityModal';
-import { AiSettingsModal } from '../components/AiSettingsModal';
 import { PaperCard } from '../components/PaperCard';
+import { PortalHeader } from '../components/PortalHeader';
 import { RenamePaperModal } from '../components/RenamePaperModal';
 import { UploadPaperModal } from '../components/UploadPaperModal';
-import { UsageModal } from '../components/UsageModal';
-import { useAuth } from '../context/AuthContext';
 import type {
-  AiConfigStatus,
   PaperItem,
   PaperStatusResponse,
   ReaderTheme,
 } from '../types/workbench';
 import {
   applyStoredTheme,
-  nextReaderTheme,
   readStoredTheme,
-  THEME_META,
 } from '../utils/theme';
 
 type ShelfFilter = 'all' | 'reading' | 'completed' | 'processing';
@@ -70,7 +56,6 @@ function isPaperReading(p: PaperItem): boolean {
 export function LibraryPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, signOut, signOutAll } = useAuth();
 
   const [theme, setTheme] = useState<ReaderTheme>(() => readStoredTheme());
   const [papers, setPapers] = useState<PaperItem[]>([]);
@@ -84,11 +69,6 @@ export function LibraryPage() {
   const [renameTarget, setRenameTarget] = useState<PaperItem | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [usageOpen, setUsageOpen] = useState(false);
-  const [securityOpen, setSecurityOpen] = useState(false);
-  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
-  const [aiConfig, setAiConfig] = useState<AiConfigStatus | null>(null);
-  const [loggingOut, setLoggingOut] = useState(false);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [readyToast, setReadyToast] = useState<{ paperId: string; title: string } | null>(null);
@@ -119,11 +99,6 @@ export function LibraryPage() {
 
   useEffect(() => {
     void loadPapers(true);
-    fetchAiConfigApi()
-      .then((cfg) => setAiConfig(cfg))
-      .catch(() => {
-        // Ignore silent fetch error on library load
-      });
   }, [loadPapers]);
 
   // Background poll every 2.5s while any paper is PROCESSING / PENDING
@@ -276,40 +251,13 @@ export function LibraryPage() {
     navigate(`/reader/${encodeURIComponent(paperId)}`);
   };
 
-  const handleLogout = async () => {
-    if (loggingOut) return;
-    setLoggingOut(true);
-    try {
-      await signOut();
-      navigate('/login', { replace: true });
-    } finally {
-      setLoggingOut(false);
-    }
-  };
-
-  const handleLogoutAll = async () => {
-    await signOutAll();
-    setSecurityOpen(false);
-    navigate('/login', { replace: true });
-  };
-
-  const userInitial = user?.username ? user.username.slice(0, 1).toUpperCase() : 'U';
-  const themeMeta = THEME_META[theme];
-
   return (
     <div className="themed-shell min-h-screen bg-[#F8F7F4] text-[#1F2328] flex flex-col">
-      {/* Frosted iOS Top Navbar */}
-      <header className="ios-glass-bar h-14 px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0 shadow-2xs">
-            <BookOpen className="w-4.5 h-4.5" />
-          </div>
-          <span className="text-[16px] font-semibold tracking-tight text-[#1F2328] shrink-0">
-            Paper Reader
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
+      <PortalHeader
+        activeSection="library"
+        theme={theme}
+        onThemeChange={setTheme}
+        extraActions={
           <button
             type="button"
             onClick={() => setUploadOpen(true)}
@@ -318,76 +266,8 @@ export function LibraryPage() {
             <FileUp className="w-3.5 h-3.5" />
             <span>上传 PDF</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setTheme((prev) => nextReaderTheme(prev))}
-            title={themeMeta.nextHint}
-            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {theme === 'paper' ? (
-              <Sun className="w-3.5 h-3.5 text-[#D97706]" />
-            ) : theme === 'sepia' ? (
-              <SunMedium className="w-3.5 h-3.5 text-[#B45309]" />
-            ) : (
-              <Moon className="w-3.5 h-3.5 text-[#F59E0B]" />
-            )}
-            <span>{themeMeta.label}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAiSettingsOpen(true)}
-            title="配置个人 LLM API Key 与 MinerU Token"
-            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>AI 配置</span>
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                aiConfig?.llm_configured ? 'bg-[#2E9E5B]' : 'bg-[#D97706]'
-              }`}
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setUsageOpen(true)}
-            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <BarChart3 className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>AI 用量</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSecurityOpen(true)}
-            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Shield className="w-3.5 h-3.5 text-[#B45309]" />
-            <span>账号安全</span>
-          </button>
-
-          {user?.username && (
-            <div className="h-8.5 pl-1.5 pr-3 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] inline-flex items-center gap-2 max-w-[140px]">
-              <span className="w-5.5 h-5.5 rounded-full bg-[#D97706] text-white text-[11px] font-semibold flex items-center justify-center shrink-0">
-                {userInitial}
-              </span>
-              <span className="text-[12.5px] text-[#1F2328] truncate">{user.username}</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            disabled={loggingOut}
-            className="ios-press h-8.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#DC2626] disabled:opacity-50 text-[12px] text-[#57606A] inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{loggingOut ? '退出中' : '退出'}</span>
-          </button>
-        </div>
-      </header>
+        }
+      />
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-6 py-7 space-y-6">
@@ -556,19 +436,6 @@ export function LibraryPage() {
             prev.map((p) => (p.paper_id === updated.paper_id ? updated : p))
           );
         }}
-      />
-      <UsageModal open={usageOpen} onClose={() => setUsageOpen(false)} />
-      <AiSettingsModal
-        open={aiSettingsOpen}
-        initialConfig={aiConfig}
-        onClose={() => setAiSettingsOpen(false)}
-        onSaved={(cfg) => setAiConfig(cfg)}
-      />
-      <AccountSecurityModal
-        open={securityOpen}
-        username={user?.username}
-        onClose={() => setSecurityOpen(false)}
-        onLogoutAll={handleLogoutAll}
       />
 
       {/* Top-Left Toasts */}

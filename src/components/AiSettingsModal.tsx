@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  RefreshCw,
   Sparkles,
   Trash2,
   Wifi,
@@ -14,6 +16,7 @@ import {
 import {
   deleteAiConfigApi,
   fetchAiConfigApi,
+  fetchProviderModelsApi,
   saveAiConfigApi,
   testAiConfigApi,
 } from '../api/aiConfig';
@@ -40,29 +43,29 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     id: 'aliyun-bailian',
     label: '阿里云百炼',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-vl-max',
-    modelPlaceholder: '例如 qwen-vl-max / qwen2.5-vl-72b-instruct',
+    defaultModel: 'qwen3-vl-plus',
+    modelPlaceholder: '例如 qwen3-vl-plus / qwen-vl-max-latest',
   },
   {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    modelPlaceholder: '例如 deepseek-chat / deepseek-vl2',
+    defaultModel: 'deepseek-flash',
+    modelPlaceholder: '例如 deepseek-flash / deepseek-v4-pro',
   },
   {
     id: 'openai',
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    modelPlaceholder: '例如 gpt-4o / gpt-4.1',
+    defaultModel: 'gpt-6.2-sol',
+    modelPlaceholder: '例如 gpt-6.2-sol / gpt-6.2-astra',
   },
   {
     id: 'siliconflow',
     label: '硅基流动',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
-    modelPlaceholder: '例如 Qwen/Qwen2.5-VL-72B-Instruct',
+    defaultModel: 'Qwen/Qwen3-VL-32B-Instruct',
+    modelPlaceholder: '例如 Qwen/Qwen3-VL-32B-Instruct',
   },
   {
     id: 'custom',
@@ -72,6 +75,31 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     modelPlaceholder: '输入兼容 OpenAI 的视觉/多模态模型名称',
   },
 ] as const;
+
+const LEGACY_PRESET_MODELS = new Set([
+  'qwen-vl-max',
+  'deepseek-chat',
+  'gpt-4o',
+  'Qwen/Qwen2.5-VL-72B-Instruct',
+]);
+
+const MULTIMODAL_KEYWORDS = [
+  'vl',
+  'vision',
+  '4o',
+  'omni',
+  'qvq',
+  'gemini',
+  'glm-4v',
+  'gpt-5',
+  'gpt-6',
+  'deepseek-flash',
+];
+
+function isMultimodalModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return MULTIMODAL_KEYWORDS.some((kw) => lower.includes(kw));
+}
 
 function matchPresetId(providerName?: string | null, baseUrl?: string | null): string {
   const byName = PROVIDER_PRESETS.find((p) => p.id === providerName);
@@ -108,14 +136,30 @@ export function AiSettingsModal({
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestAiConfigResponse | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [modelsDropdownOpen, setModelsDropdownOpen] = useState(false);
+  const [filterModelsByInput, setFilterModelsByInput] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const modelDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  const clearFetchedModels = () => {
+    setFetchedModels([]);
+    setModelsDropdownOpen(false);
+    setFilterModelsByInput(false);
+    setModelsError(null);
+  };
 
   const hydrateForm = (cfg: AiConfigStatus | null) => {
     setConfig(cfg);
-    const matched = matchPresetId(cfg?.provider_name, cfg?.base_url);
+    const hasCustomSaved = Boolean(cfg?.llm_configured || cfg?.base_url || cfg?.model_name);
+    const matched = hasCustomSaved
+      ? matchPresetId(cfg?.provider_name, cfg?.base_url)
+      : 'aliyun-bailian';
     const preset = PROVIDER_PRESETS.find((p) => p.id === matched) ?? PROVIDER_PRESETS[0];
     setProviderId(matched);
     setBaseUrl(cfg?.base_url ?? preset.baseUrl);
@@ -124,6 +168,7 @@ export function AiSettingsModal({
     setMineruToken('');
     setClearMineruToken(false);
     setTestResult(null);
+    clearFetchedModels();
     setConfirmClearAll(false);
   };
 
@@ -155,30 +200,94 @@ export function AiSettingsModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !saving && !testing && !deletingAll) {
-        onClose();
+      if (ev.key === 'Escape') {
+        if (modelsDropdownOpen) {
+          setModelsDropdownOpen(false);
+          return;
+        }
+        if (!saving && !testing && !deletingAll) {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, testing, deletingAll, onClose]);
+  }, [open, modelsDropdownOpen, saving, testing, deletingAll, onClose]);
+
+  useEffect(() => {
+    if (!modelsDropdownOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(ev.target as Node)) {
+        setModelsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [modelsDropdownOpen]);
 
   if (!open) return null;
 
   const activePreset =
     PROVIDER_PRESETS.find((p) => p.id === providerId) ?? PROVIDER_PRESETS[4];
   const busy = saving || testing || deletingAll;
+  const hasUsableKey = Boolean(apiKey.trim() || config?.llm_configured);
+  const canFetchModels = Boolean(baseUrl.trim()) && hasUsableKey;
+
+  const filteredModels =
+    filterModelsByInput && modelName.trim()
+      ? fetchedModels.filter((m) => m.toLowerCase().includes(modelName.trim().toLowerCase()))
+      : fetchedModels;
 
   const handleSelectPreset = (preset: ProviderPreset) => {
     setProviderId(preset.id);
     setTestResult(null);
+    clearFetchedModels();
     if (preset.id !== 'custom') {
       setBaseUrl(preset.baseUrl);
+      const trimmedCurrent = modelName.trim();
       const isExistingDefault =
-        !modelName.trim() || PROVIDER_PRESETS.some((p) => p.defaultModel === modelName.trim());
+        !trimmedCurrent ||
+        PROVIDER_PRESETS.some((p) => p.defaultModel === trimmedCurrent) ||
+        LEGACY_PRESET_MODELS.has(trimmedCurrent);
       if (isExistingDefault) {
         setModelName(preset.defaultModel);
       }
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (busy || fetchingModels) return;
+    if (!baseUrl.trim()) {
+      setModelsError('请先填写 Base URL');
+      return;
+    }
+    if (!hasUsableKey) {
+      setModelsError('请先填写 API Key');
+      return;
+    }
+
+    setFetchingModels(true);
+    setModelsError(null);
+    try {
+      const models = await fetchProviderModelsApi({
+        base_url: baseUrl.trim(),
+        api_key: apiKey.trim() || undefined,
+      });
+      setFetchedModels(models);
+      setFilterModelsByInput(false);
+      if (models.length === 0) {
+        setModelsDropdownOpen(false);
+        setModelsError('服务商未返回可用模型');
+      } else {
+        setModelsDropdownOpen(true);
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '请求失败';
+      const cleanedMsg = rawMsg.replace(/^拉取模型列表失败[:：]\s*/, '').trim() || rawMsg;
+      setModelsError(cleanedMsg);
+      setModelsDropdownOpen(false);
+    } finally {
+      setFetchingModels(false);
     }
   };
 
@@ -215,7 +324,15 @@ export function AiSettingsModal({
 
     setTesting(true);
     try {
-      const res = await testAiConfigApi(buildPayload());
+      const testPayload: SaveAiConfigPayload = {
+        provider_name: providerId,
+        base_url: baseUrl.trim(),
+        model_name: modelName.trim(),
+      };
+      if (apiKey.trim()) {
+        testPayload.api_key = apiKey.trim();
+      }
+      const res = await testAiConfigApi(testPayload);
       setTestResult(res);
     } catch (err) {
       setTestResult({
@@ -390,29 +507,135 @@ export function AiSettingsModal({
                 onChange={(e) => {
                   setBaseUrl(e.target.value);
                   setTestResult(null);
+                  clearFetchedModels();
                 }}
                 placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1"
                 className="ios-input w-full h-9.5 px-3 text-[12.5px] font-mono bg-white"
               />
             </div>
 
-            {/* Model Name */}
-            <div className="space-y-1">
-              <label htmlFor="aiModelName" className="block text-[12px] font-medium text-[#57534E]">
-                模型名称（需支持视觉 / 多模态）
-              </label>
-              <input
-                id="aiModelName"
-                type="text"
-                disabled={busy}
-                value={modelName}
-                onChange={(e) => {
-                  setModelName(e.target.value);
-                  setTestResult(null);
-                }}
-                placeholder={activePreset.modelPlaceholder}
-                className="ios-input w-full h-9.5 px-3 text-[12.5px] font-mono bg-white"
-              />
+            {/* Model Name + Fetch Models Dropdown */}
+            <div className="space-y-1" ref={modelDropdownRef}>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="aiModelName" className="block text-[12px] font-medium text-[#57534E]">
+                  模型名称（需支持视觉 / 多模态）
+                </label>
+                {fetchedModels.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterModelsByInput(false);
+                      setModelsDropdownOpen((v) => !v);
+                    }}
+                    className="text-[11px] font-medium text-[#B45309] hover:underline cursor-pointer"
+                  >
+                    已拉取 {fetchedModels.length} 个模型{modelsDropdownOpen ? '（收起）' : '（展开）'}
+                  </button>
+                ) : !hasUsableKey ? (
+                  <span className="text-[11px] text-[#8C959F]">请先填写 API Key 再获取列表</span>
+                ) : null}
+              </div>
+
+              <div className="relative">
+                <div className="flex items-center gap-2">
+                  <input
+                    id="aiModelName"
+                    type="text"
+                    disabled={busy}
+                    value={modelName}
+                    onFocus={() => {
+                      if (fetchedModels.length > 0) {
+                        setFilterModelsByInput(false);
+                        setModelsDropdownOpen(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setModelName(e.target.value);
+                      setTestResult(null);
+                      if (fetchedModels.length > 0) {
+                        setFilterModelsByInput(true);
+                        setModelsDropdownOpen(true);
+                      }
+                    }}
+                    placeholder={activePreset.modelPlaceholder}
+                    className="ios-input flex-1 min-w-0 h-9.5 px-3 text-[12.5px] font-mono bg-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || fetchingModels || !canFetchModels}
+                    onClick={() => void handleFetchModels()}
+                    title={
+                      !baseUrl.trim()
+                        ? '请先填写 Base URL'
+                        : !hasUsableKey
+                          ? '请先填写 API Key'
+                          : '从服务商拉取可用模型列表'
+                    }
+                    className="ios-press shrink-0 h-9.5 px-3 rounded-[10px] border border-[#F59E0B]/45 bg-[#FFFBEB] hover:bg-[#FEF3C7] hover:border-[#D97706] disabled:opacity-45 disabled:hover:bg-[#FFFBEB] disabled:cursor-not-allowed text-[12px] font-medium text-[#B45309] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 text-[#D97706] ${
+                        fetchingModels ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>{fetchingModels ? '获取中…' : '获取模型'}</span>
+                  </button>
+                </div>
+
+                {modelsDropdownOpen && fetchedModels.length > 0 && (
+                  <div
+                    role="listbox"
+                    aria-label="可用模型列表"
+                    className="absolute left-0 right-0 top-full mt-1.5 z-20 bg-white/96 backdrop-blur-md border border-black/10 rounded-xl shadow-[0_12px_32px_-8px_rgba(28,25,23,0.18)] max-h-[220px] overflow-y-auto py-1"
+                  >
+                    {filteredModels.length === 0 ? (
+                      <div className="px-3 py-2.5 text-[12px] text-[#78716C] text-center">
+                        无匹配模型，可直接回车或保存使用「{modelName.trim()}」
+                      </div>
+                    ) : (
+                      filteredModels.map((item) => {
+                        const selected = item === modelName.trim();
+                        const multimodal = isMultimodalModel(item);
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onClick={() => {
+                              setModelName(item);
+                              setModelsDropdownOpen(false);
+                              setFilterModelsByInput(false);
+                              setTestResult(null);
+                            }}
+                            className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-[12px] transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-[#FFFBEB] text-[#92400E] font-medium'
+                                : 'text-[#1F2328] hover:bg-[#FAF8F4]'
+                            }`}
+                          >
+                            <span className="font-mono truncate flex items-center gap-1.5 min-w-0">
+                              {selected && <Check className="w-3.5 h-3.5 text-[#D97706] shrink-0" />}
+                              <span className="truncate">{item}</span>
+                            </span>
+                            {multimodal && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] border border-[#FDE68A]/80 text-[#B45309] text-[10px] font-medium">
+                                视觉
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {modelsError && (
+                <p className="text-[11.5px] text-[#B45309] leading-relaxed">
+                  获取失败：{modelsError}，仍可手动输入模型名称
+                </p>
+              )}
             </div>
 
             {/* API Key */}
@@ -483,7 +706,10 @@ export function AiSettingsModal({
                   ) : (
                     <AlertCircle className="w-3.5 h-3.5 text-[#DC2626]" />
                   )}
-                  <span className="truncate max-w-[260px]">
+                  <span
+                    title={!testResult.ok ? testResult.message : undefined}
+                    className="truncate max-w-[260px]"
+                  >
                     {testResult.ok
                       ? `${testResult.message || '连接成功'}${
                           typeof testResult.latency_ms === 'number'
@@ -505,14 +731,14 @@ export function AiSettingsModal({
                   MinerU 文档解析 Token
                 </span>
                 <span className="px-1.5 py-0.5 rounded-md bg-[#EFECE5] text-[#57606A] text-[10.5px] font-medium">
-                  选填 · 解锁无限篇解析
+                  选填
                 </span>
               </div>
 
               {hasPersonalMineru ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[11px] font-medium">
                   <CheckCircle2 className="w-3 h-3 text-[#2E9E5B]" />
-                  已配置个人 Token · 不限篇数
+                  已配置个人 Token
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] font-medium font-mono tabular-nums">
@@ -533,7 +759,7 @@ export function AiSettingsModal({
             )}
 
             <p className="text-[11.5px] text-[#57606A] leading-relaxed">
-              MinerU 官网每日免费 5000 页；全站已有论文秒传不消耗额度。
+              MinerU 官网每日免费 5000 页，配置个人 Token 后可直接调用您的个人账号额度解析新论文。
             </p>
 
             <div className="space-y-1.5">
@@ -573,7 +799,7 @@ export function AiSettingsModal({
                       ? '保存后将移除个人 MinerU Token'
                       : config?.mineru_token_masked
                         ? `${config.mineru_token_masked}（留空则保持不变）`
-                        : '可选，粘贴 MinerU API Token 解锁无限篇新解析'
+                        : '可选，粘贴个人 MinerU API Token'
                   }
                   className="ios-input w-full h-9.5 pl-3 pr-9 text-[12.5px] font-mono bg-white disabled:opacity-60"
                 />

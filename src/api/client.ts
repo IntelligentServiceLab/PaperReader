@@ -124,7 +124,8 @@ function shouldSkipAutoRefresh(url: string): boolean {
     url.startsWith('/api/v1/auth/login') ||
     url.startsWith('/api/v1/auth/register') ||
     url.startsWith('/api/v1/auth/captcha') ||
-    url.startsWith('/api/v1/auth/refresh')
+    url.startsWith('/api/v1/auth/refresh') ||
+    url.startsWith('/api/v1/auth/forgot-password/')
   );
 }
 
