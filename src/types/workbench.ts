@@ -356,3 +356,96 @@ export interface GroupPaperItem {
   created_at?: string;
   updated_at?: string;
 }
+
+export type TranslationViewMode = 'off' | 'split' | 'only';
+
+export type TranslationBlockType =
+  | 'title'
+  | 'text'
+  | 'equation'
+  | 'image'
+  | 'table'
+  | 'ref_text'
+  | (string & {});
+
+export type TranslationPageStatus = 'idle' | 'translating' | 'done' | 'error';
+
+export type TranslationBlockStatus =
+  | 'idle'
+  | 'pending'
+  | 'translating'
+  | 'done'
+  | 'error'
+  | 'skipped';
+
+export interface TranslationBlock {
+  block_id: string;
+  pdf_page: number;
+  bbox?: BBox | null;
+  block_type: TranslationBlockType;
+  text_level?: number | null;
+  source_text?: string | null;
+  translated_text?: string | null;
+  source_caption?: string | null;
+  translated_caption?: string | null;
+  html_body?: string | null;
+  translated_html?: string | null;
+  img_url?: string | null;
+  status?: TranslationBlockStatus;
+  error?: string | null;
+  order_idx?: number;
+}
+
+export interface TranslationPage {
+  pdf_page: number;
+  status: TranslationPageStatus;
+  error?: string | null;
+  blocks: TranslationBlock[];
+}
+
+export interface PaperTranslationState {
+  paper_id: string;
+  lang: string;
+  total_pages: number;
+  translated_pages?: number;
+  status?: string;
+  glossary: Record<string, string>;
+  pages: TranslationPage[];
+}
+
+export type TranslationSseEvent =
+  | {
+      type: 'glossary';
+      glossary: Record<string, string>;
+    }
+  | {
+      type: 'page_start';
+      pdf_page: number;
+      total_blocks?: number;
+    }
+  | {
+      type: 'block_done';
+      pdf_page: number;
+      block: TranslationBlock;
+    }
+  | {
+      type: 'page_done';
+      pdf_page: number;
+      page?: TranslationPage;
+    }
+  | {
+      type: 'page_error';
+      pdf_page: number;
+      message: string;
+    }
+  | {
+      type: 'done';
+      translated_pages?: number;
+      total_pages?: number;
+      status?: string;
+      message?: string;
+    }
+  | {
+      type: 'error';
+      message: string;
+    };

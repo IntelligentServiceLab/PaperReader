@@ -597,3 +597,57 @@
 .cite-chip:active {
   transform: translateY(0.5px);
 }
+
+/* Translated HTML tables rendered via DOMPurify inside PaperTranslationPane */
+.translation-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+}
+
+.translation-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-main);
+}
+
+.translation-table-wrap th,
+.translation-table-wrap td {
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  padding: 7px 10px;
+  min-width: 56px;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.translation-table-wrap .katex {
+  font-size: 0.94em;
+}
+
+.translation-table-wrap .katex-display {
+  margin: 4px 0;
+  overflow-x: auto;
+}
+
+.translation-table-wrap th:last-child,
+.translation-table-wrap td:last-child {
+  border-right: none;
+}
+
+.translation-table-wrap tr:last-child td {
+  border-bottom: none;
+}
+
+.translation-table-wrap thead th,
+.translation-table-wrap th {
+  background-color: var(--bg-subtle);
+  font-weight: 600;
+  color: var(--text-main);
+}

@@ -1,22 +1,14 @@
 import { useMemo, type MouseEvent } from 'react';
 import DOMPurify from 'dompurify';
-import katex from 'katex';
 import { marked } from 'marked';
 import type { CitationTarget } from '../types/workbench';
+import { escapeHtml, MATH_BLOCK_REGEX, renderLatexMatch } from '../utils/latex';
 
 interface MarkdownContentProps {
   content: string;
   citationTargets?: Record<string, CitationTarget>;
   onCitationClick?: (target: CitationTarget, citationId: string) => void;
   className?: string;
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function formatCitationTooltip(target: CitationTarget): string {
@@ -39,35 +31,6 @@ function formatCitationTooltip(target: CitationTarget): string {
   return `来源：${pageLabel} · ${kindLabel}（点击定位高亮）`;
 }
 
-function renderLatexMatch(rawMatch: string): string {
-  let displayMode = false;
-  let expr = rawMatch;
-
-  if (rawMatch.startsWith('$$') && rawMatch.endsWith('$$')) {
-    displayMode = true;
-    expr = rawMatch.slice(2, -2);
-  } else if (rawMatch.startsWith('\\[') && rawMatch.endsWith('\\]')) {
-    displayMode = true;
-    expr = rawMatch.slice(2, -2);
-  } else if (rawMatch.startsWith('\\(') && rawMatch.endsWith('\\)')) {
-    displayMode = false;
-    expr = rawMatch.slice(2, -2);
-  } else if (rawMatch.startsWith('$') && rawMatch.endsWith('$')) {
-    displayMode = false;
-    expr = rawMatch.slice(1, -1);
-  }
-
-  try {
-    return katex.renderToString(expr.trim(), {
-      displayMode,
-      throwOnError: false,
-      strict: false,
-    });
-  } catch {
-    return `<code>${escapeHtml(rawMatch)}</code>`;
-  }
-}
-
 export function MarkdownContent({
   content,
   citationTargets,
@@ -78,14 +41,11 @@ export function MarkdownContent({
     const raw = content || '';
     const mathBlocks: string[] = [];
 
-    let protectedText = raw.replace(
-      /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\n])+?\$)/g,
-      (match) => {
-        const idx = mathBlocks.length;
-        mathBlocks.push(match);
-        return `@@MATHBLOCK${idx}@@`;
-      }
-    );
+    let protectedText = raw.replace(MATH_BLOCK_REGEX, (match) => {
+      const idx = mathBlocks.length;
+      mathBlocks.push(match);
+      return `@@MATHBLOCK${idx}@@`;
+    });
 
     protectedText = protectedText.replace(/\[([ER]\d+)\]/g, (full, cid: string) => {
       if (citationTargets && citationTargets[cid]) {

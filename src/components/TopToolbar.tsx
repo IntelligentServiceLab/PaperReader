@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Languages,
   Loader2,
   LogOut,
   Maximize2,
@@ -27,9 +28,24 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { PaperItem, ReaderTheme, UserProfile } from '../types/workbench';
+import type {
+  PaperItem,
+  ReaderTheme,
+  TranslationViewMode,
+  UserProfile,
+} from '../types/workbench';
 
 const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] as const;
+
+const TRANSLATION_VIEW_OPTIONS: ReadonlyArray<{
+  key: TranslationViewMode;
+  label: string;
+  hint: string;
+}> = [
+  { key: 'off', label: '原文', hint: '仅显示 PDF 原文' },
+  { key: 'split', label: '中英对照', hint: '左侧原文 + 右侧逐块中文翻译' },
+  { key: 'only', label: '纯译文', hint: '仅阅读中文全文译文' },
+];
 
 interface TopToolbarProps {
   papers: PaperItem[];
@@ -60,6 +76,8 @@ interface TopToolbarProps {
   showAnnotations: boolean;
   onToggleShowAnnotations: () => void;
   onOpenSearch: () => void;
+  translationViewMode: TranslationViewMode;
+  onChangeTranslationViewMode: (mode: TranslationViewMode) => void;
   theme: ReaderTheme;
   onCycleTheme: () => void;
   aiConfigured?: boolean;
@@ -106,6 +124,8 @@ export function TopToolbar({
   showAnnotations,
   onToggleShowAnnotations,
   onOpenSearch,
+  translationViewMode,
+  onChangeTranslationViewMode,
   theme,
   onCycleTheme,
   aiConfigured = false,
@@ -482,6 +502,39 @@ export function TopToolbar({
         >
           <Search className="w-3.5 h-3.5" />
         </button>
+
+        {/* Full-Paper Translation View Switcher */}
+        <div
+          role="group"
+          aria-label="全文翻译视图"
+          className="ios-segment h-8 inline-flex items-center gap-0.5 shrink-0"
+        >
+          <span
+            title="全文翻译视图"
+            className="hidden xl:inline-flex items-center pl-1.5 pr-0.5 text-[#D97706]"
+          >
+            <Languages className="w-3.5 h-3.5" />
+          </span>
+          {TRANSLATION_VIEW_OPTIONS.map((opt) => {
+            const active = translationViewMode === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                disabled={!activePaperId}
+                onClick={() => onChangeTranslationViewMode(opt.key)}
+                title={opt.hint}
+                className={`h-6.5 px-2 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all ${
+                  active
+                    ? 'ios-segment-active text-[#B45309] font-semibold'
+                    : 'text-[#57606A] hover:text-[#1F2328]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Right: Theme + Usage + Security + User + Logout + AI Panel Toggle */}

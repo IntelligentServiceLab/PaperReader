@@ -25,10 +25,20 @@ import {
   updatePaperProgressApi,
 } from '../api/papers';
 import { streamAskPaperApi } from '../api/stream';
+import {
+  cancelTranslationApi,
+  fetchPaperTranslationApi,
+  retryTranslationBlockApi,
+  streamTranslateFullApi,
+} from '../api/translation';
 import { AccountSecurityModal } from '../components/AccountSecurityModal';
 import { AiSettingsModal } from '../components/AiSettingsModal';
 import { ImagePreviewModal } from '../components/ImagePreviewModal';
 import { LeftSidebar, type LeftTabKey } from '../components/LeftSidebar';
+import {
+  PaperTranslationPane,
+  type PaperTranslationPaneHandle,
+} from '../components/PaperTranslationPane';
 import { PdfWorkspace, type PdfWorkspaceHandle } from '../components/PdfWorkspace';
 import { RightChatPanel } from '../components/RightChatPanel';
 import { TopToolbar } from '../components/TopToolbar';
@@ -46,12 +56,17 @@ import type {
   HighlightColor,
   PaperItem,
   PaperStatusResponse,
+  PaperTranslationState,
   PdfHighlightItem,
   PendingRegion,
   ReaderTheme,
   RunMeta,
   ThreadItem,
   TocItem,
+  TranslationBlock,
+  TranslationPage,
+  TranslationSseEvent,
+  TranslationViewMode,
 } from '../types/workbench';
 import { exportPaperNotesMarkdown } from '../utils/exportNotes';
 import { mergeBBoxes } from '../utils/highlights';
@@ -66,7 +81,158 @@ const DEFAULT_RIGHT_WIDTH = 420;
 const LEFT_WIDTH_KEY = 'pr_left_width';
 const RIGHT_WIDTH_KEY = 'pr_right_width';
 const RIGHT_COLLAPSED_KEY = 'pr_right_collapsed';
+const TRANSLATION_VIEW_KEY = 'pr_translation_view_mode';
+const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
+const TRANSLATION_LANG = 'zh-CN';
 const ZOOM_STEPS = [0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0];
+
+function readStoredTranslationViewMode(): TranslationViewMode {
+  try {
+    const raw = localStorage.getItem(TRANSLATION_VIEW_KEY);
+    if (raw === 'split' || raw === 'only' || raw === 'off') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'off';
+}
+
+function readStoredSplitPct(): number {
+  try {
+    const raw = localStorage.getItem(TRANSLATION_SPLIT_KEY);
+    if (raw) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.min(70, Math.max(30, parsed));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 50;
+}
+
+function ensureTranslationPagesMap(pages: TranslationPage[]): Map<number, TranslationPage> {
+  const map = new Map<number, TranslationPage>();
+  for (const p of pages) {
+    map.set(p.pdf_page, p);
+  }
+  return map;
+}
+
+function upsertBlockInList(blocks: TranslationBlock[], incoming: TranslationBlock): TranslationBlock[] {
+  const idx = blocks.findIndex((b) => b.block_id === incoming.block_id);
+  if (idx >= 0) {
+    const next = [...blocks];
+    next[idx] = { ...next[idx], ...incoming };
+    return next;
+  }
+  const next = [...blocks, incoming];
+  if (next.some((b) => b.order_idx !== undefined)) {
+    next.sort((a, b) => (a.order_idx ?? Number.MAX_SAFE_INTEGER) - (b.order_idx ?? Number.MAX_SAFE_INTEGER));
+  }
+  return next;
+}
+
+function reduceTranslationEvent(
+  prev: PaperTranslationState | null,
+  event: TranslationSseEvent,
+  paperId: string,
+  fallbackTotalPages: number
+): PaperTranslationState {
+  const base: PaperTranslationState = prev ?? {
+    paper_id: paperId,
+    lang: TRANSLATION_LANG,
+    total_pages: fallbackTotalPages,
+    glossary: {},
+    pages: [],
+  };
+
+  const pageMap = ensureTranslationPagesMap(base.pages);
+
+  switch (event.type) {
+    case 'glossary':
+      return {
+        ...base,
+        glossary: { ...base.glossary, ...event.glossary },
+      };
+
+    case 'page_start': {
+      const existing = pageMap.get(event.pdf_page);
+      pageMap.set(event.pdf_page, {
+        pdf_page: event.pdf_page,
+        status: 'translating',
+        error: null,
+        blocks: existing?.blocks ?? [],
+      });
+      break;
+    }
+
+    case 'block_done': {
+      const pageNum = event.block.pdf_page || event.pdf_page;
+      const existing = pageMap.get(pageNum);
+      const nextBlocks = upsertBlockInList(existing?.blocks ?? [], event.block);
+      pageMap.set(pageNum, {
+        pdf_page: pageNum,
+        status: existing?.status === 'done' ? 'done' : 'translating',
+        error: existing?.error ?? null,
+        blocks: nextBlocks,
+      });
+      break;
+    }
+
+    case 'page_done': {
+      const existing = pageMap.get(event.pdf_page);
+      const blocks =
+        event.page?.blocks && event.page.blocks.length > 0
+          ? event.page.blocks
+          : existing?.blocks ?? [];
+      pageMap.set(event.pdf_page, {
+        pdf_page: event.pdf_page,
+        status: 'done',
+        error: null,
+        blocks,
+      });
+      break;
+    }
+
+    case 'page_error': {
+      const existing = pageMap.get(event.pdf_page);
+      pageMap.set(event.pdf_page, {
+        pdf_page: event.pdf_page,
+        status: 'error',
+        error: event.message,
+        blocks: existing?.blocks ?? [],
+      });
+      break;
+    }
+
+    case 'done': {
+      const sorted = Array.from(pageMap.values()).sort((a, b) => a.pdf_page - b.pdf_page);
+      const doneCount = sorted.filter((p) => p.status === 'done').length;
+      return {
+        ...base,
+        total_pages: Math.max(base.total_pages, event.total_pages ?? 0, fallbackTotalPages),
+        translated_pages: event.translated_pages ?? doneCount,
+        status: event.status ?? 'done',
+        pages: sorted,
+      };
+    }
+
+    default:
+      return base;
+  }
+
+  const nextPages = Array.from(pageMap.values()).sort((a, b) => a.pdf_page - b.pdf_page);
+  const doneCount = nextPages.filter((p) => p.status === 'done').length;
+  return {
+    ...base,
+    total_pages: Math.max(base.total_pages, fallbackTotalPages),
+    translated_pages: doneCount,
+    pages: nextPages,
+  };
+}
 
 function readStoredRightCollapsed(): boolean {
   try {
@@ -120,7 +286,13 @@ export function WorkbenchPage() {
   const { paperId: routePaperId } = useParams<{ paperId?: string }>();
   const { user, signOut, signOutAll } = useAuth();
   const pdfRef = useRef<PdfWorkspaceHandle | null>(null);
+  const translationPaneRef = useRef<PaperTranslationPaneHandle | null>(null);
+  const centerSplitAreaRef = useRef<HTMLDivElement | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const fetchTransAbortRef = useRef<AbortController | null>(null);
+  const fullTransAbortRef = useRef<AbortController | null>(null);
+  const syncLockUntilRef = useRef<number>(0);
+  const initialSplitFitPaperRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
 
   const [theme, setTheme] = useState<ReaderTheme>(() => readStoredTheme());
@@ -192,6 +364,19 @@ export function WorkbenchPage() {
   const [previewImg, setPreviewImg] = useState<{ src: string; caption: string } | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [paperIngestStatus, setPaperIngestStatus] = useState<PaperStatusResponse | null>(null);
+
+  const [translationViewMode, setTranslationViewMode] = useState<TranslationViewMode>(() =>
+    readStoredTranslationViewMode()
+  );
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(() => readStoredSplitPct());
+  const [syncScroll, setSyncScroll] = useState(true);
+  const [translation, setTranslation] = useState<PaperTranslationState | null>(null);
+  const [translationLoadedForPaperId, setTranslationLoadedForPaperId] = useState<string | null>(null);
+  const [translationLoadingInitial, setTranslationLoadingInitial] = useState(false);
+  const [translationLoadError, setTranslationLoadError] = useState<string | null>(null);
+  const [isFullTranslating, setIsFullTranslating] = useState(false);
+  const [retryingBlockIds, setRetryingBlockIds] = useState<Set<string>>(() => new Set());
+  const [activeTransBlockId, setActiveTransBlockId] = useState<string | null>(null);
 
   const activePaper = papers.find((p) => p.paper_id === activePaperId) ?? null;
   const activeAnnotation =
@@ -333,11 +518,20 @@ export function WorkbenchPage() {
   const clearCitationHighlight = useCallback(() => {
     setActiveHighlights([]);
     setActiveCitationId(null);
+    setActiveTransBlockId(null);
+  }, []);
+
+  const abortTranslationStreams = useCallback(() => {
+    fetchTransAbortRef.current?.abort();
+    fetchTransAbortRef.current = null;
+    fullTransAbortRef.current?.abort();
+    fullTransAbortRef.current = null;
   }, []);
 
   const selectPaper = useCallback(
     async (paperId: string, syncUrl = true) => {
       streamAbortRef.current?.abort();
+      abortTranslationStreams();
       activeRunIdRef.current = null;
       setBannerError(null);
       setPaperIngestStatus(null);
@@ -356,6 +550,12 @@ export function WorkbenchPage() {
       totalPagesRef.current = 0;
       setCurrentPage(1);
       currentPageRef.current = 1;
+      setTranslation(null);
+      setTranslationLoadedForPaperId(null);
+      setTranslationLoadError(null);
+      setIsFullTranslating(false);
+      setRetryingBlockIds(new Set());
+      setActiveTransBlockId(null);
 
       if (syncUrl) {
         navigate(`/reader/${encodeURIComponent(paperId)}`, { replace: true });
@@ -376,7 +576,7 @@ export function WorkbenchPage() {
         setBannerError(err instanceof Error ? err.message : '加载论文元数据失败');
       }
     },
-    [navigate, clearCitationHighlight]
+    [navigate, clearCitationHighlight, abortTranslationStreams]
   );
 
   useEffect(() => {
@@ -414,6 +614,7 @@ export function WorkbenchPage() {
     return () => {
       cancelled = true;
       streamAbortRef.current?.abort();
+      abortTranslationStreams();
     };
     // Initial paper shelf fetch & route reconciliation
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1139,6 +1340,303 @@ export function WorkbenchPage() {
     }
   };
 
+  const applyTranslationEvent = useCallback(
+    (paperId: string, event: TranslationSseEvent) => {
+      setTranslation((prev) =>
+        reduceTranslationEvent(prev, event, paperId, totalPagesRef.current)
+      );
+    },
+    []
+  );
+
+  // Load persisted translation immediately when entering translation view or switching papers
+  useEffect(() => {
+    if (!activePaperId || activeParseStatus !== 'READY' || translationViewMode === 'off') {
+      return;
+    }
+    if (translationLoadedForPaperId === activePaperId) {
+      return;
+    }
+
+    fetchTransAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchTransAbortRef.current = controller;
+    const targetPaperId = activePaperId;
+    setTranslationLoadingInitial(true);
+    setTranslationLoadError(null);
+
+    fetchPaperTranslationApi(targetPaperId, TRANSLATION_LANG, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+        setTranslation(res);
+        setTranslationLoadedForPaperId(targetPaperId);
+        if (currentPageRef.current > 1) {
+          window.requestAnimationFrame(() => {
+            translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+          });
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+        setTranslationLoadError(err instanceof Error ? err.message : '加载译文缓存失败');
+        setTranslationLoadedForPaperId(targetPaperId);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && activePaperIdRef.current === targetPaperId) {
+          setTranslationLoadingInitial(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activePaperId, activeParseStatus, translationViewMode, translationLoadedForPaperId]);
+
+  // Fit PDF width or collapse AI panel cleanly on initial load when page refreshes in split / only mode
+  useEffect(() => {
+    if (
+      translationViewMode === 'off' ||
+      !activePaperId ||
+      !pdfDoc ||
+      initialSplitFitPaperRef.current === activePaperId
+    ) {
+      return;
+    }
+    initialSplitFitPaperRef.current = activePaperId;
+    updateRightCollapsed(true);
+    if (translationViewMode === 'split') {
+      const timer = window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+      }, 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [translationViewMode, activePaperId, pdfDoc, updateRightCollapsed]);
+
+  // Left -> Right synchronized smooth scroll with 450ms lock
+  useEffect(() => {
+    if (!syncScroll || translationViewMode !== 'split' || !activePaperId) return;
+    if (Date.now() < syncLockUntilRef.current) return;
+    syncLockUntilRef.current = Date.now() + 450;
+    translationPaneRef.current?.scrollToPage(currentPage, true);
+  }, [currentPage, syncScroll, translationViewMode, activePaperId]);
+
+  const handleJumpToPage = useCallback(
+    (page: number) => {
+      if (translationViewMode === 'only') {
+        setCurrentPage(page);
+        currentPageRef.current = page;
+        translationPaneRef.current?.scrollToPage(page, true);
+        return;
+      }
+      pdfRef.current?.scrollToPage(page, true);
+    },
+    [translationViewMode]
+  );
+
+  const handleChangeTranslationViewMode = (nextMode: TranslationViewMode) => {
+    if (nextMode === translationViewMode) return;
+    const prevMode = translationViewMode;
+    setTranslationViewMode(nextMode);
+    try {
+      localStorage.setItem(TRANSLATION_VIEW_KEY, nextMode);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (nextMode === 'only') {
+      updateRightCollapsed(true);
+      window.setTimeout(() => {
+        translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+      }, 70);
+      return;
+    }
+
+    if (nextMode === 'split') {
+      if (activePaperId) {
+        initialSplitFitPaperRef.current = activePaperId;
+      }
+      updateRightCollapsed(true);
+      syncLockUntilRef.current = Date.now() + 700;
+      window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+        if (prevMode === 'only') {
+          pdfRef.current?.scrollToPage(currentPageRef.current, false);
+        }
+        if (syncScroll) {
+          translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+        }
+      }, 70);
+      return;
+    }
+
+    if (nextMode === 'off' && prevMode === 'only') {
+      window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+        pdfRef.current?.scrollToPage(currentPageRef.current, false);
+      }, 70);
+    }
+  };
+
+  const handleTranslateFull = async () => {
+    if (!activePaperId || isFullTranslating) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可使用一键全文翻译。')) {
+      return;
+    }
+
+    const targetPaperId = activePaperId;
+    fullTransAbortRef.current?.abort();
+    const controller = new AbortController();
+    fullTransAbortRef.current = controller;
+    setIsFullTranslating(true);
+    setTranslationLoadError(null);
+
+    try {
+      await streamTranslateFullApi(
+        targetPaperId,
+        TRANSLATION_LANG,
+        (evt) => {
+          if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+          applyTranslationEvent(targetPaperId, evt);
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if (!controller.signal.aborted && activePaperIdRef.current === targetPaperId) {
+        setTranslationLoadError(err instanceof Error ? err.message : '全篇翻译中断，请稍后重试');
+      }
+    } finally {
+      if (fullTransAbortRef.current === controller) {
+        fullTransAbortRef.current = null;
+      }
+      if (activePaperIdRef.current === targetPaperId) {
+        setIsFullTranslating(false);
+        setTranslation((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            pages: prev.pages.map((p) =>
+              p.status === 'translating' ? { ...p, status: 'idle' } : p
+            ),
+          };
+        });
+      }
+    }
+  };
+
+  const handleStopFull = () => {
+    if (!activePaperId) return;
+    fullTransAbortRef.current?.abort();
+    fullTransAbortRef.current = null;
+    setIsFullTranslating(false);
+    void cancelTranslationApi(activePaperId, TRANSLATION_LANG).catch(() => {
+      // ignore silent cancel errors
+    });
+  };
+
+  const handleRetryTranslationBlock = async (blockId: string) => {
+    if (!activePaperId || retryingBlockIds.has(blockId)) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可重译该段落。')) {
+      return;
+    }
+    const targetPaperId = activePaperId;
+    setRetryingBlockIds((prev) => new Set(prev).add(blockId));
+    try {
+      const updatedBlock = await retryTranslationBlockApi(
+        targetPaperId,
+        blockId,
+        TRANSLATION_LANG
+      );
+      if (activePaperIdRef.current !== targetPaperId) return;
+      setTranslation((prev) => {
+        if (!prev) return prev;
+        const nextPages = prev.pages.map((p) => {
+          if (p.pdf_page !== updatedBlock.pdf_page && !p.blocks.some((b) => b.block_id === blockId)) {
+            return p;
+          }
+          return {
+            ...p,
+            blocks: upsertBlockInList(p.blocks, updatedBlock),
+          };
+        });
+        return { ...prev, pages: nextPages };
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '重译该块失败');
+    } finally {
+      setRetryingBlockIds((prev) => {
+        const next = new Set(prev);
+        next.delete(blockId);
+        return next;
+      });
+    }
+  };
+
+  const handleSelectTranslationBlock = (block: TranslationBlock) => {
+    syncLockUntilRef.current = Date.now() + 900;
+    setActiveTransBlockId(block.block_id);
+    if (block.bbox && block.bbox.length === 4) {
+      setActiveHighlights([
+        {
+          pdf_page: block.pdf_page,
+          bbox: block.bbox,
+          kind: block.block_type,
+        },
+      ]);
+      setActiveCitationId(null);
+      setHighlightVersion((v) => v + 1);
+      pdfRef.current?.scrollToHighlight(block.pdf_page, block.bbox);
+    } else if (block.pdf_page) {
+      pdfRef.current?.scrollToPage(block.pdf_page, true);
+    }
+  };
+
+  const startResizeSplit = (startClientX: number) => {
+    const container = centerSplitAreaRef.current;
+    if (!container) return;
+    const totalW = container.getBoundingClientRect().width;
+    if (totalW <= 0) return;
+
+    const startPct = splitLeftPct;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const computePct = (clientX: number) => {
+      const deltaPct = ((clientX - startClientX) / totalW) * 100;
+      return Math.min(70, Math.max(30, Math.round((startPct + deltaPct) * 10) / 10));
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      setSplitLeftPct(computePct(ev.clientX));
+    };
+    const onUp = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      const finalPct = computePct(ev.clientX);
+      try {
+        localStorage.setItem(TRANSLATION_SPLIT_KEY, String(finalPct));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -1176,7 +1674,7 @@ export function WorkbenchPage() {
         onToggleRight={() => updateRightCollapsed((v) => !v)}
         currentPage={currentPage}
         totalPages={totalPages}
-        onJumpToPage={(page) => pdfRef.current?.scrollToPage(page, true)}
+        onJumpToPage={handleJumpToPage}
         scale={scale}
         onZoomOut={handleZoomOut}
         onZoomIn={handleZoomIn}
@@ -1215,6 +1713,8 @@ export function WorkbenchPage() {
           setSearchOpen(true);
           setSearchFocusTrigger((v) => v + 1);
         }}
+        translationViewMode={translationViewMode}
+        onChangeTranslationViewMode={handleChangeTranslationViewMode}
         theme={theme}
         onCycleTheme={cycleTheme}
         aiConfigured={Boolean(aiConfig?.llm_configured)}
@@ -1244,7 +1744,7 @@ export function WorkbenchPage() {
           activeThreadId={activeThreadId}
           busy={busy}
           exportingNotes={exportingNotes}
-          onJumpToPage={(page) => pdfRef.current?.scrollToPage(page, true)}
+          onJumpToPage={handleJumpToPage}
           onJumpToHighlightRect={handleJumpToHighlightRect}
           onOpenAnnotation={(id) => void handleOpenAnnotation(id)}
           onUpdateAnnotationNote={handleUpdateAnnotationNote}
@@ -1276,53 +1776,121 @@ export function WorkbenchPage() {
           />
         )}
 
-        <div className="relative flex-1 min-w-0 flex min-h-0 overflow-hidden">
-          <PdfWorkspace
-            ref={pdfRef}
-            paperId={activePaperId}
-            hasPapers={papers.length > 0}
-            theme={theme}
-            onOpenUpload={() => setUploadOpen(true)}
-            initialPage={activePaper?.last_page ?? 1}
-            scale={scale}
-            selectMode={selectMode}
-            textBoxMode={textBoxMode}
-            showAnnotations={showAnnotations}
-            annotations={annotations}
-            highlights={highlights}
-            activeHighlightId={activeHighlightId}
-            activeAnnotationId={activeAnnotationId}
-            pendingRegion={pendingRegion}
-            activeHighlights={activeHighlights}
-            activeCitationId={activeCitationId}
-            highlightVersion={highlightVersion}
-            searchOpen={searchOpen}
-            hasOpenModal={
-              uploadOpen || usageOpen || securityOpen || aiSettingsOpen || Boolean(previewImg)
+        <div
+          ref={centerSplitAreaRef}
+          className="relative flex-1 min-w-0 flex min-h-0 overflow-hidden"
+        >
+          <div
+            style={
+              translationViewMode === 'split'
+                ? { width: `${splitLeftPct}%` }
+                : undefined
             }
-            searchFocusTrigger={searchFocusTrigger}
-            onCloseSearch={() => setSearchOpen(false)}
-            onClearCitation={clearCitationHighlight}
-            onClearActiveHighlight={() => setActiveHighlightId(null)}
-            onFocusCitation={handleFocusCitation}
-            onTotalPagesChange={handleTotalPagesChange}
-            onPdfDocChange={setPdfDoc}
-            onCurrentPageChange={handleCurrentPageChange}
-            onSaveProgress={handleSaveProgress}
-            onRegionSelected={handleRegionSelected}
-            onAskTextSelection={handleRegionSelected}
-            onTranslateTextSelection={handleTranslateTextSelection}
-            onCreateHighlight={handleCreateHighlight}
-            onCreateTextBox={handleCreateTextBox}
-            onUpdateHighlight={handleUpdateHighlight}
-            onDeleteHighlight={handleDeleteHighlight}
-            onAskHighlight={handleAskHighlight}
-            onExitSelectMode={() => setSelectMode(false)}
-            onExitTextBoxMode={() => setTextBoxMode(false)}
-            onZoomIn={handleZoomIn}
-            onZoomOut={handleZoomOut}
-            onOpenAnnotation={(id) => void handleOpenAnnotation(id)}
-          />
+            className={
+              translationViewMode === 'only'
+                ? 'hidden'
+                : translationViewMode === 'split'
+                  ? 'relative shrink-0 min-w-0 flex min-h-0 overflow-hidden'
+                  : 'relative flex-1 min-w-0 flex min-h-0 overflow-hidden'
+            }
+          >
+            <PdfWorkspace
+              ref={pdfRef}
+              paperId={activePaperId}
+              hasPapers={papers.length > 0}
+              theme={theme}
+              onOpenUpload={() => setUploadOpen(true)}
+              initialPage={activePaper?.last_page ?? 1}
+              scale={scale}
+              selectMode={selectMode}
+              textBoxMode={textBoxMode}
+              showAnnotations={showAnnotations}
+              annotations={annotations}
+              highlights={highlights}
+              activeHighlightId={activeHighlightId}
+              activeAnnotationId={activeAnnotationId}
+              pendingRegion={pendingRegion}
+              activeHighlights={activeHighlights}
+              activeCitationId={activeCitationId}
+              highlightVersion={highlightVersion}
+              searchOpen={searchOpen}
+              hasOpenModal={
+                uploadOpen || usageOpen || securityOpen || aiSettingsOpen || Boolean(previewImg)
+              }
+              searchFocusTrigger={searchFocusTrigger}
+              onCloseSearch={() => setSearchOpen(false)}
+              onClearCitation={clearCitationHighlight}
+              onClearActiveHighlight={() => setActiveHighlightId(null)}
+              onFocusCitation={handleFocusCitation}
+              onTotalPagesChange={handleTotalPagesChange}
+              onPdfDocChange={setPdfDoc}
+              onCurrentPageChange={handleCurrentPageChange}
+              onSaveProgress={handleSaveProgress}
+              onRegionSelected={handleRegionSelected}
+              onAskTextSelection={handleRegionSelected}
+              onTranslateTextSelection={handleTranslateTextSelection}
+              onCreateHighlight={handleCreateHighlight}
+              onCreateTextBox={handleCreateTextBox}
+              onUpdateHighlight={handleUpdateHighlight}
+              onDeleteHighlight={handleDeleteHighlight}
+              onAskHighlight={handleAskHighlight}
+              onExitSelectMode={() => setSelectMode(false)}
+              onExitTextBoxMode={() => setTextBoxMode(false)}
+              onZoomIn={handleZoomIn}
+              onZoomOut={handleZoomOut}
+              onOpenAnnotation={(id) => void handleOpenAnnotation(id)}
+            />
+          </div>
+
+          {translationViewMode === 'split' && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              title="拖拽调整中英对照分栏宽度（双击恢复对半）"
+              onMouseDown={(e) => startResizeSplit(e.clientX)}
+              onDoubleClick={() => {
+                setSplitLeftPct(50);
+                try {
+                  localStorage.setItem(TRANSLATION_SPLIT_KEY, '50');
+                } catch {
+                  // ignore
+                }
+              }}
+              className="w-1.5 shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[#D97706]/45 active:bg-[#D97706]/65 transition-colors"
+            />
+          )}
+
+          {translationViewMode !== 'off' && (
+            <PaperTranslationPane
+              ref={translationPaneRef}
+              paperId={activePaperId}
+              paperParseStatus={activeParseStatus}
+              paperIngestStatus={paperIngestStatus}
+              aiConfig={aiConfig}
+              aiConfigLoaded={aiConfigLoaded}
+              enablingAi={enablingAi}
+              viewMode={translationViewMode}
+              totalPages={totalPages}
+              currentPage={currentPage}
+              translation={translation}
+              loadingInitial={translationLoadingInitial}
+              loadError={translationLoadError}
+              isFullTranslating={isFullTranslating}
+              retryingBlockIds={retryingBlockIds}
+              activeBlockId={activeTransBlockId}
+              syncScroll={syncScroll}
+              onToggleSyncScroll={() => setSyncScroll((v) => !v)}
+              onCurrentPageChange={handleCurrentPageChange}
+              onTranslateFull={() => void handleTranslateFull()}
+              onStopFull={handleStopFull}
+              onRetryBlock={(blockId) => void handleRetryTranslationBlock(blockId)}
+              onSelectBlock={handleSelectTranslationBlock}
+              onEnablePaperAi={() => void handleEnablePaperAi()}
+              onOpenAiSettings={(notice) => openAiSettingsWithNotice(notice)}
+              onReuploadPaper={() => setUploadOpen(true)}
+              onPreviewImage={(src, caption) => setPreviewImg({ src, caption })}
+            />
+          )}
 
           {rightCollapsed && (
             <button

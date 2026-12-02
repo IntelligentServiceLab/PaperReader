@@ -1023,7 +1023,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           onExitSelectMode();
         } else if (textBoxMode) {
           onExitTextBoxMode();
-        } else if (activeCitationId && onClearCitation) {
+        } else if ((activeCitationId || activeHighlights.length > 0) && onClearCitation) {
           onClearCitation();
         }
       }
@@ -1042,6 +1042,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     editingTextBoxId,
     selectedTextBoxId,
     activeCitationId,
+    activeHighlights.length,
     onExitSelectMode,
     onExitTextBoxMode,
     onClearCitation,
@@ -1244,11 +1245,27 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       setTextSelection(null);
     }
 
-    const scrollTop = container.scrollTop + 72;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
     let current = 1;
-    for (const [pageNum, wrap] of pageNodesRef.current.entries()) {
-      if (wrap.offsetTop <= scrollTop) {
+    let bestVisible = -1;
+
+    const sortedPages = Array.from(pageNodesRef.current.entries()).sort((a, b) => a[0] - b[0]);
+    for (const [pageNum, wrap] of sortedPages) {
+      const top = wrap.offsetTop;
+      const bottom = top + wrap.offsetHeight;
+      const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
+      if (overlap > bestVisible) {
+        bestVisible = overlap;
         current = pageNum;
+      }
+    }
+    if (bestVisible <= 0) {
+      const probe = viewTop + 72;
+      for (const [pageNum, wrap] of sortedPages) {
+        if (wrap.offsetTop <= probe) {
+          current = pageNum;
+        }
       }
     }
     onCurrentPageChange(current);
@@ -1350,7 +1367,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           if (activeHighlightId !== null && onClearActiveHighlight) {
             onClearActiveHighlight();
           }
-          if (activeCitationId && onClearCitation) {
+          if ((activeCitationId || activeHighlights.length > 0) && onClearCitation) {
             onClearCitation();
           }
         }
