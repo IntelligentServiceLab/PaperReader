@@ -8,6 +8,8 @@ import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.InterruptRequest;
 import com.workbench.dto.PythonIngestResponse;
 import com.workbench.dto.PythonJobStatusResponse;
+import com.workbench.dto.TranslateLangRequest;
+import com.workbench.dto.TranslatePagesRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.ParameterizedTypeReference;
@@ -184,17 +186,74 @@ public class PythonAiClient {
     public Flux<ServerSentEvent<String>> streamAsk(String paperId,
                                                    AskRequest request,
                                                    DecryptedLlmConfig llmConfig) {
+        return streamSsePost("/api/papers/{paperId}/ask/stream", request, llmConfig, paperId);
+    }
+
+    public Map<String, Object> getPaperTranslation(String paperId, String lang) {
+        return executeMono(
+                pythonWebClient.get()
+                        .uri(uriBuilder -> uriBuilder
+                                .path("/api/papers/{paperId}/translation")
+                                .queryParam("lang", lang)
+                                .build(paperId))
+                        .accept(MediaType.APPLICATION_JSON)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    public Flux<ServerSentEvent<String>> streamTranslatePages(String paperId,
+                                                              TranslatePagesRequest request,
+                                                              DecryptedLlmConfig llmConfig) {
+        return streamSsePost("/api/papers/{paperId}/translation/pages", request, llmConfig, paperId);
+    }
+
+    public Flux<ServerSentEvent<String>> streamTranslateFull(String paperId,
+                                                             TranslateLangRequest request,
+                                                             DecryptedLlmConfig llmConfig) {
+        return streamSsePost("/api/papers/{paperId}/translation/full", request, llmConfig, paperId);
+    }
+
+    public Map<String, Object> cancelPaperTranslation(String paperId, TranslateLangRequest request) {
+        return executeMono(
+                pythonWebClient.post()
+                        .uri("/api/papers/{paperId}/translation/cancel", paperId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .bodyValue(request)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    public Map<String, Object> retryTranslationBlock(String paperId,
+                                                     String blockId,
+                                                     TranslateLangRequest request,
+                                                     DecryptedLlmConfig llmConfig) {
+        return executeMono(
+                pythonWebClient.post()
+                        .uri("/api/papers/{paperId}/translation/blocks/{blockId}/retry", paperId, blockId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, false))
+                        .bodyValue(request)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    private Flux<ServerSentEvent<String>> streamSsePost(String uri,
+                                                        Object body,
+                                                        DecryptedLlmConfig llmConfig,
+                                                        Object... uriVariables) {
         return pythonWebClient.post()
-                .uri("/api/papers/{paperId}/ask/stream", paperId)
+                .uri(uri, uriVariables)
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .headers(headers -> applyByokHeaders(headers, llmConfig, false))
-                .bodyValue(request)
+                .bodyValue(body)
                 .exchangeToFlux(resp -> {
                     if (resp.statusCode().isError()) {
                         return resp.bodyToMono(String.class)
                                 .defaultIfEmpty("")
-                                .flatMapMany(body -> Flux.error(toBizException(resp.statusCode(), body)));
+                                .flatMapMany(raw -> Flux.error(toBizException(resp.statusCode(), raw)));
                     }
                     return resp.bodyToFlux(SSE_TYPE);
                 });

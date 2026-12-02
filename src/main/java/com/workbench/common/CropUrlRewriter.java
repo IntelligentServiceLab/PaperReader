@@ -71,4 +71,79 @@ public final class CropUrlRewriter {
             }
         }
     }
+
+    /**
+     * 改写翻译快照响应或单块重试响应中的 block.img_url（Map 结构）。
+     */
+    @SuppressWarnings("unchecked")
+    public static void rewriteTranslationInMap(Map<String, Object> container) {
+        if (container == null) {
+            return;
+        }
+        Object blockObj = container.get("block");
+        if (blockObj instanceof Map) {
+            rewriteBlockImgUrlInMap((Map<String, Object>) blockObj);
+        }
+        Object pagesObj = container.get("pages");
+        if (pagesObj instanceof List) {
+            for (Object pageItem : (List<Object>) pagesObj) {
+                if (!(pageItem instanceof Map)) {
+                    continue;
+                }
+                Object blocksObj = ((Map<String, Object>) pageItem).get("blocks");
+                if (!(blocksObj instanceof List)) {
+                    continue;
+                }
+                for (Object blk : (List<Object>) blocksObj) {
+                    if (blk instanceof Map) {
+                        rewriteBlockImgUrlInMap((Map<String, Object>) blk);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 改写翻译 SSE 事件载荷中的 block.img_url（JsonNode 结构）。
+     */
+    public static void rewriteTranslationBlockInJsonNode(JsonNode rootNode) {
+        if (rootNode == null || !rootNode.isObject()) {
+            return;
+        }
+        rewriteBlockImgUrlInNode(rootNode.get("block"));
+        JsonNode pages = rootNode.get("pages");
+        if (pages != null && pages.isArray()) {
+            for (JsonNode page : pages) {
+                if (page != null && page.isObject()) {
+                    JsonNode blocks = page.get("blocks");
+                    if (blocks != null && blocks.isArray()) {
+                        for (JsonNode blk : blocks) {
+                            rewriteBlockImgUrlInNode(blk);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void rewriteBlockImgUrlInMap(Map<String, Object> blockMap) {
+        if (blockMap == null) {
+            return;
+        }
+        Object imgUrlObj = blockMap.get("img_url");
+        if (imgUrlObj instanceof String) {
+            blockMap.put("img_url", rewriteUrl((String) imgUrlObj));
+        }
+    }
+
+    private static void rewriteBlockImgUrlInNode(JsonNode blockNode) {
+        if (blockNode == null || !blockNode.isObject()) {
+            return;
+        }
+        ObjectNode obj = (ObjectNode) blockNode;
+        JsonNode imgUrlNode = obj.get("img_url");
+        if (imgUrlNode != null && imgUrlNode.isTextual()) {
+            obj.put("img_url", rewriteUrl(imgUrlNode.asText()));
+        }
+    }
 }
