@@ -68,6 +68,18 @@ CREATE TABLE IF NOT EXISTS thread_epochs (
     FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+    job_id TEXT PRIMARY KEY,
+    paper_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'completed', 'failed')),
+    stage TEXT NOT NULL DEFAULT 'queued',
+    progress INTEGER NOT NULL DEFAULT 0,
+    mineru_dir TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_annotations_paper_page
     ON annotations (paper_id, pdf_page, created_at);
 CREATE INDEX IF NOT EXISTS idx_threads_paper_updated
@@ -76,6 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_thread
     ON messages (thread_id);
 CREATE INDEX IF NOT EXISTS idx_runs_thread
     ON runs (thread_id);
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_paper_updated
+    ON ingest_jobs (paper_id, updated_at);
 """
 
 
@@ -771,3 +785,120 @@ class AgentStore:
         self._require_thread(thread_id)
         with self._conn:
             self._conn.execute("DELETE FROM thread_epochs WHERE thread_id = ?", (thread_id,))
+
+    # ------------------------------------------------------------------
+    # 异步 PDF 解析入库任务表（持久化，服务重启后可追踪与自愈）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_ingest_job(row: sqlite3.Row) -> dict[str, Any]:
+        """将 `ingest_jobs` 表的一行转换为接口结构化字典。"""
+        return {
+            "job_id": row["job_id"],
+            "paper_id": row["paper_id"],
+            "status": row["status"],
+            "stage": row["stage"],
+            "progress": int(row["progress"] or 0),
+            "mineru_dir": row["mineru_dir"],
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_ingest_job(
+        self,
+        job_id: str,
+        paper_id: str,
+        *,
+        mineru_dir: str | None = None,
+        status: str = "queued",
+        stage: str = "queued",
+        progress: int = 0,
+    ) -> dict[str, Any]:
+        """创建并持久化一条异步解析入库任务记录。
+
+        参数：
+            job_id：任务唯一标识（如 `job_xxx`）。
+            paper_id：所属论文标识。
+            mineru_dir：可选已存在的 MinerU 目录路径。
+            status：初始状态，默认 `queued`。
+            stage：初始阶段，默认 `queued`。
+            progress：初始进度百分比（0–100）。
+        """
+        now = _utc_now()
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO ingest_jobs (
+                    job_id, paper_id, status, stage, progress, mineru_dir, error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (job_id, paper_id, status, stage, int(progress), mineru_dir, now, now),
+            )
+        return {
+            "job_id": job_id,
+            "paper_id": paper_id,
+            "status": status,
+            "stage": stage,
+            "progress": int(progress),
+            "mineru_dir": mineru_dir,
+            "error": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def update_ingest_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        """按字段增量更新持久化任务状态并刷新 `updated_at`。
+
+        参数：
+            job_id：目标任务 ID。
+            fields：允许更新的列（`status`、`stage`、`progress`、`mineru_dir`、`error`）。
+        """
+        allowed = {"status", "stage", "progress", "mineru_dir", "error"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return self.get_ingest_job(job_id)
+        now = _utc_now()
+        set_clauses = [f"{col} = ?" for col in updates]
+        set_clauses.append("updated_at = ?")
+        params = list(updates.values()) + [now, job_id]
+        with self._conn:
+            cur = self._conn.execute(
+                f"UPDATE ingest_jobs SET {', '.join(set_clauses)} WHERE job_id = ?",
+                params,
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_ingest_job(job_id)
+
+    def get_ingest_job(self, job_id: str) -> dict[str, Any] | None:
+        """按 `job_id` 查询持久化解析任务，不存在时返回 None。"""
+        row = self._conn.execute(
+            "SELECT * FROM ingest_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        return self._row_to_ingest_job(row) if row is not None else None
+
+    def fail_interrupted_ingest_jobs(
+        self,
+        error: str = "服务重启导致解析任务中断，请重新发起解析。",
+    ) -> int:
+        """服务启动时将上次进程残留的 `queued`/`running` 任务统一标为 `failed`，防止前端无限卡死。
+
+        参数：
+            error：写入中断任务 `error` 字段的中文提示信息。
+
+        返回：
+            本次被标记为失败的中断任务数量。
+        """
+        now = _utc_now()
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE ingest_jobs
+                SET status = 'failed', stage = 'failed', error = ?, updated_at = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (error, now),
+            )
+            return int(cur.rowcount or 0)

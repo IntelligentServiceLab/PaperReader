@@ -1,0 +1,831 @@
+"""离线验证工程护栏（瞬态重试 + SQLite 迁移 + 用量统计）与纯 Zilliz FastAPI 工作台后端。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import time
+from typing import Any
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+import httpx
+from langchain_core.embeddings import Embeddings
+from openai import APIConnectionError, APIStatusError, RateLimitError
+
+from deepagents_lab.agent.graph import (
+    _USAGE_ACCUMULATOR,
+    _call_with_retry,
+    _record_openai_usage,
+    _snapshot_usage,
+    create_callers_from_config,
+)
+from deepagents_lab.agent.store import AgentStore
+from deepagents_lab.mineru import MinerUDocument
+from deepagents_lab.web.api import (
+    IngestRequest,
+    _clean_toc_title,
+    _cleanup_redundant_mineru_files,
+    _extract_user_llm_config,
+    _extract_user_mineru_token,
+    _infer_toc_level,
+    create_app,
+)
+from deepagents_lab.zilliz_store import PaperKnowledgeBase
+from tests._tmp import TempDir
+
+_ONE_PIXEL_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+class _FakeEmbeddings(Embeddings):
+    """零网络假向量模型，用于测试 Zilliz + BM25 混合检索闭环。"""
+
+    def _vec(self, text: str) -> list[float]:
+        """将输入文本确定性映射为 4 维非零向量。
+
+        参数：
+            text：待编码文本。
+        """
+        lower = text.lower()
+        return [
+            1.0 if ("solar" in lower or "光伏" in lower) else 0.1,
+            1.0 if ("architecture" in lower or "架构" in lower) else 0.1,
+            1.0 if ("accuracy" in lower or "准确率" in lower) else 0.1,
+            1.0 if ("conclusion" in lower or "结论" in lower) else 0.1,
+        ]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """批量编码子块文本列表。
+
+        参数：
+            texts：子块正文列表。
+        """
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        """编码单条查询文本。
+
+        参数：
+            text：查询字符串。
+        """
+        return self._vec(text)
+
+
+def _make_api_status_error(status_code: int, message: str = "err") -> APIStatusError:
+    """构造指定 HTTP 状态码的 OpenAI APIStatusError 实例。
+
+    参数：
+        status_code：HTTP 响应状态码。
+        message：错误提示文本。
+    """
+    request = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+    response = httpx.Response(status_code=status_code, request=request)
+    if status_code == 429:
+        return RateLimitError(message, response=response, body=None)
+    return APIStatusError(message, response=response, body=None)
+
+
+def _create_sample_mineru_dir(root: Path) -> Path:
+    """构造包含标题目录、插图裁图与虚拟 *_origin.pdf 的离线 MinerU 目录。
+
+    参数：
+        root：临时目录根路径。
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    images_dir = root / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / "fig_arch.png").write_bytes(_ONE_PIXEL_PNG)
+    (root / "demo_origin.pdf").write_bytes(b"%PDF-1.4\n%fake-pdf\n%%EOF\n")
+    (root / "secret.txt").write_text("do-not-leak", encoding="utf-8")
+
+    pages = [
+        [
+            {
+                "type": "title",
+                "bbox": [80, 60, 720, 110],
+                "content": {"level": 1, "title_content": [{"type": "text", "content": "1. 系统架构设计"}]},
+            },
+            {
+                "type": "paragraph",
+                "bbox": [80, 130, 900, 240],
+                "content": {
+                    "paragraph_content": [
+                        {"type": "text", "content": "本文提出双流融合架构用于光伏功率预测，并在图 1 中给出结构图。"}
+                    ]
+                },
+            },
+            {
+                "type": "image",
+                "bbox": [120, 280, 880, 560],
+                "content": {
+                    "image_source": {"path": "images/fig_arch.png"},
+                    "image_caption": [{"type": "text", "content": "图 1 双流融合架构图"}],
+                },
+            },
+        ],
+        [
+            {
+                "type": "title",
+                "bbox": [80, 70, 620, 120],
+                "content": {"level": 2, "title_content": [{"type": "text", "content": "2. 实验结论"}]},
+            },
+            {
+                "type": "paragraph",
+                "bbox": [80, 150, 900, 260],
+                "content": {
+                    "paragraph_content": [
+                        {"type": "text", "content": "实验结果表明，所提架构在测试集上的预测准确率达到 96.4%。"}
+                    ]
+                },
+            },
+        ],
+    ]
+    (root / "demo_content_list_v2.json").write_text(
+        json.dumps(pages, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return root
+
+
+class GuardrailAndWebApiTests(unittest.TestCase):
+    """验证瞬态重试、旧库迁移、用量统计与纯 Zilliz FastAPI 后端全链路。"""
+
+    def test_call_with_retry_transient_vs_client_errors(self) -> None:
+        """瞬态连接/限流错误按指数退避重试后成功；400 客户端错误立即抛出不重试。"""
+        attempts = {"count": 0}
+        request = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+
+        def flaky() -> str:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise APIConnectionError(request=request)
+            if attempts["count"] == 2:
+                raise _make_api_status_error(429, "rate limit")
+            return "recovered"
+
+        with patch("deepagents_lab.agent.graph.time.sleep") as mock_sleep:
+            result = _call_with_retry(flaky, max_retries=2, base_delay=0.8)
+
+        self.assertEqual(result, "recovered")
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [0.8, 1.6])
+
+        bad_attempts = {"count": 0}
+
+        def bad_request() -> str:
+            bad_attempts["count"] += 1
+            raise _make_api_status_error(400, "bad request")
+
+        with patch("deepagents_lab.agent.graph.time.sleep") as mock_sleep:
+            with self.assertRaises(APIStatusError):
+                _call_with_retry(bad_request, max_retries=2, base_delay=0.8)
+
+        self.assertEqual(bad_attempts["count"], 1)
+        mock_sleep.assert_not_called()
+
+    def test_record_openai_usage_tracks_cached_tokens_and_hit_rate(self) -> None:
+        """验证 _record_openai_usage 与 _snapshot_usage 准确统计 cached_tokens 与命中率。"""
+        acc = {
+            "llm_calls": 2,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+        }
+        tok = _USAGE_ACCUMULATOR.set(acc)
+        try:
+            class _FakeDetails:
+                cached_tokens = 1500
+
+            class _FakeUsage:
+                prompt_tokens = 2000
+                completion_tokens = 300
+                total_tokens = 2300
+                prompt_tokens_details = _FakeDetails()
+
+            class _FakeResp:
+                usage = _FakeUsage()
+
+            _record_openai_usage(_FakeResp())
+            snap = _snapshot_usage()
+        finally:
+            _USAGE_ACCUMULATOR.reset(tok)
+
+        self.assertEqual(snap["prompt_tokens"], 2000)
+        self.assertEqual(snap["cached_tokens"], 1500)
+        self.assertEqual(snap["cache_hit_rate"], 75.0)
+
+    def test_clean_toc_title_and_infer_level(self) -> None:
+        """验证目录清洗去除内联 HTML 标签、规范多级编号空格并正确推导缩进层级。"""
+        self.assertEqual(_clean_toc_title("1) 数据预处理<sub>。</sub>"), "1) 数据预处理")
+        self.assertEqual(_clean_toc_title("1. 1 分布式并网性能评估框架"), "1.1 分布式并网性能评估框架")
+        self.assertEqual(_clean_toc_title("1. 系统架构设计"), "1. 系统架构设计")
+        self.assertEqual(_clean_toc_title("4) 频率参数估计<sub>。</sub>"), "4) 频率参数估计")
+
+        self.assertEqual(_infer_toc_level("0 引 言", 2), 1)
+        self.assertEqual(_infer_toc_level("1 并网性能评估架构及实现", 2), 1)
+        self.assertEqual(_infer_toc_level("1.1 分布式并网性能评估框架", 2), 2)
+        self.assertEqual(_infer_toc_level("2.2.1 子方法", 2), 3)
+        self.assertEqual(_infer_toc_level("1) 数据预处理", 2), 3)
+        self.assertEqual(_infer_toc_level("5 参考文献", 2), 1)
+
+    def test_cleanup_redundant_mineru_files_keeps_json_and_images(self) -> None:
+        """验证解包后清理冗余 ZIP 与 PDF，同时完整保留 content_list_v2 与官方裁图。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "p1-mineru")
+            (mineru_dir / "p1_layout.pdf").write_bytes(b"%PDF-1.4\n%layout\n")
+            zip_file = tmp_path / "p1-mineru.zip"
+            zip_file.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+            _cleanup_redundant_mineru_files(mineru_dir, zip_file)
+
+            self.assertFalse(zip_file.exists())
+            self.assertEqual(list(mineru_dir.glob("*.pdf")), [])
+            self.assertEqual(len(list(mineru_dir.glob("*_content_list_v2.json"))), 1)
+            self.assertTrue((mineru_dir / "images" / "fig_arch.png").is_file())
+
+    def test_agent_store_migrates_legacy_runs_and_persists_usage(self) -> None:
+        """旧版无 usage_json 列的 SQLite 库可自动迁移，并支持 usage 字典落盘读取。"""
+        with TempDir() as tmp:
+            db_path = Path(tmp) / "legacy_agent.sqlite3"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE threads (
+                    thread_id TEXT PRIMARY KEY,
+                    paper_id TEXT NOT NULL,
+                    annotation_id TEXT UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE runs (
+                    run_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    resolved_question TEXT NOT NULL DEFAULT '',
+                    trace_json TEXT NOT NULL DEFAULT '[]',
+                    sent_images_json TEXT NOT NULL DEFAULT '[]',
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                INSERT INTO threads VALUES ('thr_old', 'p1', NULL, 'old', '2026-01-01', '2026-01-01');
+                INSERT INTO runs VALUES (
+                    'run_old', 'thr_old', 'completed', 'hi', 'hi', '[]', '[]', NULL, '2026-01-01', '2026-01-01'
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            with AgentStore(db_path) as store:
+                old_run = store.get_run("run_old")
+                self.assertEqual(old_run["usage"], {})
+
+                new_run = store.start_run("thr_old", "new question")
+                usage_payload = {
+                    "duration_ms": 37,
+                    "llm_calls": 3,
+                    "prompt_tokens": 120,
+                    "completion_tokens": 45,
+                    "total_tokens": 165,
+                }
+                finished = store.finish_run(
+                    new_run["run_id"],
+                    status="completed",
+                    usage=usage_payload,
+                )
+                self.assertEqual(finished["usage"], usage_payload)
+
+            with AgentStore(db_path) as reopened:
+                self.assertEqual(reopened.get_run(new_run["run_id"])["usage"], usage_payload)
+
+    def test_zilliz_web_api_end_to_end(self) -> None:
+        """端到端验证纯 Zilliz FastAPI 后端：静态页、目录、PDF/裁图安全、框选提问、标签恢复与中断。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "demo_paper")
+            doc = MinerUDocument(mineru_dir)
+            embeddings = _FakeEmbeddings()
+
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            kb.ingest_paper(
+                "demo_paper",
+                mineru_dir,
+                embeddings=embeddings,
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+
+            def fake_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                anchor = payload.get("origin_anchor")
+                obj_ids = [
+                    obj["object_id"]
+                    for obj in (anchor.get("matched_objects", []) if anchor else [])
+                    if obj.get("object_id")
+                ]
+                return {
+                    "route": "paper_qa",
+                    "resolved_question": payload["question"],
+                    "sub_queries": ["双流融合架构 准确率"],
+                    "need_visual_ids": obj_ids,
+                    "need_parent_ids": [],
+                    "calculations": [],
+                }
+
+            def fake_reflector(_payload: dict[str, Any]) -> dict[str, Any]:
+                return {"sufficient": True, "reason": "ok"}
+
+            def fake_answerer(messages: list[dict[str, Any]]) -> str:
+                user_text = ""
+                for part in messages[-1].get("content", []):
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        user_text += part.get("text", "")
+                if "[E1]" in user_text:
+                    return "图 1 展示了双流融合架构 [E1]。"
+                return "已依据论文正文回答。"
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=fake_planner,
+                reflector=fake_reflector,
+                answerer=fake_answerer,
+            )
+
+            with TestClient(app) as client:
+                # 1. 静态页面、健康检查与论文列表
+                home = client.get("/")
+                self.assertEqual(home.status_code, 200)
+                self.assertIn("NeoRead", home.text)
+
+                health = client.get("/api/health").json()
+                self.assertEqual(health, {"status": "ok", "paper_count": 1})
+
+                papers = client.get("/api/papers").json()["papers"]
+                self.assertEqual(len(papers), 1)
+                self.assertEqual(papers[0]["paper_id"], "demo_paper")
+                self.assertEqual(papers[0]["annotation_count"], 0)
+
+                # 2. 目录 TOC、PDF 流式下载与裁图路径安全校验
+                toc = client.get("/api/papers/demo_paper/toc").json()
+                self.assertEqual(len(toc), 2)
+                self.assertEqual(toc[0]["title"], "1. 系统架构设计")
+                self.assertEqual(toc[0]["pdf_page"], 1)
+                self.assertEqual(toc[1]["pdf_page"], 2)
+
+                pdf_resp = client.get("/api/papers/demo_paper/pdf")
+                self.assertEqual(pdf_resp.status_code, 200)
+                self.assertEqual(pdf_resp.headers["content-type"], "application/pdf")
+                self.assertTrue(pdf_resp.content.startswith(b"%PDF-1.4"))
+
+                self.assertEqual(
+                    client.get("/api/papers/demo_paper/crop", params={"path": "../secret.txt"}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.get("/api/papers/demo_paper/crop", params={"path": "images/../secret.txt"}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.get("/api/papers/demo_paper/crop", params={"path": "other/fig.png"}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.get("/api/papers/demo_paper/crop", params={"path": "images/missing.png"}).status_code,
+                    404,
+                )
+
+                # 3. 框选建标签提问 → 预览返回的裁图 URL → 恢复原会话 → 同标签跨页续聊
+                ask_resp = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "这个框里的结构图讲了什么？",
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 880, 560]},
+                        "selected_text": "图 1 双流融合架构图",
+                    },
+                )
+                self.assertEqual(ask_resp.status_code, 200)
+                ask_data = ask_resp.json()
+                self.assertTrue(ask_data["annotation_id"])
+                self.assertTrue(ask_data["thread_id"])
+                self.assertIn("E1", ask_data["citation_targets"])
+                self.assertGreaterEqual(ask_data["usage"]["llm_calls"], 3)
+                self.assertGreaterEqual(ask_data["usage"]["duration_ms"], 0)
+                self.assertEqual(ask_data["usage"]["total_tokens"], 0)
+
+                sent_images = ask_data["sent_images"]
+                self.assertEqual(len(sent_images), 1)
+                crop_url = sent_images[0]["url"]
+                crop_resp = client.get(crop_url)
+                self.assertEqual(crop_resp.status_code, 200)
+                self.assertTrue(crop_resp.content.startswith(b"\x89PNG"))
+
+                # 4. 恢复标签会话（不重跑模型）
+                ann_id = ask_data["annotation_id"]
+                reopened = client.get(f"/api/annotations/{ann_id}").json()
+                self.assertEqual(reopened["thread_id"], ask_data["thread_id"])
+                self.assertEqual(len(reopened["messages"]), 2)
+
+                # 5. 同标签跨页续聊
+                followup = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "第 2 页实验结论的准确率是多少？",
+                        "annotation_id": ann_id,
+                    },
+                )
+                self.assertEqual(followup.status_code, 200)
+                followup_data = followup.json()
+                self.assertEqual(followup_data["thread_id"], ask_data["thread_id"])
+
+                threads = client.get("/api/papers/demo_paper/threads").json()["threads"]
+                self.assertEqual(len(threads), 1)
+                thread_detail = client.get(f"/api/threads/{ask_data['thread_id']}").json()
+                self.assertEqual(len(thread_detail["messages"]), 4)
+
+                # 6. 显式中断遗留 running 轮次
+                dangling = store.start_run(ask_data["thread_id"], "interrupted question")
+                int_resp = client.post(
+                    f"/api/runs/{dangling['run_id']}/interrupt",
+                    json={"error": "user cancelled"},
+                )
+                self.assertEqual(int_resp.status_code, 200)
+                self.assertEqual(int_resp.json()["status"], "interrupted")
+
+            store.close()
+            kb.close()
+
+    def test_async_ingest_and_job_status_completed_and_failed(self) -> None:
+        """离线验证异步 PDF 解析入库接口：202 入队、阶段推进至 completed、论文列表可见及异常落为 failed。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            pdf_file = tmp_path / "new_paper.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\n%fake\n")
+            parsed_dir = _create_sample_mineru_dir(tmp_path / "parsed_out")
+
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            embeddings = _FakeEmbeddings()
+
+            def fake_parse(paper_id: str, pdf_path: Path, _out_dir: Path) -> Path:
+                if paper_id == "bad_paper":
+                    raise RuntimeError("模拟 MinerU 解析失败（不含敏感信息）")
+                self.assertEqual(pdf_path, pdf_file.resolve())
+                return parsed_dir
+
+            def fake_enrich(_doc: MinerUDocument, _cache_path: Path) -> dict[str, str]:
+                return {"p1-b2": "双流融合网络架构图摘要"}
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=lambda p: {"route": "chitchat", "resolved_question": p["question"]},
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                parse_pdf=fake_parse,
+                enrich_paper=fake_enrich,
+                ingest_output_dir=tmp_path / "out",
+            )
+
+            with TestClient(app) as client:
+                # 1. 参数校验：空 paper_id 或不存在的 PDF 返回 400；未知 job_id 返回 404
+                self.assertEqual(
+                    client.post("/api/papers/ingest", json={"paper_id": "  ", "pdf_path": str(pdf_file)}).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.post("/api/papers/ingest", json={"paper_id": "p_missing", "pdf_path": str(tmp_path / "no.pdf")}).status_code,
+                    400,
+                )
+                self.assertEqual(client.get("/api/jobs/job_not_exists").status_code, 404)
+
+                # 2. 正常异步入库：立即返回 202，后台推进至 completed 且 GET /api/papers 可查到新论文
+                resp = client.post(
+                    "/api/papers/ingest",
+                    json={"paper_id": "async_paper", "pdf_path": str(pdf_file), "run_enrich": True, "use_vector": True},
+                )
+                self.assertEqual(resp.status_code, 202)
+                body = resp.json()
+                self.assertEqual(body["paper_id"], "async_paper")
+                self.assertEqual(body["status"], "queued")
+                job_id = body["job_id"]
+
+                final_job: dict[str, Any] = {}
+                for _ in range(50):
+                    final_job = client.get(f"/api/jobs/{job_id}").json()
+                    if final_job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(final_job["status"], "completed")
+                self.assertEqual(final_job["stage"], "completed")
+                self.assertEqual(final_job["progress"], 100)
+                self.assertIsNone(final_job["error"])
+                self.assertEqual(final_job["mineru_dir"], str(parsed_dir.resolve()))
+
+                papers = client.get("/api/papers").json()["papers"]
+                self.assertTrue(any(p["paper_id"] == "async_paper" for p in papers))
+
+                # 3. 异常路径：解析抛错时任务状态安全落为 failed
+                fail_resp = client.post(
+                    "/api/papers/ingest",
+                    json={"paper_id": "bad_paper", "pdf_path": str(pdf_file)},
+                )
+                self.assertEqual(fail_resp.status_code, 202)
+                fail_job_id = fail_resp.json()["job_id"]
+                fail_job: dict[str, Any] = {}
+                for _ in range(50):
+                    fail_job = client.get(f"/api/jobs/{fail_job_id}").json()
+                    if fail_job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(fail_job["status"], "failed")
+                self.assertEqual(fail_job["stage"], "failed")
+                self.assertEqual(fail_job["error"], "RuntimeError")
+
+            store.close()
+            kb.close()
+
+    def test_default_parse_pdf_accepts_mineru_api_token_and_reuses_existing_dir(self) -> None:
+        """验证默认解析逻辑同时兼容 `.env` 中的 `MINERU_API_TOKEN`，并在已有解包目录时直接复用。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            env_path = tmp_path / ".env"
+            env_path.write_text("MINERU_API_TOKEN=fake-mineru-token\n", encoding="utf-8")
+            pdf_file = tmp_path / "token_paper.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\n%fake\n")
+            parsed_dir = _create_sample_mineru_dir(tmp_path / "sample_parsed")
+
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            embeddings = _FakeEmbeddings()
+            out_dir = tmp_path / "out"
+
+            def fake_unpack(_zip_path: Path, output_dir: Path) -> None:
+                import shutil
+                shutil.copytree(parsed_dir, output_dir)
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=lambda p: {"route": "chitchat", "resolved_question": p["question"]},
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                enrich_paper=lambda _doc, _cache: {"p1-b2": "双流融合网络架构图摘要"},
+                env_file=env_path,
+                ingest_output_dir=out_dir,
+            )
+
+            with (
+                patch("deepagents_lab.web.api.mineru_submit", return_value="batch_123") as mock_submit,
+                patch("deepagents_lab.web.api.mineru_download") as mock_download,
+                patch("deepagents_lab.web.api.unpack_result", side_effect=fake_unpack) as mock_unpack,
+                TestClient(app) as client,
+            ):
+                resp = client.post(
+                    "/api/papers/ingest",
+                    json={"paper_id": "token_paper", "pdf_path": str(pdf_file)},
+                )
+                self.assertEqual(resp.status_code, 202)
+                job_id = resp.json()["job_id"]
+                final_job: dict[str, Any] = {}
+                for _ in range(50):
+                    final_job = client.get(f"/api/jobs/{job_id}").json()
+                    if final_job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+
+                self.assertEqual(final_job["status"], "completed")
+                mock_submit.assert_called_once_with(pdf_file.resolve(), "fake-mineru-token")
+                mock_download.assert_called_once()
+                mock_unpack.assert_called_once()
+
+                # 二次重试同一 paper_id 时，已有 *-mineru 目录应直接复用，不再重复调 MinerU
+                mock_submit.reset_mock()
+                resp2 = client.post(
+                    "/api/papers/ingest",
+                    json={"paper_id": "token_paper", "pdf_path": str(pdf_file)},
+                )
+                self.assertEqual(resp2.status_code, 202)
+                job_id2 = resp2.json()["job_id"]
+                for _ in range(50):
+                    final_job2 = client.get(f"/api/jobs/{job_id2}").json()
+                    if final_job2["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(final_job2["status"], "completed")
+                mock_submit.assert_not_called()
+
+            store.close()
+            kb.close()
+
+    def test_byok_config_factory_and_header_extraction(self) -> None:
+        """离线验证 create_callers_from_config 校验与 BYOK 请求头解析（完整、残缺 400、空头）。"""
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+
+        with self.assertRaises(ValueError):
+            create_callers_from_config("", "https://example.invalid/v1", "m1")
+        with self.assertRaises(ValueError):
+            create_callers_from_config("k1", "   ", "m1")
+        with self.assertRaises(ValueError):
+            create_callers_from_config("k1", "https://example.invalid/v1", "")
+
+        client, planner, reflector, answerer = create_callers_from_config(
+            "sk-test-only", "https://example.invalid/v1", "test-model", timeout=10.0
+        )
+        try:
+            self.assertTrue(callable(planner))
+            self.assertTrue(callable(reflector))
+            self.assertTrue(callable(answerer))
+        finally:
+            client.close()
+
+        # 空头
+        empty_req = SimpleNamespace(headers={})
+        self.assertIsNone(_extract_user_llm_config(empty_req))  # type: ignore[arg-type]
+        self.assertIsNone(_extract_user_mineru_token(empty_req))  # type: ignore[arg-type]
+
+        # 残缺头 -> 400
+        partial_req = SimpleNamespace(headers={"X-User-LLM-Api-Key": "sk-only"})
+        with self.assertRaises(HTTPException) as ctx:
+            _extract_user_llm_config(partial_req)  # type: ignore[arg-type]
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # 完整头
+        full_req = SimpleNamespace(
+            headers={
+                "X-User-LLM-Api-Key": " sk-user ",
+                "X-User-LLM-Base-Url": " https://user.invalid/v1 ",
+                "X-User-LLM-Model": " user-vlm ",
+                "X-User-Mineru-Token": " mineru-user-tok ",
+            }
+        )
+        self.assertEqual(
+            _extract_user_llm_config(full_req),  # type: ignore[arg-type]
+            ("sk-user", "https://user.invalid/v1", "user-vlm"),
+        )
+        self.assertEqual(_extract_user_mineru_token(full_req), "mineru-user-tok")  # type: ignore[arg-type]
+
+    def test_byok_mineru_token_overrides_env_in_ingest(self) -> None:
+        """离线验证透传 X-User-Mineru-Token 时 _default_parse_pdf 优先使用用户 Token 而非 .env。"""
+        from types import SimpleNamespace
+
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            env_path = tmp_path / ".env"
+            env_path.write_text("MINERU_API_TOKEN=env-fallback-token\n", encoding="utf-8")
+            pdf_file = tmp_path / "byok.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\n%byok\n")
+            out_dir = tmp_path / "out"
+            parsed_dir = _create_sample_mineru_dir(out_dir / "byok_paper-mineru")
+
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            used_tokens: list[str] = []
+
+            def fake_submit(_pdf: Path, token: str) -> str:
+                used_tokens.append(token)
+                return "batch-byok"
+
+            def fake_download(_batch_id: str, token: str, _zip_path: Path) -> None:
+                used_tokens.append(token)
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=_FakeEmbeddings(),
+                planner=lambda p: {"route": "chitchat", "resolved_question": p["question"]},
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                env_file=env_path,
+                ingest_output_dir=out_dir,
+            )
+            routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "path")}
+
+            # 删除预建目录，让 _default_parse_pdf 走 submit/download 路径
+            import shutil
+            shutil.rmtree(parsed_dir)
+
+            def fake_unpack(_zip: Path, target_dir: Path) -> MinerUDocument:
+                _create_sample_mineru_dir(target_dir)
+                return MinerUDocument(target_dir)
+
+            with (
+                patch("deepagents_lab.web.api.mineru_submit", side_effect=fake_submit),
+                patch("deepagents_lab.web.api.mineru_download", side_effect=fake_download),
+                patch("deepagents_lab.web.api.unpack_result", side_effect=fake_unpack),
+            ):
+                fake_req = SimpleNamespace(
+                    headers={"X-User-Mineru-Token": "user-header-mineru-tok"}
+                )
+                resp = routes["/api/papers/ingest"](
+                    IngestRequest(
+                        paper_id="byok_paper",
+                        pdf_path=str(pdf_file),
+                        run_enrich=False,
+                        use_vector=True,
+                    ),
+                    fake_req,
+                )
+                self.assertEqual(resp.status_code, 202)
+                job_id = json.loads(resp.body)["job_id"]
+                final_job: dict[str, Any] = {}
+                for _ in range(50):
+                    final_job = routes["/api/jobs/{job_id}"](job_id)
+                    if final_job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+
+            self.assertEqual(final_job["status"], "completed")
+            self.assertEqual(used_tokens, ["user-header-mineru-tok", "user-header-mineru-tok"])
+            store.close()
+            kb.close()
+
+    def test_strict_byok_mode_rejects_missing_headers(self) -> None:
+        """离线验证开启严格 BYOK 模式（REQUIRE_USER_BYOK=true）时，未传用户头直接返回 401 拒绝回退 .env。"""
+        from types import SimpleNamespace
+        from fastapi import HTTPException
+        from deepagents_lab.web.api import AskRequest
+
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            env_path = tmp_path / ".env"
+            env_path.write_text("REQUIRE_USER_BYOK=true\n", encoding="utf-8")
+            pdf_file = tmp_path / "strict.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\n%strict\n")
+
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=_FakeEmbeddings(),
+                planner=lambda p: {"route": "chitchat", "resolved_question": p["question"]},
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                env_file=env_path,
+            )
+            routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "path")}
+            empty_req = SimpleNamespace(headers={})
+
+            # 1) 问答 / 流式问答 / 压缩接口缺少 X-User-LLM-* 直接 401
+            for path, arg1, arg2 in (
+                ("/api/papers/{paper_id}/ask", "demo", AskRequest(question="hi")),
+                ("/api/papers/{paper_id}/ask/stream", "demo", AskRequest(question="hi")),
+                ("/api/threads/{thread_id}/compact", "thr_x", None),
+            ):
+                with self.assertRaises(HTTPException) as ctx:
+                    if arg2 is not None:
+                        routes[path](arg1, arg2, empty_req)
+                    else:
+                        routes[path](arg1, empty_req)
+                self.assertEqual(ctx.exception.status_code, 401)
+
+            # 2) 入库接口缺少 X-User-Mineru-Token 或 run_enrich=True 缺少 X-User-LLM-* 直接 401
+            with self.assertRaises(HTTPException) as ctx_mineru:
+                routes["/api/papers/ingest"](
+                    IngestRequest(paper_id="p_strict", pdf_path=str(pdf_file), run_enrich=False),
+                    empty_req,
+                )
+            self.assertEqual(ctx_mineru.exception.status_code, 401)
+
+            with self.assertRaises(HTTPException) as ctx_llm:
+                routes["/api/papers/ingest"](
+                    IngestRequest(paper_id="p_strict", pdf_path=str(pdf_file), run_enrich=True),
+                    SimpleNamespace(headers={"X-User-Mineru-Token": "tok-only"}),
+                )
+            self.assertEqual(ctx_llm.exception.status_code, 401)
+
+            store.close()
+            kb.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

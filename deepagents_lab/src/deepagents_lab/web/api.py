@@ -18,7 +18,7 @@ from urllib.parse import quote
 import uuid
 
 from dotenv import dotenv_values
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.embeddings import Embeddings
 from openai import OpenAI
@@ -30,6 +30,7 @@ from ..agent.graph import (
     _TOKEN_EMITTER,
     PlannerCaller,
     ReflectorCaller,
+    create_callers_from_config,
     create_default_callers_from_env,
 )
 from ..agent.runner import PaperAgentService
@@ -39,6 +40,13 @@ from ..mineru import MinerUDocument, unpack_result
 from ..object_enrich import _resolve_vlm_config, enrich_objects, load_enrichment_cache, make_vlm_summarizer
 from ..rag_answer import AnswerCaller
 from ..run_mineru_parse import download as mineru_download, submit as mineru_submit
+from ..translation import (
+    TranslationCoordinator,
+    TranslationLLM,
+    TranslationStore,
+    make_compat_translation_llm,
+    retry_single_block,
+)
 from ..vector_search import BailianEmbeddings
 from ..zilliz_store import (
     DEFAULT_COLLECTION_NAME,
@@ -87,6 +95,55 @@ class IngestRequest(BaseModel):
     mineru_dir: str | None = None
     run_enrich: bool = True
     use_vector: bool = True
+
+
+class TranslatePagesRequest(BaseModel):
+    """按页按需翻译请求体（P0 高优先级）。"""
+
+    pages: list[int]
+    lang: str = "zh-CN"
+
+
+class TranslateLangRequest(BaseModel):
+    """全篇翻译、取消或单块重试的目标语种请求体。"""
+
+    lang: str = "zh-CN"
+
+
+def _extract_user_llm_config(request: Request) -> tuple[str, str, str] | None:
+    """从请求头读取用户自带的 LLM 配置（BYOK），三者齐全时返回三元组，均未传时返回 None。
+
+    参数：
+        request：FastAPI 当前请求对象，读取 `X-User-LLM-Api-Key`、`X-User-LLM-Base-Url` 与 `X-User-LLM-Model`。
+
+    返回：
+        `(api_key, base_url, model)` 三元组或 None；若只传了部分字段则抛出 400 `HTTPException`。
+    """
+    api_key = (request.headers.get("X-User-LLM-Api-Key") or "").strip()
+    base_url = (request.headers.get("X-User-LLM-Base-Url") or "").strip()
+    model = (request.headers.get("X-User-LLM-Model") or "").strip()
+    values = (api_key, base_url, model)
+    if not any(values):
+        return None
+    if all(values):
+        return api_key, base_url, model
+    raise HTTPException(
+        status_code=400,
+        detail="用户模型配置不完整，需同时提供 API Key、Base URL 与模型名。",
+    )
+
+
+def _extract_user_mineru_token(request: Request) -> str | None:
+    """从请求头读取用户自带的 MinerU Token（`X-User-Mineru-Token`）。
+
+    参数：
+        request：FastAPI 当前请求对象。
+
+    返回：
+        去空白后的非空 Token 字符串；未提供或为空白时返回 None。
+    """
+    token = (request.headers.get("X-User-Mineru-Token") or "").strip()
+    return token or None
 
 
 def _enrich_sent_images(
@@ -277,6 +334,8 @@ def create_app(
     parse_pdf: Callable[[str, Path, Path], Path] | None = None,
     enrich_paper: Callable[[MinerUDocument, Path], dict[str, str]] | None = None,
     ingest_output_dir: Path | str = Path("output"),
+    require_user_byok: bool | None = None,
+    translation_llm: TranslationLLM | None = None,
 ) -> FastAPI:
     """构造纯 Zilliz 产品路径的 FastAPI 应用，支持测试注入或从 `.env` 初始化。
 
@@ -297,10 +356,18 @@ def create_app(
         parse_pdf：可选自定义 PDF 解析回调 `(paper_id, pdf_path, out_dir) -> mineru_dir`，用于离线测试注入。
         enrich_paper：可选自定义对象语义增强回调 `(document, cache_path) -> summaries`，用于离线测试注入。
         ingest_output_dir：异步解析产物输出根目录，默认 `output`。
+        require_user_byok：是否强制开启严格 BYOK 模式（禁止回退 `.env`）；为 None 时读取 `.env` 中的 `REQUIRE_USER_BYOK`（默认 False）。
 
     返回：
         已挂载全部工作台 API 与静态页面的 `FastAPI` 实例。
     """
+    if require_user_byok is not None:
+        strict_byok = bool(require_user_byok)
+    else:
+        env_cfg = dotenv_values(Path(env_file), encoding="utf-8-sig", interpolate=False)
+        raw_flag = (env_cfg.get("REQUIRE_USER_BYOK") or os.getenv("REQUIRE_USER_BYOK") or "").strip().lower()
+        strict_byok = raw_flag in {"1", "true", "yes", "on"}
+
     lock = threading.RLock()
     state: dict[str, Any] = {
         "kb": kb,
@@ -311,7 +378,8 @@ def create_app(
         "answerer": answerer,
         "documents": {},
         "views": {},
-        "jobs": {},
+        "translation_stores": {},
+        "translation_coordinators": {},
     }
 
     @asynccontextmanager
@@ -339,6 +407,7 @@ def create_app(
 
             if state["store"] is None:
                 state["store"] = stack.enter_context(AgentStore(db_path))
+            state["store"].fail_interrupted_ingest_jobs()
 
             if state["embeddings"] is None and use_vector:
                 config = dotenv_values(resolved_env, encoding="utf-8-sig", interpolate=False)
@@ -351,19 +420,27 @@ def create_app(
                     state["embeddings"] = BailianEmbeddings(emb_client)
 
             if state["planner"] is None or state["reflector"] is None or state["answerer"] is None:
-                llm_client, def_planner, def_reflector, def_answerer = create_default_callers_from_env(
-                    resolved_env
-                )
-                stack.enter_context(llm_client)
-                if state["planner"] is None:
-                    state["planner"] = def_planner
-                if state["reflector"] is None:
-                    state["reflector"] = def_reflector
-                if state["answerer"] is None:
-                    state["answerer"] = def_answerer
+                try:
+                    llm_client, def_planner, def_reflector, def_answerer = create_default_callers_from_env(
+                        resolved_env
+                    )
+                    stack.enter_context(llm_client)
+                    if state["planner"] is None:
+                        state["planner"] = def_planner
+                    if state["reflector"] is None:
+                        state["reflector"] = def_reflector
+                    if state["answerer"] is None:
+                        state["answerer"] = def_answerer
+                except ValueError:
+                    if not strict_byok:
+                        raise
 
             yield
         finally:
+            for coord in state.get("translation_coordinators", {}).values():
+                coord.close()
+            for t_store in state.get("translation_stores", {}).values():
+                t_store.close()
             stack.close()
 
     app = FastAPI(title="DeepAgents Lab - Zilliz 科研阅读工作台", lifespan=lifespan)
@@ -398,8 +475,21 @@ def create_app(
             state["documents"][paper_id] = doc
         return doc
 
-    def _get_service(paper_id: str) -> tuple[PaperAgentService, Path]:
-        """为指定论文构造或复用 `ZillizPaperView` 与 `PaperAgentService`。"""
+    def _get_service(
+        paper_id: str,
+        *,
+        planner_override: PlannerCaller | None = None,
+        reflector_override: ReflectorCaller | None = None,
+        answerer_override: AnswerCaller | None = None,
+    ) -> tuple[PaperAgentService, Path]:
+        """为指定论文构造或复用 `ZillizPaperView` 与 `PaperAgentService`，支持按请求覆盖 callers。
+
+        参数：
+            paper_id：目标论文标识。
+            planner_override：可选当次请求专属规划器，不写入全局状态。
+            reflector_override：可选当次请求专属反思器，不写入全局状态。
+            answerer_override：可选当次请求专属回答器，不写入全局状态。
+        """
         paper = _get_paper_record(paper_id)
         mineru_dir = Path(paper["mineru_dir"])
         doc = _get_document(paper_id)
@@ -415,9 +505,9 @@ def create_app(
             doc,
             view,
             _get_store(),
-            planner=state["planner"],
-            reflector=state["reflector"],
-            answerer=state["answerer"],
+            planner=planner_override if planner_override is not None else state["planner"],
+            reflector=reflector_override if reflector_override is not None else state["reflector"],
+            answerer=answerer_override if answerer_override is not None else state["answerer"],
             paper_id=paper_id,
         )
         return service, mineru_dir
@@ -452,26 +542,25 @@ def create_app(
             ]
         return {"papers": enriched}
 
-    def _utc_now_iso() -> str:
-        """生成 ISO-8601 UTC 时间戳字符串。"""
-        return datetime.now(timezone.utc).isoformat()
-
     def _update_job(job_id: str, **fields: Any) -> None:
-        """线程安全地更新内存异步任务状态字典。"""
+        """线程安全地更新 SQLite 持久化异步任务状态。"""
         with lock:
-            job = state["jobs"].get(job_id)
-            if job is None:
-                return
-            job.update(fields)
-            job["updated_at"] = _utc_now_iso()
+            _get_store().update_ingest_job(job_id, **fields)
 
-    def _default_parse_pdf(paper_id: str, pdf_path: Path, out_root: Path) -> Path:
-        """使用 `.env` 中配置的 MinerU Token 提交、轮询并解包本地 PDF。
+    def _default_parse_pdf(
+        paper_id: str,
+        pdf_path: Path,
+        out_root: Path,
+        *,
+        mineru_token: str | None = None,
+    ) -> Path:
+        """使用透传的或 `.env` 中配置的 MinerU Token 提交、轮询并解包本地 PDF。
 
         参数：
             paper_id：目标论文唯一标识，用于构造 ZIP 与解包目录名。
             pdf_path：本地原始 PDF 文件路径。
             out_root：MinerU 压缩包与解包结果的父级输出目录。
+            mineru_token：可选按请求透传的用户 MinerU Token；为空时回退 `.env` 或环境变量。
         """
         out_root.mkdir(parents=True, exist_ok=True)
         zip_path = out_root / f"{paper_id}-mineru.zip"
@@ -484,14 +573,16 @@ def create_app(
             _cleanup_redundant_mineru_files(mineru_out, zip_path)
             return mineru_out
 
-        cfg = dotenv_values(Path(env_file), encoding="utf-8-sig", interpolate=False)
-        token = (
-            cfg.get("MINERU_API_TOKEN")
-            or cfg.get("MINERU_API_KEY")
-            or os.getenv("MINERU_API_TOKEN")
-            or os.getenv("MINERU_API_KEY")
-            or ""
-        ).strip()
+        token = (mineru_token or "").strip()
+        if not token:
+            cfg = dotenv_values(Path(env_file), encoding="utf-8-sig", interpolate=False)
+            token = (
+                cfg.get("MINERU_API_TOKEN")
+                or cfg.get("MINERU_API_KEY")
+                or os.getenv("MINERU_API_TOKEN")
+                or os.getenv("MINERU_API_KEY")
+                or ""
+            ).strip()
         if not token:
             raise ValueError("未配置 MINERU_API_TOKEN 或 MINERU_API_KEY，无法提交远程 PDF 解析。")
         batch_id = mineru_submit(pdf_path, token)
@@ -500,12 +591,33 @@ def create_app(
         _cleanup_redundant_mineru_files(mineru_out, zip_path)
         return mineru_out
 
-    def _default_enrich_paper(document: MinerUDocument, cache_path: Path) -> dict[str, str]:
-        """使用 `.env` 中配置的 VLM 为图、表、公式生成语义增强缓存。"""
-        api_key, base_url, model = _resolve_vlm_config(Path(env_file))
+    def _default_enrich_paper(
+        document: MinerUDocument,
+        cache_path: Path,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+        llm_config: tuple[str, str, str] | None = None,
+    ) -> dict[str, str]:
+        """使用透传配置或 `.env` 中配置的 VLM 并发为图、表、公式生成语义增强缓存。
+
+        参数：
+            document：已解包的单篇 MinerU 文档对象。
+            cache_path：语义增强缓存 JSON 落盘路径。
+            on_progress：可选进度回调函数，接收 `(done, total)`。
+            llm_config：可选 `(api_key, base_url, model)` 用户自定义模型配置，为空时回退 `.env`。
+        """
+        api_key, base_url, model = (
+            llm_config if llm_config is not None else _resolve_vlm_config(Path(env_file))
+        )
         with OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0) as client:
             summarizer = make_vlm_summarizer(client, model)
-            return enrich_objects(document, cache_path, summarizer)
+            return enrich_objects(
+                document,
+                cache_path,
+                summarizer,
+                max_workers=4,
+                on_progress=on_progress,
+            )
 
     def _run_ingest_job(
         *,
@@ -515,6 +627,8 @@ def create_app(
         mineru_dir: Path | None,
         run_enrich: bool,
         use_vec: bool,
+        user_llm: tuple[str, str, str] | None = None,
+        user_mineru_token: str | None = None,
     ) -> None:
         """在后台线程按阶段推进 PDF 解析、对象增强与 Zilliz 向量入库。"""
         try:
@@ -523,8 +637,15 @@ def create_app(
                 if pdf_path is None:
                     raise ValueError("缺少 pdf_path 或 mineru_dir。")
                 _update_job(job_id, status="running", stage="parsing", progress=15)
-                parse_fn = parse_pdf if parse_pdf is not None else _default_parse_pdf
-                resolved_mineru = Path(parse_fn(paper_id, pdf_path, Path(ingest_output_dir))).resolve()
+                if parse_pdf is not None:
+                    resolved_mineru = Path(parse_pdf(paper_id, pdf_path, Path(ingest_output_dir))).resolve()
+                else:
+                    resolved_mineru = _default_parse_pdf(
+                        paper_id,
+                        pdf_path,
+                        Path(ingest_output_dir),
+                        mineru_token=user_mineru_token,
+                    ).resolve()
                 _update_job(job_id, mineru_dir=str(resolved_mineru), progress=40)
 
             doc = MinerUDocument(resolved_mineru)
@@ -532,8 +653,26 @@ def create_app(
             enriched_summaries: dict[str, str] | None = None
             if run_enrich:
                 _update_job(job_id, status="running", stage="enriching", progress=55)
-                enrich_fn = enrich_paper if enrich_paper is not None else _default_enrich_paper
-                enriched_summaries = enrich_fn(doc, cache_path)
+                if enrich_paper is not None:
+                    enriched_summaries = enrich_paper(doc, cache_path)
+                else:
+                    def _on_enrich_progress(done: int, total: int) -> None:
+                        """按已完成对象占比将进度平滑映射至 55%–79% 区间。
+
+                        参数：
+                            done：已完成（含缓存命中）的对象数量。
+                            total：本篇论文待增强的对象总数。
+                        """
+                        ratio = (done / total) if total > 0 else 1.0
+                        pct = min(79, 55 + int(ratio * 24))
+                        _update_job(job_id, status="running", stage="enriching", progress=pct)
+
+                    enriched_summaries = _default_enrich_paper(
+                        doc,
+                        cache_path,
+                        on_progress=_on_enrich_progress,
+                        llm_config=user_llm,
+                    )
             elif cache_path.is_file():
                 enriched_summaries = load_enrichment_cache(cache_path)
 
@@ -566,9 +705,39 @@ def create_app(
                 error=type(exc).__name__,
             )
 
+    def _require_user_llm(request: Request) -> tuple[str, str, str] | None:
+        """提取用户 LLM 配置；严格 BYOK 模式下若缺失则拒绝请求（401），禁止回退 `.env`。
+
+        参数：
+            request：FastAPI 当前请求对象。
+        """
+        cfg = _extract_user_llm_config(request)
+        if strict_byok and cfg is None:
+            raise HTTPException(
+                status_code=401,
+                detail="当前服务已开启严格 BYOK 模式，请提供 X-User-LLM-Api-Key、X-User-LLM-Base-Url 与 X-User-LLM-Model 请求头。",
+            )
+        return cfg
+
+    def _require_user_mineru_token(request: Request) -> str | None:
+        """提取用户 MinerU Token；严格 BYOK 模式下若缺失则拒绝请求（401），禁止回退 `.env`。
+
+        参数：
+            request：FastAPI 当前请求对象。
+        """
+        tok = _extract_user_mineru_token(request)
+        if strict_byok and tok is None:
+            raise HTTPException(
+                status_code=401,
+                detail="当前服务已开启严格 BYOK 模式，请提供 X-User-Mineru-Token 请求头。",
+            )
+        return tok
+
     @app.post("/api/papers/ingest", status_code=202)
-    def ingest_paper_async(req: IngestRequest) -> JSONResponse:
+    def ingest_paper_async(req: IngestRequest, request: Request) -> JSONResponse:
         """异步提交 PDF 解析、对象增强与 Zilliz 入库任务，立即返回 202 Accepted。"""
+        user_llm = _require_user_llm(request) if (req.run_enrich and enrich_paper is None) else _extract_user_llm_config(request)
+        user_mineru_token = _require_user_mineru_token(request) if (not req.mineru_dir and parse_pdf is None) else _extract_user_mineru_token(request)
         paper_id = (req.paper_id or "").strip()
         if not paper_id:
             raise HTTPException(status_code=400, detail="paper_id 不能为空。")
@@ -590,19 +759,12 @@ def create_app(
             resolved_pdf = candidate
 
         job_id = f"job_{uuid.uuid4().hex[:12]}"
-        now = _utc_now_iso()
         with lock:
-            state["jobs"][job_id] = {
-                "job_id": job_id,
-                "paper_id": paper_id,
-                "status": "queued",
-                "stage": "queued",
-                "progress": 0,
-                "mineru_dir": str(resolved_mineru) if resolved_mineru is not None else None,
-                "error": None,
-                "created_at": now,
-                "updated_at": now,
-            }
+            _get_store().create_ingest_job(
+                job_id,
+                paper_id,
+                mineru_dir=str(resolved_mineru) if resolved_mineru is not None else None,
+            )
 
         threading.Thread(
             target=_run_ingest_job,
@@ -613,6 +775,8 @@ def create_app(
                 "mineru_dir": resolved_mineru,
                 "run_enrich": bool(req.run_enrich),
                 "use_vec": bool(req.use_vector),
+                "user_llm": user_llm,
+                "user_mineru_token": user_mineru_token,
             },
             daemon=True,
         ).start()
@@ -623,9 +787,9 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}")
     def get_job_status(job_id: str) -> dict[str, Any]:
-        """查询异步 PDF 解析入库任务的当前阶段与进度。"""
+        """查询持久化异步 PDF 解析入库任务的当前阶段与进度。"""
         with lock:
-            job = state["jobs"].get(job_id)
+            job = _get_store().get_ingest_job(job_id)
             if job is None:
                 raise HTTPException(status_code=404, detail=f"未找到任务：{job_id}")
             return dict(job)
@@ -746,12 +910,18 @@ def create_app(
             "latest_run": latest_run,
         }
 
-    def _execute_ask(paper_id: str, req: AskRequest) -> dict[str, Any]:
+    def _execute_ask(
+        paper_id: str,
+        req: AskRequest,
+        *,
+        user_llm: tuple[str, str, str] | None = None,
+    ) -> dict[str, Any]:
         """在锁保护下执行一次选区/标签/自由会话问答并补充可预览裁图 URL。
 
         参数：
             paper_id：目标论文标识。
             req：问答请求体。
+            user_llm：可选按请求透传的 `(api_key, base_url, model)`，仅用于本次请求并在结束后关闭客户端。
         """
         cleaned_question = (req.question or "").strip()
         if not cleaned_question:
@@ -767,76 +937,104 @@ def create_app(
             ),
         )
 
-        with lock:
-            service, mineru_dir = _get_service(paper_id)
-            store_inst = _get_store()
-            if req.thread_id:
-                thread_record = next(
-                    (item for item in store_inst.list_threads() if item["thread_id"] == req.thread_id),
-                    None,
-                )
-                if thread_record is None:
-                    raise HTTPException(status_code=404, detail=f"未找到会话：{req.thread_id}")
-                if thread_record["paper_id"] != paper_id:
-                    raise HTTPException(status_code=400, detail="会话与当前论文不匹配。")
-                result = service.ask_in_thread(req.thread_id, cleaned_question, budget=budget)
-            elif req.annotation_id:
-                try:
-                    opened = store_inst.open_annotation(req.annotation_id)
-                except KeyError as exc:
-                    raise HTTPException(
-                        status_code=404, detail=f"未找到标签：{req.annotation_id}"
-                    ) from exc
-                if opened["annotation"]["paper_id"] != paper_id:
-                    raise HTTPException(status_code=400, detail="标签与当前论文不匹配。")
-                result = service.ask_in_thread(
-                    opened["thread_id"], cleaned_question, budget=budget
-                )
-            elif req.region is not None:
-                try:
-                    region = Region(pdf_page=req.region.pdf_page, bbox=req.region.bbox)
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-                result = service.ask_with_selection(
-                    cleaned_question,
-                    region,
-                    selected_text=req.selected_text,
-                    note=req.note,
-                    budget=budget,
-                )
-            else:
-                result = service.ask_new_thread(cleaned_question, budget=budget)
+        with ExitStack() as req_stack:
+            p_ovr: PlannerCaller | None = None
+            r_ovr: ReflectorCaller | None = None
+            a_ovr: AnswerCaller | None = None
+            if user_llm is not None:
+                req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
+                req_stack.enter_context(req_client)
 
-            result = dict(result)
-            result["sent_images"] = _enrich_sent_images(
-                result.get("sent_images") or [],
-                paper_id=paper_id,
-                mineru_dir=mineru_dir,
-            )
+            with lock:
+                service, mineru_dir = _get_service(
+                    paper_id,
+                    planner_override=p_ovr,
+                    reflector_override=r_ovr,
+                    answerer_override=a_ovr,
+                )
+                store_inst = _get_store()
+                if req.thread_id:
+                    thread_record = next(
+                        (item for item in store_inst.list_threads() if item["thread_id"] == req.thread_id),
+                        None,
+                    )
+                    if thread_record is None:
+                        raise HTTPException(status_code=404, detail=f"未找到会话：{req.thread_id}")
+                    if thread_record["paper_id"] != paper_id:
+                        raise HTTPException(status_code=400, detail="会话与当前论文不匹配。")
+                    result = service.ask_in_thread(req.thread_id, cleaned_question, budget=budget)
+                elif req.annotation_id:
+                    try:
+                        opened = store_inst.open_annotation(req.annotation_id)
+                    except KeyError as exc:
+                        raise HTTPException(
+                            status_code=404, detail=f"未找到标签：{req.annotation_id}"
+                        ) from exc
+                    if opened["annotation"]["paper_id"] != paper_id:
+                        raise HTTPException(status_code=400, detail="标签与当前论文不匹配。")
+                    result = service.ask_in_thread(
+                        opened["thread_id"], cleaned_question, budget=budget
+                    )
+                elif req.region is not None:
+                    try:
+                        region = Region(pdf_page=req.region.pdf_page, bbox=req.region.bbox)
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    result = service.ask_with_selection(
+                        cleaned_question,
+                        region,
+                        selected_text=req.selected_text,
+                        note=req.note,
+                        budget=budget,
+                    )
+                else:
+                    result = service.ask_new_thread(cleaned_question, budget=budget)
+
+                result = dict(result)
+                result["sent_images"] = _enrich_sent_images(
+                    result.get("sent_images") or [],
+                    paper_id=paper_id,
+                    mineru_dir=mineru_dir,
+                )
         return result
 
     @app.post("/api/papers/{paper_id}/ask")
-    def ask_paper(paper_id: str, req: AskRequest) -> dict[str, Any]:
+    def ask_paper(paper_id: str, req: AskRequest, request: Request) -> dict[str, Any]:
         """统一多模态 Agent 问答入口，支持选区新建标签、同标签续聊或全篇自由对话。"""
-        return _execute_ask(paper_id, req)
+        user_llm = _require_user_llm(request)
+        return _execute_ask(paper_id, req, user_llm=user_llm)
 
     @app.post("/api/threads/{thread_id}/compact")
-    def compact_thread(thread_id: str) -> dict[str, Any]:
+    def compact_thread(thread_id: str, request: Request) -> dict[str, Any]:
         """手动压缩指定会话的当前上下文纪元并释放旧图，适合在同一会话中切换话题。"""
-        store_inst = _get_store()
-        thread_record = next(
-            (item for item in store_inst.list_threads() if item["thread_id"] == thread_id),
-            None,
-        )
-        if thread_record is None:
-            raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}")
-        with ask_lock:
-            service, _ = _get_service(thread_record["paper_id"])
-            return service.compact_thread(thread_id)
+        user_llm = _require_user_llm(request)
+        with ExitStack() as req_stack:
+            p_ovr: PlannerCaller | None = None
+            r_ovr: ReflectorCaller | None = None
+            a_ovr: AnswerCaller | None = None
+            if user_llm is not None:
+                req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
+                req_stack.enter_context(req_client)
+            with lock:
+                store_inst = _get_store()
+                thread_record = next(
+                    (item for item in store_inst.list_threads() if item["thread_id"] == thread_id),
+                    None,
+                )
+                if thread_record is None:
+                    raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}")
+                service, _ = _get_service(
+                    thread_record["paper_id"],
+                    planner_override=p_ovr,
+                    reflector_override=r_ovr,
+                    answerer_override=a_ovr,
+                )
+                return service.compact_thread(thread_id)
 
     @app.post("/api/papers/{paper_id}/ask/stream")
-    def ask_paper_stream(paper_id: str, req: AskRequest) -> StreamingResponse:
+    def ask_paper_stream(paper_id: str, req: AskRequest, request: Request) -> StreamingResponse:
         """SSE 流式问答入口：实时推送节点进度（status）、回答增量（token）与最终结果（done）。"""
+        user_llm = _require_user_llm(request)
         if not (req.question or "").strip():
             raise HTTPException(status_code=400, detail="问题不能为空。")
 
@@ -849,7 +1047,7 @@ def create_app(
                 lambda piece: events_q.put({"type": "token", "content": piece})
             )
             try:
-                result = _execute_ask(paper_id, req)
+                result = _execute_ask(paper_id, req, user_llm=user_llm)
                 events_q.put({"type": "done", "result": result})
             except HTTPException as exc:
                 events_q.put({"type": "error", "detail": exc.detail})
@@ -887,6 +1085,206 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"未找到运行记录：{run_id}") from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # -----------------------------------------------------------------------
+    # 论文全文翻译接口（SQLite WAL 缓存 + P0/P1 优先级调度）
+    # -----------------------------------------------------------------------
+
+    def _get_translation_context(
+        paper_id: str,
+        lang: str,
+    ) -> tuple[Path, MinerUDocument, TranslationStore, TranslationCoordinator]:
+        """获取指定论文与目标语种的文档、SQLite 翻译缓存与调度器实例。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        with lock:
+            paper = _get_paper_record(paper_id)
+            mineru_dir = Path(paper["mineru_dir"])
+            doc = _get_document(paper_id)
+            t_store = state["translation_stores"].get(paper_id)
+            if t_store is None:
+                t_store = TranslationStore(mineru_dir / "translation" / "cache.sqlite3")
+                state["translation_stores"][paper_id] = t_store
+            t_store.ensure_initialized(doc, cleaned_lang)
+            coord_key = (paper_id, cleaned_lang)
+            coord = state["translation_coordinators"].get(coord_key)
+            if coord is None:
+                coord = TranslationCoordinator(t_store, doc, cleaned_lang)
+                state["translation_coordinators"][coord_key] = coord
+            return mineru_dir, doc, t_store, coord
+
+    def _make_translation_img_builder(paper_id: str, mineru_dir: Path) -> Callable[[str], str | None]:
+        """构造将 MinerU 相对裁图路径转为 `/api/papers/{paper_id}/crop?path=...` 的回调。"""
+        resolved_root = mineru_dir.resolve()
+        images_root = (resolved_root / "images").resolve()
+
+        def _build(raw_path: str) -> str | None:
+            cleaned = (raw_path or "").strip()
+            if not cleaned:
+                return None
+            if "/" not in cleaned:
+                cleaned = f"images/{cleaned}"
+            candidate = (resolved_root / cleaned).resolve()
+            if not candidate.is_relative_to(images_root) or not candidate.is_file():
+                return None
+            rel = candidate.relative_to(resolved_root).as_posix()
+            return f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel, safe='/')}"
+
+        return _build
+
+    def _open_translation_llm(
+        user_llm: tuple[str, str, str] | None,
+        stack: ExitStack,
+    ) -> tuple[TranslationLLM, str]:
+        """构造当前请求使用的翻译模型回调（支持测试注入、BYOK 与 `.env` 回退）。"""
+        if translation_llm is not None:
+            return translation_llm, "custom"
+        api_key, base_url, model = (
+            user_llm if user_llm is not None else _resolve_vlm_config(Path(env_file))
+        )
+        client = stack.enter_context(
+            OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0)
+        )
+        return make_compat_translation_llm(client, model), model
+
+    def _stream_translation_pages(
+        paper_id: str,
+        pages: list[int] | None,
+        lang: str,
+        *,
+        priority: int,
+        user_llm: tuple[str, str, str] | None,
+    ) -> StreamingResponse:
+        """统一执行 P0 按页或 P1 全篇翻译并返回 SSE 事件流。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        target_pages = (
+            list(pages)
+            if pages is not None
+            else t_store.list_pending_pages(cleaned_lang)
+        )
+
+        events_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+        def _worker() -> None:
+            with ExitStack() as req_stack:
+                try:
+                    llm_fn, model_name = _open_translation_llm(user_llm, req_stack)
+                    for event in coord.run_pages_events(
+                        target_pages,
+                        llm_fn,
+                        priority=priority,
+                        model_name=model_name,
+                        img_url_builder=img_builder,
+                    ):
+                        events_q.put(event)
+                except Exception as exc:
+                    events_q.put({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
+                finally:
+                    events_q.put(None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _event_stream():
+            while True:
+                item = events_q.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/papers/{paper_id}/translation")
+    def get_paper_translation(
+        paper_id: str,
+        lang: str = Query(default="zh-CN"),
+    ) -> dict[str, Any]:
+        """获取指定论文的全文翻译缓存快照与页级状态。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        snap = t_store.get_snapshot(
+            cleaned_lang,
+            running=coord.is_running,
+            img_url_builder=img_builder,
+        )
+        return {"paper_id": paper_id, **snap}
+
+    @app.post("/api/papers/{paper_id}/translation/pages")
+    def translate_paper_pages(
+        paper_id: str,
+        req: TranslatePagesRequest,
+        request: Request,
+    ) -> StreamingResponse:
+        """以 P0 高优先级按需翻译指定页，返回 SSE 事件流。"""
+        user_llm = _require_user_llm(request)
+        return _stream_translation_pages(
+            paper_id,
+            req.pages,
+            req.lang,
+            priority=0,
+            user_llm=user_llm,
+        )
+
+    @app.post("/api/papers/{paper_id}/translation/full")
+    def translate_paper_full(
+        paper_id: str,
+        req: TranslateLangRequest,
+        request: Request,
+    ) -> StreamingResponse:
+        """将全篇未完成页以 P1 优先级入队翻译，返回 SSE 事件流（支持期间 P0 插队）。"""
+        user_llm = _require_user_llm(request)
+        return _stream_translation_pages(
+            paper_id,
+            None,
+            req.lang,
+            priority=1,
+            user_llm=user_llm,
+        )
+
+    @app.post("/api/papers/{paper_id}/translation/cancel")
+    def cancel_paper_translation(
+        paper_id: str,
+        req: TranslateLangRequest,
+    ) -> dict[str, Any]:
+        """取消指定论文后台全篇翻译队列（已完成页保留在 SQLite）。"""
+        cleaned_lang = (req.lang or "zh-CN").strip() or "zh-CN"
+        _mineru_dir, _doc, _t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        coord.cancel()
+        return {"ok": True, "cancelled": True}
+
+    @app.post("/api/papers/{paper_id}/translation/blocks/{block_id}/retry")
+    def retry_translation_block(
+        paper_id: str,
+        block_id: str,
+        req: TranslateLangRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """重新翻译单个结构化块并写回 SQLite 缓存。"""
+        user_llm = _require_user_llm(request)
+        cleaned_lang = (req.lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, _coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        meta = t_store.get_meta(cleaned_lang) or {}
+        with ExitStack() as req_stack:
+            llm_fn, _model = _open_translation_llm(user_llm, req_stack)
+            try:
+                updated, usage = retry_single_block(
+                    t_store,
+                    block_id,
+                    cleaned_lang,
+                    llm_fn,
+                    glossary=meta.get("glossary") or {},
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=f"未找到块：{block_id}") from exc
+        raw_img = updated.pop("img_path", "")
+        updated["img_url"] = img_builder(raw_img) if raw_img else None
+        return {"ok": True, "block": updated, "usage": usage}
 
     return app
 

@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from .answer_context import build_answer_context
+from .answer_schema import ContextItem
 from .mineru import MinerUDocument
 from .object_enrich import _resolve_vlm_config, load_enrichment_cache
 from .parent_chlid import build_parent_child
@@ -14,44 +15,54 @@ from .rag_answer import AnswerCaller, answer_question, build_multimodal_messages
 from .visual_search import VisualIndex
 
 
-def _collect_item_pages(item: dict) -> set[int]:
-    """从单条证据或关联对象字典中提取全部来源 PDF 页码（从 1 开始）。
+def _collect_meta_pages(meta: dict) -> set[int]:
+    """从 LangChain Document 元数据字典中提取全部来源 PDF 页码。
 
     参数：
-        item：evidence 或 related_objects 中的单条字典。
+        meta：Document.metadata 字典，可能含 `pdf_pages` 与 `sources` 列表。
     """
-    pages = {int(p) for p in (item.get("pdf_pages") or [])}
-    for src in item.get("sources") or []:
+    pages = {int(p) for p in (meta.get("pdf_pages") or [])}
+    for src in meta.get("sources") or []:
         if src.get("pdf_page") is not None:
             pages.add(int(src["pdf_page"]))
     return pages
 
 
-def _collect_item_block_ids(item: dict) -> set[str]:
-    """从单条证据或关联对象字典中提取全部 source_block_id。
+def _collect_item_pages(item: ContextItem) -> set[int]:
+    """从单条证据或关联对象中提取全部来源 PDF 页码（从 1 开始）。
 
     参数：
-        item：evidence 或 related_objects 中的单条字典。
+        item：`ContextItem` 证据条目或父块关联对象。
+    """
+    pages = set(item.pages)
+    for src in item.sources:
+        pages.add(src.pdf_page)
+    return pages
+
+
+def _collect_item_block_ids(item: ContextItem) -> set[str]:
+    """从单条证据或关联对象中提取全部 source_block_id。
+
+    参数：
+        item：`ContextItem` 证据条目或父块关联对象。
     """
     ids: set[str] = set()
-    if item.get("source_block_id"):
-        ids.add(str(item["source_block_id"]))
-    for src in item.get("sources") or []:
-        if src.get("source_block_id"):
-            ids.add(str(src["source_block_id"]))
+    if item.source_block_id:
+        ids.add(item.source_block_id)
+    for src in item.sources:
+        ids.add(src.source_block_id)
     return ids
 
 
-def _has_valid_image(item: dict) -> bool:
+def _has_valid_image(item: ContextItem) -> bool:
     """判断证据或关联对象是否附带了存在的本地官方裁图文件。
 
     参数：
-        item：evidence 或 related_objects 中的单条字典。
+        item：`ContextItem` 证据条目或父块关联对象。
     """
-    image = item.get("image")
-    if not image or not image.get("path"):
+    if item.image is None or not item.image.path:
         return False
-    return Path(image["path"]).is_file()
+    return Path(item.image.path).is_file()
 
 
 def evaluate_single_question(
@@ -92,8 +103,8 @@ def evaluate_single_question(
         max_images=max_images,
     )
 
-    evidence = context.get("evidence", [])
-    parent_contexts = context.get("parent_contexts", [])
+    evidence = context.evidence
+    parent_contexts = context.parent_contexts
 
     # 1) 统计页码命中（Hit@K）与倒数排名（MRR）：
     # MRR 按 evidence 排名计算首个命中预期页的倒数排名；Hit@K 综合 evidence 与展开父块覆盖页码。
@@ -109,10 +120,10 @@ def evaluate_single_question(
     parent_store = index.parents
     for parent in parent_contexts:
         if parent_store is not None:
-            docs = parent_store.mget([parent["parent_id"]])
+            docs = parent_store.mget([parent.parent_id])
             if docs and docs[0] is not None:
-                hit_pages.update(_collect_item_pages(docs[0].metadata))
-        for obj in parent.get("related_objects", []):
+                hit_pages.update(_collect_meta_pages(docs[0].metadata))
+        for obj in parent.related_objects:
             hit_pages.update(_collect_item_pages(obj))
 
     page_hit = bool(expected_pages & hit_pages) if expected_pages else False
@@ -123,13 +134,13 @@ def evaluate_single_question(
     direct_object_hit = False
     related_object_hit = False
     if is_object_question:
-        def _matches_target(item: dict) -> bool:
+        def _matches_target(item: ContextItem) -> bool:
             """校验对象项是否匹配预期类型、目标块 ID（或页码）且附带有效裁图。
 
             参数：
-                item：待校验的 evidence 或 related_objects 条目字典。
+                item：待校验的 `ContextItem` 证据或父块关联对象。
             """
-            if item.get("kind") not in expected_kinds:
+            if item.kind not in expected_kinds:
                 return False
             if not _has_valid_image(item):
                 return False
@@ -142,7 +153,7 @@ def evaluate_single_question(
             related_object_hit = any(
                 _matches_target(obj)
                 for parent in parent_contexts
-                for obj in parent.get("related_objects", [])
+                for obj in parent.related_objects
             )
 
     # 3) 通过 build_multimodal_messages 准确统计去重后实际可发送的官方裁图数。
@@ -168,11 +179,11 @@ def evaluate_single_question(
         "sent_image_count": len(sent_images),
         "evidence_summary": [
             {
-                "citation_id": item["citation_id"],
-                "kind": item["kind"],
-                "pdf_pages": item.get("pdf_pages", []),
+                "citation_id": item.citation_id,
+                "kind": item.kind,
+                "pdf_pages": item.pages,
                 "source_block_ids": sorted(_collect_item_block_ids(item)),
-                "ranks": item.get("ranks", {}),
+                "ranks": dict(item.ranks),
             }
             for item in evidence
         ],
@@ -180,9 +191,9 @@ def evaluate_single_question(
 
     if caller is not None:
         ans = answer_question(query, context, caller)
-        record["answer"] = ans["answer"]
-        record["citations"] = ans["citations"]
-        record["used_model"] = ans["used_model"]
+        record["answer"] = ans.answer
+        record["citations"] = ans.citations.to_dict()
+        record["used_model"] = ans.used_model
 
     return record
 

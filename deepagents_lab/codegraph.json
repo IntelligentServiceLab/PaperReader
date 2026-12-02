@@ -1,0 +1,13 @@
+{
+  "exclude": [
+    ".venv/",
+    ".venv-markdown/",
+    ".tmp/",
+    ".idea/",
+    "**/__pycache__/**",
+    "imports/",
+    "runs/",
+    ".env",
+    ".env.*"
+  ]
+}

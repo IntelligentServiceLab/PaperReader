@@ -1,0 +1,12 @@
+__pycache__/
+imports/
+.env
+.venv/
+.idea/
+.tmp/
+jieba.cache
+.venv-markdown/
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -18,10 +19,22 @@ from openai import (
     RateLimitError,
 )
 
+from ..answer_schema import (
+    AnswerContext,
+    AvailableObject,
+    CalculationRecord,
+    CitationCheck,
+    ContextItem,
+    ImageRef,
+    ParentContext,
+    SentImage,
+    SubQuery,
+)
+from ..llm_compat import create_chat_completion_compat
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer, verify_citations
 from .spatial import build_citation_targets
-from .state import AgentState, RunBudget, SelectionAnchor
+from .state import AgentState, RunBudget, SelectionAnchor, ToolTrace
 from .store import AgentStore
 from .tools import PaperToolchain
 
@@ -40,6 +53,9 @@ _TOKEN_EMITTER: ContextVar[Callable[[str], None] | None] = ContextVar(
 )
 _THINKING_MODE: ContextVar[bool | None] = ContextVar(
     "_THINKING_MODE", default=None
+)
+_LLM_STAGE: ContextVar[str] = ContextVar(
+    "_LLM_STAGE", default="unknown"
 )
 
 
@@ -108,9 +124,12 @@ def _record_openai_usage(response: Any) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return
-    acc["prompt_tokens"] += int(getattr(usage, "prompt_tokens", 0) or 0)
-    acc["completion_tokens"] += int(getattr(usage, "completion_tokens", 0) or 0)
-    acc["total_tokens"] += int(getattr(usage, "total_tokens", 0) or 0)
+    p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+    c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+    t_tok = int(getattr(usage, "total_tokens", 0) or 0)
+    acc["prompt_tokens"] += p_tok
+    acc["completion_tokens"] += c_tok
+    acc["total_tokens"] += t_tok
 
     details = getattr(usage, "prompt_tokens_details", None)
     if isinstance(details, dict):
@@ -120,6 +139,20 @@ def _record_openai_usage(response: Any) -> None:
     else:
         cached = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
     acc["cached_tokens"] += cached
+
+    stage = _LLM_STAGE.get()
+    call_hit_rate = round((cached / p_tok) * 100, 1) if p_tok > 0 else 0.0
+    acc.setdefault("calls", []).append({
+        "stage": stage,
+        "prompt_tokens": p_tok,
+        "completion_tokens": c_tok,
+        "total_tokens": t_tok,
+        "cached_tokens": cached,
+        "cache_hit_rate": call_hit_rate,
+    })
+    if stage == "answerer":
+        # 仅记录回答器单次上下文长度（不累加多轮/多节点开销），供纪元压缩水位线判断。
+        acc["answer_prompt_tokens"] = p_tok
 
 
 def _invoke_guarded_caller(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
@@ -150,6 +183,9 @@ def _snapshot_usage() -> dict[str, Any]:
             "total_tokens": 0,
             "cached_tokens": 0,
             "cache_hit_rate": 0.0,
+            "answer_prompt_tokens": 0,
+            "answer_cache_hit_rate": 0.0,
+            "calls": [],
         }
     started_at = acc.get("_started_at")
     duration_ms = (
@@ -160,6 +196,14 @@ def _snapshot_usage() -> dict[str, Any]:
     prompt_tokens = int(acc.get("prompt_tokens", 0))
     cached_tokens = int(acc.get("cached_tokens", 0))
     hit_rate = round((cached_tokens / prompt_tokens) * 100, 1) if prompt_tokens > 0 else 0.0
+    calls = [dict(c) for c in (acc.get("calls") or [])]
+    answer_calls = [c for c in calls if c.get("stage") == "answerer"]
+    answer_prompt_tokens = int(acc.get("answer_prompt_tokens") or 0)
+    ans_sum_prompt = sum(int(c.get("prompt_tokens") or 0) for c in answer_calls)
+    ans_sum_cached = sum(int(c.get("cached_tokens") or 0) for c in answer_calls)
+    answer_hit_rate = (
+        round((ans_sum_cached / ans_sum_prompt) * 100, 1) if ans_sum_prompt > 0 else 0.0
+    )
     return {
         "duration_ms": max(0, duration_ms),
         "llm_calls": int(acc.get("llm_calls", 0)),
@@ -168,6 +212,9 @@ def _snapshot_usage() -> dict[str, Any]:
         "total_tokens": int(acc.get("total_tokens", 0)),
         "cached_tokens": cached_tokens,
         "cache_hit_rate": hit_rate,
+        "answer_prompt_tokens": answer_prompt_tokens,
+        "answer_cache_hit_rate": answer_hit_rate,
+        "calls": calls,
     }
 
 _VALID_ROUTES = {"chitchat", "clarify", "paper_qa"}
@@ -210,8 +257,11 @@ _PLANNER_SYSTEM_PROMPT = (
     "\"simple\" 用于概念解释、术语定义、框选单个公式/图/表的直接讲解（如“实时数据库是啥？”、“讲解一下这个公式”、“这张图讲了什么？”）；"
     "\"complex\" 仅用于多表/多方法对比、多公式联合推导、数值计算或提升幅度分析、跨章节综述或需要多步核查的问题。\n"
     "- resolved_question: 字符串，结合历史对话和选区锚点补全指代后的完整独立问题。\n"
-    "- sub_queries: 字符串数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询；"
-    "对于“XX 是指什么”类概念解释题，只生成 1 条聚焦该术语的查询，不要过度拆分成字段清单、设备型号等无关维度）；"
+    "- sub_queries: 对象数组（单意图仅 1 条，复合问题最多 2 条，禁止输出近义重复查询；"
+    "对于“XX 是指什么”类概念解释题，只生成 1 条聚焦该术语的查询，不要过度拆分成字段清单、设备型号等无关维度）。"
+    "请先根据系统前缀中的【目录结构】与【导言与前文概览】判断论文主体语种（切勿因中文论文附带英文 Abstract 而误判为英文论文），"
+    "每项格式为 {\"query\": \"<语义检索句>\", \"bm25_query\": \"<与论文主体同语种的高密度关键词/专有名词/缩写/图表编号>\"}："
+    "若论文为英文而用户用中文提问，bm25_query 必须填写英文核心学术术语与原文关键词；若涉及图表/公式，保留 Table 1 / Fig. 2 等英文编号及必要中文词以兼顾图表 VLM 摘要；"
     "注意选区仅用于消解指代和提供关注线索，不要把检索范围锁死在选区页。\n"
     "- need_visual_ids: 字符串数组（可空），仅当选区明确框中了图/表/公式且问题直接指向其视觉细节时，"
     "列入对应的 object_id 以便按需看图。\n"
@@ -229,7 +279,9 @@ _REFLECTOR_SYSTEM_PROMPT = (
     "- reason: 字符串，简短说明充分或不足的原因。\n"
     "- need_visual_ids: 字符串数组，仅当问题明确指向某目标对象且尚未查看（在 uninspected_visual_objects 中）时填入其 object_id；"
     "严禁把同页无关对象拉进来凑数，也禁止再发同义 search_paper 重复搜索。\n"
-    "- sub_queries: 字符串数组（最多 2 条），仅当目标内容完全未命中时才换新词补充检索。\n"
+    "- sub_queries: 对象数组（最多 2 条），仅当目标内容完全未命中时才换新词补充检索；"
+    "每项格式为 {\"query\": \"<语义检索句>\", \"bm25_query\": \"<与论文主体同语种的高密度关键词/专有名词/缩写/图表编号>\"}，"
+    "请依据系统前缀中的目录与导言正文判断论文主体语种，英文论文务必在 bm25_query 中填入英文核心术语与 Table/Fig 编号。\n"
     "- need_parent_ids: 字符串数组，仅允许形如 paper:parent:N 的父块 ID。\n"
     "- calculations: 字符串数组，需要确定性复算的纯算术表达式（如提升比例、差值、均值）。"
 )
@@ -270,12 +322,12 @@ class GraphState(AgentState, total=False):
     need_parent_ids: list[str]
     pending_calculations: list[str]
     executed_queries: list[str]
-    calculations: list[dict[str, Any]]
-    available_objects: list[dict[str, Any]]
+    calculations: list[CalculationRecord]
+    available_objects: list[AvailableObject]
     clarify_message: str
-    sent_images: list[dict[str, Any]]
+    sent_images: list[SentImage]
     allowed_citation_ids: list[str]
-    normalized_context: dict[str, Any]
+    normalized_context: AnswerContext
     epoch_state: dict[str, Any]
     epoch_citation_targets: dict[str, dict[str, Any]]
 
@@ -348,6 +400,52 @@ def _clean_str_list(values: Any, *, max_items: int | None = None) -> list[str]:
     return out
 
 
+def _clean_sub_queries(values: Any, *, max_items: int | None = None) -> list[SubQuery]:
+    """将规划/反思输出的 sub_queries 规范化为去重后的 `SubQuery` 列表。
+
+    同时兼容新格式对象字典、旧格式纯字符串（自动补空 BM25 查询）与已构造的 `SubQuery`。
+
+    参数：
+        values：待规范化的列表或可迭代对象。
+        max_items：可选最大保留条数；为 None 时不截断。
+    """
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[SubQuery] = []
+    seen: set[str] = set()
+    for item in values:
+        if isinstance(item, str):
+            query = item.strip()
+            bm25_query = ""
+        elif isinstance(item, SubQuery):
+            query = item.query.strip()
+            bm25_query = item.bm25_query.strip()
+        elif isinstance(item, dict):
+            query = str(item.get("query") or "").strip()
+            bm25_query = str(item.get("bm25_query") or "").strip()
+        else:
+            continue
+        if not query:
+            continue
+        candidate = SubQuery(query=query, bm25_query=bm25_query)
+        if candidate.dedup_key in seen:
+            continue
+        seen.add(candidate.dedup_key)
+        out.append(candidate)
+        if max_items is not None and len(out) >= max_items:
+            break
+    return out
+
+
+def _sub_query_dedup_key(item: SubQuery) -> str:
+    """返回结构化子查询的跨步去重键。
+
+    参数：
+        item：包含 `query` 与可选 `bm25_query` 的子查询对象。
+    """
+    return item.dedup_key
+
+
 def _compact_history(history: list[dict[str, Any]], *, max_messages: int = 8) -> list[dict[str, str]]:
     """裁剪近期会话历史为轻量角色+正文摘要列表，控制提示词长度。
 
@@ -365,131 +463,106 @@ def _compact_history(history: list[dict[str, Any]], *, max_messages: int = 8) ->
     return result
 
 
-def _evidence_dedup_key(item: dict[str, Any]) -> str:
-    """为单条检索证据生成稳定去重键。
+def _evidence_dedup_key(item: ContextItem) -> str:
+    """返回单条证据的稳定去重键，统一委托给 `ContextItem.uid`。
 
     参数：
-        item：证据字典，可能包含 `child_id`、`object_id` 或 `kind`+`source_block_id`。
+        item：证据条目，按对象 ID、子块 ID 或来源块 ID 依次降级。
     """
-    if item.get("child_id"):
-        return f"child:{item['child_id']}"
-    if item.get("object_id"):
-        return f"obj:{item['object_id']}"
-    if item.get("source_block_id"):
-        return f"blk:{item.get('kind', 'text')}:{item['source_block_id']}"
-    return f"fallback:{json.dumps(item, ensure_ascii=False, sort_keys=True)}"
+    return item.uid
 
 
 def _merge_evidence(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """按 child_id / object_id 合并去重检索证据列表，保持首次出现顺序。
+    existing: list[ContextItem],
+    incoming: list[ContextItem],
+) -> list[ContextItem]:
+    """按稳定身份键合并去重检索证据列表，保持首次出现顺序。
 
     参数：
         existing：已有证据列表。
         incoming：本轮新检索到的证据列表。
     """
-    merged = [dict(item) for item in existing]
-    seen = {_evidence_dedup_key(item) for item in merged}
+    merged = [replace(item) for item in existing]
+    seen = {item.uid for item in merged}
     for item in incoming:
-        key = _evidence_dedup_key(item)
-        if key in seen:
+        if item.uid in seen:
             continue
-        seen.add(key)
-        merged.append(dict(item))
+        seen.add(item.uid)
+        merged.append(replace(item))
     return merged
 
 
 def _merge_parent_contexts(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    existing: list[ParentContext],
+    incoming: list[ParentContext],
+) -> list[ParentContext]:
     """按 parent_id 合并去重父块上下文，并合并其下的 related_objects。
 
     参数：
         existing：已有父块上下文列表。
         incoming：本轮新获取的父块上下文列表。
     """
-    merged: list[dict[str, Any]] = []
-    by_id: dict[str, dict[str, Any]] = {}
-
-    for item in existing:
-        pid = item.get("parent_id")
-        copy_item = dict(item)
-        copy_item["related_objects"] = [dict(obj) for obj in item.get("related_objects", [])]
-        merged.append(copy_item)
-        if pid:
-            by_id[pid] = copy_item
+    merged = [replace(item, related_objects=list(item.related_objects)) for item in existing]
+    by_id = {item.parent_id: item for item in merged}
 
     for item in incoming:
-        pid = item.get("parent_id")
-        if pid and pid in by_id:
-            target = by_id[pid]
-            if not target.get("text") and item.get("text"):
-                target["text"] = item["text"]
-            seen_rel = {
-                obj.get("object_id") or obj.get("child_id") or obj.get("source_block_id")
-                for obj in target.get("related_objects", [])
-            }
-            for obj in item.get("related_objects", []):
-                oid = obj.get("object_id") or obj.get("child_id") or obj.get("source_block_id")
-                if oid and oid in seen_rel:
-                    continue
-                if oid:
-                    seen_rel.add(oid)
-                target["related_objects"].append(dict(obj))
+        target = by_id.get(item.parent_id)
+        if target is None:
+            copy_item = replace(item, related_objects=list(item.related_objects))
+            merged.append(copy_item)
+            by_id[item.parent_id] = copy_item
             continue
-
-        copy_item = dict(item)
-        copy_item["related_objects"] = [dict(obj) for obj in item.get("related_objects", [])]
-        merged.append(copy_item)
-        if pid:
-            by_id[pid] = copy_item
+        if not target.text and item.text:
+            target.text = item.text
+        if not target.pdf_pages and item.pdf_pages:
+            target.pdf_pages = list(item.pdf_pages)
+        seen_rel = {obj.uid for obj in target.related_objects}
+        for obj in item.related_objects:
+            if obj.uid in seen_rel:
+                continue
+            seen_rel.add(obj.uid)
+            target.related_objects.append(obj)
 
     return merged
 
 
 def _merge_available_objects(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    existing: list[AvailableObject],
+    incoming: list[AvailableObject],
+) -> list[AvailableObject]:
     """按 object_id 合并去重可供按需读图的对象元数据列表。
 
     参数：
         existing：已有候选对象列表。
         incoming：本轮新发现的候选对象列表。
     """
-    merged = [dict(item) for item in existing]
-    seen = {item.get("object_id") for item in merged if item.get("object_id")}
+    merged = [replace(item) for item in existing]
+    seen = {item.object_id for item in merged}
     for item in incoming:
-        oid = item.get("object_id")
-        if oid and oid in seen:
+        if item.object_id in seen:
             continue
-        if oid:
-            seen.add(oid)
-        merged.append(dict(item))
+        seen.add(item.object_id)
+        merged.append(replace(item))
     return merged
 
 
 def _merge_inspected_images(
-    existing: list[dict[str, Any]],
-    incoming: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """按 object_id 合并去重已通过 inspect_visual 批准查看的对象记录。
+    existing: list[ContextItem],
+    incoming: list[ContextItem],
+) -> list[ContextItem]:
+    """按对象 ID 合并去重已通过 inspect_visual 批准查看的对象记录。
 
     参数：
         existing：此前已批准查看的对象记录列表。
         incoming：本轮 inspect_visual 返回的对象记录列表。
     """
-    merged = [dict(item) for item in existing]
-    seen = {item.get("object_id") for item in merged if item.get("object_id")}
+    merged = [replace(item) for item in existing]
+    seen = {item.uid for item in merged}
     for item in incoming:
-        oid = item.get("object_id")
-        if not oid or oid in seen:
+        if item.uid in seen:
             continue
-        seen.add(oid)
-        merged.append(dict(item))
+        seen.add(item.uid)
+        merged.append(replace(item))
     return merged
 
 
@@ -635,6 +708,7 @@ def compact_thread_epoch(
     ]
 
     # 压缩阶段关闭思考模式且不向前端推送流式正文 token。
+    t_stage = _LLM_STAGE.set("compact")
     t_think = _THINKING_MODE.set(False)
     t_tok = _TOKEN_EMITTER.set(None)
     try:
@@ -644,6 +718,7 @@ def compact_thread_epoch(
     finally:
         _TOKEN_EMITTER.reset(t_tok)
         _THINKING_MODE.reset(t_think)
+        _LLM_STAGE.reset(t_stage)
 
     if not summary_text:
         summary_text = _fallback_epoch_summary(epoch_state)
@@ -680,18 +755,18 @@ def _materialize_epoch_messages(epoch_messages: list[dict[str, Any]]) -> list[di
 
 
 def _build_incremental_context(
-    evidence: list[dict[str, Any]],
-    parent_contexts: list[dict[str, Any]],
-    inspected_images: list[dict[str, Any]],
+    evidence: list[ContextItem],
+    parent_contexts: list[ParentContext],
+    inspected_images: list[ContextItem],
     epoch_state: dict[str, Any],
-) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+) -> tuple[AnswerContext, list[str], dict[str, Any]]:
     """基于当前纪元状态执行跨轮增量去重与单调引用编号，避免重复灌入已有正文与裁图。
 
     参数：
         evidence：本轮累计去重后的检索证据列表。
         parent_contexts：本轮累计去重后的父块上下文列表。
         inspected_images：本轮通过 `inspect_visual` 批准查看的对象记录列表。
-        epoch_state：当前会话活跃的纪元状态字典。
+        epoch_state：当前会话活跃的纪元状态字典（该字典会落盘为 JSON，故保持纯字典）。
 
     返回：
         三元组 `(delta_context, reused_citation_ids, updated_meta)`，其中 `delta_context`
@@ -703,24 +778,22 @@ def _build_incremental_context(
     next_e = int(epoch_state.get("next_e_index") or 1)
     next_r = int(epoch_state.get("next_r_index") or 1)
 
-    approved_by_id: dict[str, dict[str, Any]] = {}
+    approved_by_id: dict[str, ContextItem] = {}
     for rec in inspected_images:
-        oid = rec.get("object_id")
-        if oid:
-            approved_by_id[oid] = rec
+        if rec.object_id:
+            approved_by_id[rec.object_id] = rec
 
     reused_ids: list[str] = []
     seen_reused: set[str] = set()
-    delta_evidence: list[dict[str, Any]] = []
+    delta_evidence: list[ContextItem] = []
     present_object_ids: set[str] = set()
     evidence_object_ids: set[str] = set()
 
     for raw in evidence:
-        item = dict(raw)
-        item.pop("image", None)
-        key = _evidence_dedup_key(item)
-        oid = item.get("object_id") or item.get("child_id")
-        is_visual = item.get("kind") in ("figure", "table", "formula") and bool(oid)
+        item = replace(raw, image=None)
+        key = item.uid
+        oid = item.object_id or item.child_id
+        is_visual = item.is_visual and bool(oid)
         if is_visual and oid:
             present_object_ids.add(oid)
             evidence_object_ids.add(oid)
@@ -729,10 +802,10 @@ def _build_incremental_context(
             existing_cid = seen_evidence[key]
             # 若该视觉对象上轮仅以文本出现、本轮首次批准看图，则以原编号补充发送官方裁图。
             approved = approved_by_id.get(oid) if (is_visual and oid) else None
-            if approved and approved.get("image_path") and oid not in seen_image_ids:
-                item["citation_id"] = existing_cid
-                item["image"] = {"path": approved["image_path"]}
-                delta_evidence.append(item)
+            if approved and approved.image_path and oid not in seen_image_ids:
+                delta_evidence.append(
+                    replace(item, citation_id=existing_cid, image=ImageRef(path=approved.image_path))
+                )
             else:
                 if existing_cid not in seen_reused:
                     seen_reused.add(existing_cid)
@@ -742,24 +815,22 @@ def _build_incremental_context(
         cid = f"E{next_e}"
         next_e += 1
         seen_evidence[key] = cid
-        item["citation_id"] = cid
+        item = replace(item, citation_id=cid)
         if is_visual and oid:
             approved = approved_by_id.get(oid)
-            if approved and approved.get("image_path") and oid not in seen_image_ids:
-                item["image"] = {"path": approved["image_path"]}
+            if approved and approved.image_path and oid not in seen_image_ids:
+                item = replace(item, image=ImageRef(path=approved.image_path))
         delta_evidence.append(item)
 
-    delta_parents: list[dict[str, Any]] = []
+    delta_parents: list[ParentContext] = []
     for raw_parent in parent_contexts:
-        parent = dict(raw_parent)
-        rel_out: list[dict[str, Any]] = []
-        for raw_obj in raw_parent.get("related_objects", []):
-            obj = dict(raw_obj)
-            obj.pop("image", None)
-            oid = obj.get("object_id") or obj.get("child_id")
+        rel_out: list[ContextItem] = []
+        for raw_obj in raw_parent.related_objects:
+            obj = replace(raw_obj, image=None)
+            oid = obj.object_id or obj.child_id
             if oid and oid in evidence_object_ids:
                 continue
-            obj_key = _evidence_dedup_key(obj)
+            obj_key = obj.uid
             if obj_key in seen_evidence:
                 existing_cid = seen_evidence[obj_key]
                 if existing_cid not in seen_reused:
@@ -769,10 +840,14 @@ def _build_incremental_context(
             if oid and oid in seen_related:
                 existing_rcid = seen_related[oid]
                 approved = approved_by_id.get(oid)
-                if approved and approved.get("image_path") and oid not in seen_image_ids:
-                    obj["citation_id"] = existing_rcid
-                    obj["image"] = {"path": approved["image_path"]}
-                    rel_out.append(obj)
+                if approved and approved.image_path and oid not in seen_image_ids:
+                    rel_out.append(
+                        replace(
+                            obj,
+                            citation_id=existing_rcid,
+                            image=ImageRef(path=approved.image_path),
+                        )
+                    )
                 elif existing_rcid not in seen_reused:
                     seen_reused.add(existing_rcid)
                     reused_ids.append(existing_rcid)
@@ -780,31 +855,33 @@ def _build_incremental_context(
 
             rcid = f"R{next_r}"
             next_r += 1
+            obj = replace(obj, citation_id=rcid)
             if oid:
                 seen_related[oid] = rcid
                 present_object_ids.add(oid)
                 approved = approved_by_id.get(oid)
-                if approved and approved.get("image_path") and oid not in seen_image_ids:
-                    obj["image"] = {"path": approved["image_path"]}
-            obj["citation_id"] = rcid
+                if approved and approved.image_path and oid not in seen_image_ids:
+                    obj = replace(obj, image=ImageRef(path=approved.image_path))
             rel_out.append(obj)
-        parent["related_objects"] = rel_out
-        delta_parents.append(parent)
+        delta_parents.append(replace(raw_parent, related_objects=rel_out))
 
     for rec in inspected_images:
-        oid = rec.get("object_id")
+        oid = rec.object_id
         if not oid or oid in present_object_ids:
             continue
         present_object_ids.add(oid)
         key = f"obj:{oid}"
         if key in seen_evidence:
             existing_cid = seen_evidence[key]
-            if oid not in seen_image_ids and rec.get("image_path"):
-                item = dict(rec)
-                item["child_id"] = oid
-                item["citation_id"] = existing_cid
-                item["image"] = {"path": rec["image_path"]}
-                delta_evidence.append(item)
+            if oid not in seen_image_ids and rec.image_path:
+                delta_evidence.append(
+                    replace(
+                        rec,
+                        child_id=oid,
+                        citation_id=existing_cid,
+                        image=ImageRef(path=rec.image_path),
+                    )
+                )
             elif existing_cid not in seen_reused:
                 seen_reused.add(existing_cid)
                 reused_ids.append(existing_cid)
@@ -813,19 +890,10 @@ def _build_incremental_context(
         cid = f"E{next_e}"
         next_e += 1
         seen_evidence[key] = cid
-        item = dict(rec)
-        item["child_id"] = oid
-        item["citation_id"] = cid
-        if rec.get("image_path") and oid not in seen_image_ids:
-            item["image"] = {"path": rec["image_path"]}
-        else:
-            item.pop("image", None)
-        delta_evidence.append(item)
+        image = ImageRef(path=rec.image_path) if rec.image_path and oid not in seen_image_ids else None
+        delta_evidence.append(replace(rec, child_id=oid, citation_id=cid, image=image))
 
-    delta_context = {
-        "evidence": delta_evidence,
-        "parent_contexts": delta_parents,
-    }
+    delta_context = AnswerContext(evidence=delta_evidence, parent_contexts=delta_parents)
     delta_targets = build_citation_targets(delta_context)
     merged_targets = dict(epoch_state.get("citation_targets") or {})
     merged_targets.update(delta_targets)
@@ -843,13 +911,13 @@ def _build_incremental_context(
 
 
 def _build_normalized_context(
-    evidence: list[dict[str, Any]],
-    parent_contexts: list[dict[str, Any]],
-    inspected_images: list[dict[str, Any]],
-) -> dict[str, Any]:
+    evidence: list[ContextItem],
+    parent_contexts: list[ParentContext],
+    inspected_images: list[ContextItem],
+) -> AnswerContext:
     """统一重排 E1.. / R1.. 引用编号，并严格按 inspect_visual 批准清单挂载裁图。
 
-    未通过 `inspect_visual` 批准的对象不会附带 `image` 字段；通过 `inspect_visual`
+    未通过 `inspect_visual` 批准的对象不会附带 `image`；通过 `inspect_visual`
     直接查看但不在检索结果中的对象会自动补充到 `evidence` 末尾以便引用和回指高亮。
 
     参数：
@@ -858,71 +926,60 @@ def _build_normalized_context(
         inspected_images：通过 `inspect_visual` 已批准查看的对象记录列表。
 
     返回：
-        与 `build_citation_targets()` 兼容的标准化字典 `{"evidence": [...], "parent_contexts": [...]}`。
+        重新编号后的 `AnswerContext`。
     """
-    approved_by_id: dict[str, dict[str, Any]] = {}
+    approved_by_id: dict[str, ContextItem] = {}
     for rec in inspected_images:
-        oid = rec.get("object_id")
-        if oid:
-            approved_by_id[oid] = rec
+        if rec.object_id:
+            approved_by_id[rec.object_id] = rec
 
     present_object_ids: set[str] = set()
-    normalized_evidence: list[dict[str, Any]] = []
+    normalized_evidence: list[ContextItem] = []
 
     for raw in evidence:
-        item = dict(raw)
-        item.pop("image", None)
-        oid = item.get("object_id") or item.get("child_id")
-        if item.get("kind") in ("figure", "table", "formula") and oid:
+        item = replace(raw, image=None)
+        oid = item.object_id or item.child_id
+        if item.is_visual and oid:
             present_object_ids.add(oid)
             approved = approved_by_id.get(oid)
-            if approved and approved.get("image_path"):
-                item["image"] = {"path": approved["image_path"]}
+            if approved and approved.image_path:
+                item = replace(item, image=ImageRef(path=approved.image_path))
         normalized_evidence.append(item)
 
     evidence_object_ids = set(present_object_ids)
-    normalized_parents: list[dict[str, Any]] = []
+    normalized_parents: list[ParentContext] = []
     for raw_parent in parent_contexts:
-        parent = dict(raw_parent)
-        rel_out: list[dict[str, Any]] = []
-        for raw_obj in raw_parent.get("related_objects", []):
-            obj = dict(raw_obj)
-            obj.pop("image", None)
-            oid = obj.get("object_id") or obj.get("child_id")
+        rel_out: list[ContextItem] = []
+        for raw_obj in raw_parent.related_objects:
+            obj = replace(raw_obj, image=None)
+            oid = obj.object_id or obj.child_id
             if oid and oid in evidence_object_ids:
                 # 已作为直接证据获得 E* 编号的对象不再重复编为 R*，避免模型同时引用 [E1][R1]。
                 continue
             if oid:
                 present_object_ids.add(oid)
                 approved = approved_by_id.get(oid)
-                if approved and approved.get("image_path"):
-                    obj["image"] = {"path": approved["image_path"]}
+                if approved and approved.image_path:
+                    obj = replace(obj, image=ImageRef(path=approved.image_path))
             rel_out.append(obj)
-        parent["related_objects"] = rel_out
-        normalized_parents.append(parent)
+        normalized_parents.append(replace(raw_parent, related_objects=rel_out))
 
     # 若有直接通过 inspect_visual 查看的对象（如选区框中的图表）未出现在检索证据中，
     # 补充进 normalized_evidence，使其获得合法的 E* 编号与 0–1000 引用回指高亮框。
     for rec in inspected_images:
-        oid = rec.get("object_id")
+        oid = rec.object_id
         if not oid or oid in present_object_ids:
             continue
         present_object_ids.add(oid)
-        item = dict(rec)
-        item["child_id"] = oid
-        if rec.get("image_path"):
-            item["image"] = {"path": rec["image_path"]}
-        else:
-            item.pop("image", None)
-        normalized_evidence.append(item)
+        image = ImageRef(path=rec.image_path) if rec.image_path else None
+        normalized_evidence.append(replace(rec, child_id=oid, image=image))
 
-    for index, item in enumerate(normalized_evidence, start=1):
-        item["citation_id"] = f"E{index}"
+    normalized_evidence = [
+        replace(item, citation_id=f"E{index}")
+        for index, item in enumerate(normalized_evidence, start=1)
+    ]
 
-    return {
-        "evidence": normalized_evidence,
-        "parent_contexts": normalized_parents,
-    }
+    return AnswerContext(evidence=normalized_evidence, parent_contexts=normalized_parents)
 
 
 def _build_paper_static_prefix(document: Any, paper_id: str) -> str:
@@ -1048,22 +1105,22 @@ def _build_paper_qa_messages(
     resolved_question: str,
     history: list[dict[str, Any]],
     origin_anchor: dict[str, Any] | None,
-    normalized_context: dict[str, Any],
-    calculations: list[dict[str, Any]],
+    normalized_context: AnswerContext,
+    calculations: list[CalculationRecord],
     paper_static_prefix: str = "",
     complexity: str = "complex",
     reused_citation_ids: list[str] | None = None,
     include_history: bool = True,
     prior_epoch_messages: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[str], list[SentImage]]:
     """将多轮上下文、标准化证据、批准裁图和确定性计算结果拼装为前缀缓存友好的多模态消息。
 
     参数：
         question：用户本轮原始提问。
         resolved_question：经指代消解后的独立问题。
         history：近期会话历史消息列表（仅在无 Append-Only 纪元前序消息时拼入文本摘要）。
-        origin_anchor：可选的文档选区锚点字典。
-        normalized_context：`_build_normalized_context()` 或 `_build_incremental_context()` 产出的上下文。
+        origin_anchor：可选的文档选区锚点字典（该字典直接发给模型，故保持 JSON 形态）。
+        normalized_context：`_build_normalized_context()` 或 `_build_incremental_context()` 产出的证据包。
         calculations：`safe_calculate` 产出的确定性计算记录列表。
         paper_static_prefix：当前论文的固定目录与摘要前缀，用于提升前缀缓存命中率。
         complexity：问题复杂度（`"simple"` 或 `"complex"`），用于控制作答篇幅与详略策略。
@@ -1075,7 +1132,7 @@ def _build_paper_qa_messages(
         三元组 `(messages, allowed_citation_ids, sent_images)`。
     """
     allowed_ids: list[str] = []
-    sent_images: list[dict[str, Any]] = []
+    sent_images: list[SentImage] = []
     seen_image_paths: set[str] = set()
     image_parts: list[tuple[str, Path]] = []
 
@@ -1083,7 +1140,7 @@ def _build_paper_qa_messages(
         cid: str,
         kind: str,
         pdf_pages: list[int],
-        image_info: dict[str, Any] | None,
+        image: ImageRef | None,
         object_id: str | None = None,
     ) -> bool:
         """校验已批准裁图文件存在后登记为待发送图片，按绝对路径去重。
@@ -1092,12 +1149,12 @@ def _build_paper_qa_messages(
             cid：该对象对应的引用编号（如 E1 或 R1）。
             kind：对象类型（figure、table 或 formula）。
             pdf_pages：1-based PDF 页码列表。
-            image_info：包含 `path` 键的裁图信息字典或 None。
+            image：包含本地裁图路径的引用或 None。
             object_id：可选对象 ID，写入审计清单便于追溯。
         """
-        if not isinstance(image_info, dict) or not image_info.get("path"):
+        if image is None or not image.path:
             return False
-        path = Path(image_info["path"])
+        path = Path(image.path)
         resolved = str(path.resolve())
         if not path.is_file() or resolved in seen_image_paths:
             return False
@@ -1105,14 +1162,16 @@ def _build_paper_qa_messages(
         page_label = ",".join(str(p) for p in pdf_pages) if pdf_pages else "?"
         label = f"以下官方裁图对应 [{cid}]（{kind}，PDF 第 {page_label} 页）："
         image_parts.append((label, path))
-        sent_images.append({
-            "citation_id": cid,
-            "object_id": object_id,
-            "kind": kind,
-            "pdf_pages": list(pdf_pages),
-            "path": resolved,
-            "label": label,
-        })
+        sent_images.append(
+            SentImage(
+                citation_id=cid,
+                kind=kind,
+                pdf_pages=list(pdf_pages),
+                path=resolved,
+                object_id=object_id,
+                label=label,
+            )
+        )
         return True
 
     text_sections: list[str] = []
@@ -1151,34 +1210,34 @@ def _build_paper_qa_messages(
     evidence_lines: list[str] = []
     text_evidence_by_parent: dict[str, list[tuple[str, str]]] = {}
     all_text_evidence: list[tuple[str, str]] = []
-    for item in normalized_context.get("evidence", []):
-        cid = item["citation_id"]
+    for item in normalized_context.evidence:
+        if item.citation_id is None:
+            raise ValueError(f"证据 {item.uid} 缺少引用编号，无法组装回答消息。")
+        cid = item.citation_id
         allowed_ids.append(cid)
-        kind = item.get("kind", "text")
-        pages = item.get("pdf_pages") or []
+        pages = item.pages
         page_str = ",".join(str(p) for p in pages)
-        if kind == "text":
-            section = item.get("section") or "正文"
-            item_text = item.get("text", "")
+        if item.kind == "text":
+            section = item.section or "正文"
+            item_text = item.text or ""
             all_text_evidence.append((cid, item_text))
-            pid = item.get("parent_id")
-            if pid:
-                text_evidence_by_parent.setdefault(pid, []).append((cid, item_text))
+            if item.parent_id:
+                text_evidence_by_parent.setdefault(item.parent_id, []).append((cid, item_text))
             evidence_lines.append(
                 f"[{cid}]（正文，章节：{section}，PDF 第 {page_str} 页）\n{item_text}"
             )
             continue
 
-        oid = item.get("object_id") or item.get("child_id")
-        has_img = _register_image(cid, kind, pages, item.get("image"), object_id=oid)
-        header = f"[{cid}]（{kind}，PDF 第 {page_str} 页）"
+        oid = item.object_id or item.child_id
+        has_img = _register_image(cid, item.kind, pages, item.image, object_id=oid)
+        header = f"[{cid}]（{item.kind}，PDF 第 {page_str} 页）"
         details: list[str] = []
-        if item.get("caption_text"):
-            details.append(f"题注：{item['caption_text']}")
+        if item.caption_text:
+            details.append(f"题注：{item.caption_text}")
         if has_img:
             details.append("已附带官方裁图，请直接查看下方对应图片。")
         else:
-            fallback = item.get("latex") or item.get("html") or ""
+            fallback = item.latex or item.html or ""
             if fallback:
                 details.append(f"（未附带裁图，解析文本参考）\n{fallback[:2500]}")
         evidence_lines.append(header + ("\n" + "\n".join(details) if details else ""))
@@ -1188,30 +1247,29 @@ def _build_paper_qa_messages(
 
     related_counter = 0
     parent_lines: list[str] = []
-    for parent in normalized_context.get("parent_contexts", []):
-        pid = parent.get("parent_id", "")
+    for parent in normalized_context.parent_contexts:
+        pid = parent.parent_id
         matched_children = text_evidence_by_parent.get(pid, []) if pid else []
         if not matched_children:
             matched_children = all_text_evidence
-        deduped_parent_text = _dedup_parent_text(parent.get("text", ""), matched_children)
+        deduped_parent_text = _dedup_parent_text(parent.text, matched_children)
 
         related_lines: list[str] = []
-        for obj in parent.get("related_objects", []):
+        for obj in parent.related_objects:
             related_counter += 1
-            rcid = obj.get("citation_id") or f"R{related_counter}"
+            rcid = obj.citation_id or f"R{related_counter}"
             allowed_ids.append(rcid)
-            kind = obj.get("kind", "object")
-            pages = obj.get("pdf_pages") or []
+            pages = obj.pages
             page_str = ",".join(str(p) for p in pages)
-            oid = obj.get("object_id") or obj.get("child_id")
-            has_img = _register_image(rcid, kind, pages, obj.get("image"), object_id=oid)
-            desc = f"[{rcid}]（同父块关联 {kind}，PDF 第 {page_str} 页）"
-            if obj.get("caption_text"):
-                desc += f" 题注：{obj['caption_text']}"
+            oid = obj.object_id or obj.child_id
+            has_img = _register_image(rcid, obj.kind, pages, obj.image, object_id=oid)
+            desc = f"[{rcid}]（同父块关联 {obj.kind}，PDF 第 {page_str} 页）"
+            if obj.caption_text:
+                desc += f" 题注：{obj.caption_text}"
             if has_img:
                 desc += "（已附带官方裁图）"
-            elif obj.get("latex") or obj.get("html"):
-                raw = (obj.get("latex") or obj.get("html") or "")[:1500]
+            elif obj.latex or obj.html:
+                raw = (obj.latex or obj.html or "")[:1500]
                 desc += f"\n（未附带裁图，解析文本参考）{raw}"
             related_lines.append(desc)
 
@@ -1229,9 +1287,9 @@ def _build_paper_qa_messages(
     if parent_lines:
         text_sections.append("=== 补充正文上下文与关联对象 ===\n" + "\n\n".join(parent_lines))
 
-    ok_calcs = [item for item in calculations if item.get("ok") and item.get("result") is not None]
+    ok_calcs = [item for item in calculations if item.ok and item.result is not None]
     if ok_calcs:
-        calc_lines = [f"- {item['expression']} = {item['result']:g}" for item in ok_calcs]
+        calc_lines = [f"- {item.expression} = {item.result:g}" for item in ok_calcs]
         text_sections.append("=== 确定性计算器复算结果 ===\n" + "\n".join(calc_lines))
 
     if complexity == "simple":
@@ -1285,32 +1343,27 @@ def _create_json_completion(
     model: str,
     messages: list[dict[str, Any]],
     thinking_supported: dict[str, bool],
+    temperature_supported: dict[str, bool] | None = None,
 ) -> Any:
-    """调用结构化决策模型并默认关闭思考模式；若上游不支持 enable_thinking 则自动降级。
+    """调用结构化决策模型并默认关闭思考模式；若上游不支持 enable_thinking 或 temperature 则自动降级。
 
     参数：
         client：OpenAI 兼容客户端实例。
         model：目标模型 ID。
         messages：待发送的消息列表。
         thinking_supported：可变标记字典，记录当前服务端是否支持 `enable_thinking`。
+        temperature_supported：可变标记字典，记录当前服务端是否支持 `temperature=0.0`。
     """
-    if thinking_supported["value"]:
-        try:
-            return client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=0.0,
-                extra_body={"enable_thinking": False},
-            )
-        except APIStatusError as exc:
-            if getattr(exc, "status_code", None) in (400, 422):
-                thinking_supported["value"] = False
-            else:
-                raise
-    return client.chat.completions.create(
-        model=model,
-        messages=messages,
+    return create_chat_completion_compat(
+        client,
+        {
+            "model": model,
+            "messages": messages,
+        },
         temperature=0.0,
+        enable_thinking=False,
+        temperature_supported=temperature_supported,
+        thinking_supported=thinking_supported,
     )
 
 
@@ -1322,6 +1375,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
         model：从 `.env` 读取的模型 ID。
     """
     thinking_supported = {"value": True}
+    temperature_supported = {"value": True}
 
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型生成结构化路由与子查询计划。
@@ -1341,6 +1395,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
                     {"role": "user", "content": user_prompt},
                 ],
                 thinking_supported=thinking_supported,
+                temperature_supported=temperature_supported,
             )
         )
         _record_openai_usage(response)
@@ -1353,7 +1408,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
             return {
                 "route": "paper_qa",
                 "resolved_question": question,
-                "sub_queries": [question] if question else [],
+                "sub_queries": [SubQuery(query=question)] if question else [],
                 "need_visual_ids": [],
                 "need_parent_ids": [],
                 "calculations": [],
@@ -1371,6 +1426,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
         model：从 `.env` 读取的模型 ID。
     """
     thinking_supported = {"value": True}
+    temperature_supported = {"value": True}
 
     def call(payload: dict[str, Any]) -> dict[str, Any]:
         """调用对话模型评估当前证据是否充分，不足时规划下一轮补充动作。
@@ -1390,6 +1446,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
                     {"role": "user", "content": user_prompt},
                 ],
                 thinking_supported=thinking_supported,
+                temperature_supported=temperature_supported,
             )
         )
         _record_openai_usage(response)
@@ -1402,6 +1459,56 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
 
     setattr(call, "_has_retry", True)
     return call
+
+
+def create_callers_from_config(
+    api_key: str,
+    base_url: str,
+    model: str,
+    *,
+    timeout: float = 120.0,
+) -> tuple[OpenAI, PlannerCaller, ReflectorCaller, AnswerCaller]:
+    """根据显式传入的模型配置构造独立的 OpenAI 客户端及 planner、reflector、answerer。
+
+    参数：
+        api_key：OpenAI 兼容接口密钥，严禁打印或落盘。
+        base_url：OpenAI 兼容接口地址。
+        model：目标对话/视觉模型 ID。
+        timeout：OpenAI 客户端单次请求超时时间（秒），默认 120.0。
+
+    返回：
+        四元组 `(client, planner, reflector, answerer)`，调用方负责关闭 `client`。
+    """
+    cleaned_key = (api_key or "").strip()
+    cleaned_url = (base_url or "").strip()
+    cleaned_model = (model or "").strip()
+    if not cleaned_key or not cleaned_url or not cleaned_model:
+        raise ValueError("api_key、base_url 与 model 均不能为空。")
+
+    client = OpenAI(api_key=cleaned_key, base_url=cleaned_url, timeout=timeout, max_retries=0)
+    raw_answerer = make_vlm_answerer(
+        client,
+        cleaned_model,
+        on_usage=_record_openai_usage,
+        on_token_getter=lambda: _TOKEN_EMITTER.get(),
+        thinking_getter=lambda: _THINKING_MODE.get(),
+    )
+
+    def guarded_answerer(messages: list[dict[str, Any]]) -> str:
+        """在重试保护边界内执行默认多模态回答器。
+
+        参数：
+            messages：多模态消息列表。
+        """
+        return _call_with_retry(lambda: raw_answerer(messages))
+
+    setattr(guarded_answerer, "_has_retry", True)
+    return (
+        client,
+        make_vlm_planner(client, cleaned_model),
+        make_vlm_reflector(client, cleaned_model),
+        guarded_answerer,
+    )
 
 
 def create_default_callers_from_env(
@@ -1419,30 +1526,7 @@ def create_default_callers_from_env(
         四元组 `(client, planner, reflector, answerer)`，调用方需负责关闭 `client`。
     """
     api_key, base_url, model = _resolve_vlm_config(env_file)
-    client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
-    raw_answerer = make_vlm_answerer(
-        client,
-        model,
-        on_usage=_record_openai_usage,
-        on_token_getter=lambda: _TOKEN_EMITTER.get(),
-        thinking_getter=lambda: _THINKING_MODE.get(),
-    )
-
-    def guarded_answerer(messages: list[dict[str, Any]]) -> str:
-        """在重试保护边界内执行默认多模态回答器。
-
-        参数：
-            messages：多模态消息列表。
-        """
-        return _call_with_retry(lambda: raw_answerer(messages))
-
-    setattr(guarded_answerer, "_has_retry", True)
-    return (
-        client,
-        make_vlm_planner(client, model),
-        make_vlm_reflector(client, model),
-        guarded_answerer,
-    )
+    return create_callers_from_config(api_key, base_url, model, timeout=timeout)
 
 
 def build_paper_agent_graph(
@@ -1494,23 +1578,27 @@ def build_paper_agent_graph(
         question = (state.get("question") or "").strip()
         history = _compact_history(state.get("history") or [], max_messages=8)
         origin_anchor = state.get("origin_anchor")
-        decision = _invoke_guarded_caller(
-            planner,
-            {
-                "paper_id": state.get("paper_id", ""),
-                "question": question,
-                "history": history,
-                "origin_anchor": origin_anchor,
-                "paper_static_prefix": _get_paper_prefix(state),
-            },
-        ) or {}
+        t_stage = _LLM_STAGE.set("planner")
+        try:
+            decision = _invoke_guarded_caller(
+                planner,
+                {
+                    "paper_id": state.get("paper_id", ""),
+                    "question": question,
+                    "history": history,
+                    "origin_anchor": origin_anchor,
+                    "paper_static_prefix": _get_paper_prefix(state),
+                },
+            ) or {}
+        finally:
+            _LLM_STAGE.reset(t_stage)
 
         raw_route = str(decision.get("route") or "paper_qa").strip().lower()
         route = raw_route if raw_route in _VALID_ROUTES else "paper_qa"
         raw_complexity = str(decision.get("complexity") or "complex").strip().lower()
         complexity = raw_complexity if raw_complexity in ("simple", "complex") else "complex"
         resolved_question = str(decision.get("resolved_question") or "").strip() or question
-        sub_queries = _clean_str_list(decision.get("sub_queries"), max_items=2)
+        sub_queries = _clean_sub_queries(decision.get("sub_queries"), max_items=2)
         need_visual_ids = _clean_str_list(decision.get("need_visual_ids"))
         need_parent_ids = _filter_parent_ids(decision.get("need_parent_ids"))
         calculations = _clean_str_list(decision.get("calculations"))
@@ -1518,7 +1606,7 @@ def build_paper_agent_graph(
 
         if route == "paper_qa":
             if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
-                sub_queries = [resolved_question]
+                sub_queries = [SubQuery(query=resolved_question)]
         else:
             sub_queries = []
             need_visual_ids = []
@@ -1556,43 +1644,40 @@ def build_paper_agent_graph(
         visual_ids = _clean_str_list(state.get("need_visual_ids"))
         if visual_ids and toolchain.remaining_tool_calls > 0:
             vis_res = toolchain.inspect_visual(visual_ids)
-            if vis_res.get("ok"):
-                inspected_images = _merge_inspected_images(
-                    inspected_images, vis_res.get("inspected", [])
-                )
+            if vis_res.ok:
+                inspected_images = _merge_inspected_images(inspected_images, vis_res.inspected)
 
         for expr in _clean_str_list(state.get("pending_calculations")):
             if toolchain.remaining_tool_calls <= 0:
                 break
-            calc_res = toolchain.safe_calculate(expr)
-            calculations.append(calc_res)
+            calculations.append(toolchain.safe_calculate(expr))
 
         parent_ids = _filter_parent_ids(state.get("need_parent_ids"))
         if parent_ids and toolchain.remaining_tool_calls > 0:
             parent_res = toolchain.read_parent_context(parent_ids)
-            if parent_res.get("ok"):
+            if parent_res.ok:
                 incoming_parents = [
-                    {**p, "related_objects": []} for p in parent_res.get("parents", [])
+                    replace(p, related_objects=[]) for p in parent_res.parents
                 ]
                 parent_contexts = _merge_parent_contexts(parent_contexts, incoming_parents)
 
         # 每步最多执行 2 条不重复查询，避免同义/重复检索空耗预算。
         searches_this_step = 0
-        for query in _clean_str_list(state.get("sub_queries"), max_items=2):
+        for item in _clean_sub_queries(state.get("sub_queries"), max_items=2):
             if toolchain.remaining_tool_calls <= 0 or searches_this_step >= 2:
                 break
-            qkey = _normalize_query_key(query)
+            qkey = _sub_query_dedup_key(item)
             if qkey in seen_query_keys:
                 continue
             seen_query_keys.add(qkey)
-            executed_queries.append(query)
+            executed_queries.append(qkey)
             searches_this_step += 1
-            res = toolchain.search_paper(query)
-            if res.get("ok"):
-                evidence = _merge_evidence(evidence, res.get("evidence", []))
-                parent_contexts = _merge_parent_contexts(parent_contexts, res.get("parent_contexts", []))
+            res = toolchain.search_paper(item.query, bm25_query=item.bm25_query or None)
+            if res.ok:
+                evidence = _merge_evidence(evidence, res.context.evidence)
+                parent_contexts = _merge_parent_contexts(parent_contexts, res.context.parent_contexts)
                 available_objects = _merge_available_objects(
-                    available_objects, res.get("available_objects", [])
+                    available_objects, res.available_objects
                 )
 
         return {
@@ -1602,7 +1687,7 @@ def build_paper_agent_graph(
             "inspected_images": inspected_images,
             "calculations": calculations,
             "executed_queries": executed_queries,
-            "tool_traces": [trace.to_dict() for trace in toolchain.traces],
+            "tool_traces": list(toolchain.traces),
             "step_count": int(state.get("step_count") or 0) + 1,
             "sub_queries": [],
             "need_visual_ids": [],
@@ -1635,7 +1720,7 @@ def build_paper_agent_graph(
         inspected_list = state.get("inspected_images") or []
         calc_list = state.get("calculations") or []
         has_ok_calc = any(
-            item.get("ok") and item.get("result") is not None for item in calc_list
+            item.ok and item.result is not None for item in calc_list
         )
         if (
             state.get("complexity", "complex") == "simple"
@@ -1654,54 +1739,56 @@ def build_paper_agent_graph(
 
         evidence_summary = [
             {
-                "child_id": item.get("child_id"),
-                "kind": item.get("kind"),
-                "pdf_pages": item.get("pdf_pages", []),
-                "section": item.get("section", ""),
-                "text_preview": (item.get("text") or item.get("caption_text") or "")[:400],
+                "child_id": item.child_id,
+                "kind": item.kind,
+                "pdf_pages": item.pages,
+                "section": item.section or "",
+                "text_preview": (item.text or item.caption_text or "")[:400],
             }
             for item in (state.get("evidence") or [])
         ]
         parent_summary = [
             {
-                "parent_id": p.get("parent_id"),
-                "pdf_pages": p.get("pdf_pages", []),
-                "text_preview": (p.get("text") or "")[:400],
-                "related_object_ids": [
-                    obj.get("object_id") or obj.get("child_id")
-                    for obj in p.get("related_objects", [])
-                ],
+                "parent_id": p.parent_id,
+                "pdf_pages": p.pdf_pages,
+                "text_preview": (p.text or "")[:400],
+                "related_object_ids": [obj.object_id or obj.child_id for obj in p.related_objects],
             }
             for p in (state.get("parent_contexts") or [])
         ]
         inspected_ids = [
-            rec.get("object_id") for rec in (state.get("inspected_images") or []) if rec.get("object_id")
+            rec.object_id for rec in (state.get("inspected_images") or []) if rec.object_id
         ]
         inspected_set = set(inspected_ids)
         uninspected_visual_objects = [
-            obj for obj in (state.get("available_objects") or [])
-            if obj.get("object_id") and obj.get("object_id") not in inspected_set
+            obj.to_dict()
+            for obj in (state.get("available_objects") or [])
+            if obj.object_id not in inspected_set
         ]
 
-        decision = _invoke_guarded_caller(
-            reflector,
-            {
-                "question": state.get("question", ""),
-                "resolved_question": state.get("resolved_question", ""),
-                "origin_anchor": state.get("origin_anchor"),
-                "step_count": step_count,
-                "budget": budget.to_dict(),
-                "remaining_tool_calls": toolchain.remaining_tool_calls,
-                "remaining_images": toolchain.remaining_images,
-                "executed_queries": list(state.get("executed_queries") or []),
-                "evidence": evidence_summary,
-                "parent_contexts": parent_summary,
-                "uninspected_visual_objects": uninspected_visual_objects,
-                "inspected_image_ids": inspected_ids,
-                "calculations": list(state.get("calculations") or []),
-                "paper_static_prefix": _get_paper_prefix(state),
-            },
-        ) or {}
+        t_stage = _LLM_STAGE.set("reflector")
+        try:
+            decision = _invoke_guarded_caller(
+                reflector,
+                {
+                    "question": state.get("question", ""),
+                    "resolved_question": state.get("resolved_question", ""),
+                    "origin_anchor": state.get("origin_anchor"),
+                    "step_count": step_count,
+                    "budget": budget.to_dict(),
+                    "remaining_tool_calls": toolchain.remaining_tool_calls,
+                    "remaining_images": toolchain.remaining_images,
+                    "executed_queries": list(state.get("executed_queries") or []),
+                    "evidence": evidence_summary,
+                    "parent_contexts": parent_summary,
+                    "uninspected_visual_objects": uninspected_visual_objects,
+                    "inspected_image_ids": inspected_ids,
+                    "calculations": [item.to_dict() for item in (state.get("calculations") or [])],
+                    "paper_static_prefix": _get_paper_prefix(state),
+                },
+            ) or {}
+        finally:
+            _LLM_STAGE.reset(t_stage)
 
         if decision.get("sufficient", True):
             return {
@@ -1712,10 +1799,10 @@ def build_paper_agent_graph(
                 "pending_calculations": [],
             }
 
-        seen_query_keys = {_normalize_query_key(q) for q in (state.get("executed_queries") or [])}
+        seen_query_keys = set(state.get("executed_queries") or [])
         next_queries = [
-            q for q in _clean_str_list(decision.get("sub_queries"), max_items=2)
-            if _normalize_query_key(q) not in seen_query_keys
+            item for item in _clean_sub_queries(decision.get("sub_queries"), max_items=2)
+            if _sub_query_dedup_key(item) not in seen_query_keys
         ]
         next_visuals = _clean_str_list(decision.get("need_visual_ids"))
         next_parents = _filter_parent_ids(decision.get("need_parent_ids"))
@@ -1757,7 +1844,7 @@ def build_paper_agent_graph(
                 "answer": clarify_text,
                 "sent_images": [],
                 "allowed_citation_ids": [],
-                "normalized_context": {"evidence": [], "parent_contexts": []},
+                "normalized_context": AnswerContext(),
                 "stop_reason": "clarify",
             }
 
@@ -1767,6 +1854,7 @@ def build_paper_agent_graph(
                 messages.append({"role": item["role"], "content": item["content"]})
             messages.append({"role": "user", "content": question})
             emitted = {"any": False}
+            t_stage = _LLM_STAGE.set("chitchat")
             t_think = _THINKING_MODE.set(False)
             try:
                 if token_cb is not None:
@@ -1784,11 +1872,12 @@ def build_paper_agent_graph(
                     answer_text = _invoke_guarded_caller(answerer, messages).strip()
             finally:
                 _THINKING_MODE.reset(t_think)
+                _LLM_STAGE.reset(t_stage)
             return {
                 "answer": answer_text,
                 "sent_images": [],
                 "allowed_citation_ids": [],
-                "normalized_context": {"evidence": [], "parent_contexts": []},
+                "normalized_context": AnswerContext(),
                 "stop_reason": "chitchat",
             }
 
@@ -1796,7 +1885,7 @@ def build_paper_agent_graph(
         parent_contexts = list(state.get("parent_contexts") or [])
         inspected_images = list(state.get("inspected_images") or [])
         calculations = list(state.get("calculations") or [])
-        has_ok_calc = any(item.get("ok") and item.get("result") is not None for item in calculations)
+        has_ok_calc = any(item.ok and item.result is not None for item in calculations)
 
         if not evidence and not parent_contexts and not inspected_images and not has_ok_calc:
             if token_cb is not None:
@@ -1805,7 +1894,7 @@ def build_paper_agent_graph(
                 "answer": _EMPTY_EVIDENCE_MESSAGE,
                 "sent_images": [],
                 "allowed_citation_ids": [],
-                "normalized_context": {"evidence": [], "parent_contexts": []},
+                "normalized_context": AnswerContext(),
                 "stop_reason": state.get("stop_reason") or "no_evidence",
             }
 
@@ -1824,9 +1913,9 @@ def build_paper_agent_graph(
         incoming_new_images = sum(
             1
             for rec in inspected_images
-            if rec.get("object_id")
-            and rec.get("object_id") not in prior_seen_img_ids
-            and rec.get("image_path")
+            if rec.object_id
+            and rec.object_id not in prior_seen_img_ids
+            and rec.image_path
         )
         if _should_compact_epoch(epoch_state, incoming_new_images=incoming_new_images):
             _emit_status("synthesize_answer", "正在压缩前序上下文并开启新纪元…")
@@ -1856,6 +1945,7 @@ def build_paper_agent_graph(
         allowed_ids = list(updated_meta["allowed_ids"])
         emitted = {"any": False}
         want_thinking = state.get("complexity", "complex") == "complex"
+        t_stage = _LLM_STAGE.set("answerer")
         t_think = _THINKING_MODE.set(want_thinking)
         try:
             if token_cb is not None:
@@ -1873,20 +1963,17 @@ def build_paper_agent_graph(
                 answer_text = _invoke_guarded_caller(answerer, messages).strip()
         finally:
             _THINKING_MODE.reset(t_think)
+            _LLM_STAGE.reset(t_stage)
 
         user_text = str(messages[-1]["content"][0]["text"])
         user_images = [
-            {"label": str(img.get("label") or ""), "path": img["path"]}
+            {"label": img.label, "path": img.path}
             for img in raw_sent_images
-            if img.get("path")
-        ]
-        sent_images = [
-            {k: v for k, v in img.items() if k != "label"}
-            for img in raw_sent_images
+            if img.path
         ]
         next_seen_images = sorted(
             set(updated_meta["seen_image_ids"])
-            | {str(img["object_id"]) for img in sent_images if img.get("object_id")}
+            | {img.object_id for img in raw_sent_images if img.object_id}
         )
         next_epoch_messages = list(prior_epoch_messages)
         next_epoch_messages.append({"role": "user", "text": user_text, "images": user_images})
@@ -1907,7 +1994,7 @@ def build_paper_agent_graph(
         }
         return {
             "answer": answer_text,
-            "sent_images": sent_images,
+            "sent_images": list(raw_sent_images),
             "allowed_citation_ids": allowed_ids,
             "normalized_context": delta_context,
             "epoch_state": next_epoch_state,
@@ -1923,8 +2010,8 @@ def build_paper_agent_graph(
         """
         route = state.get("route", "paper_qa")
         answer = state.get("answer") or ""
-        sent_images = list(state.get("sent_images") or [])
-        tool_traces = list(state.get("tool_traces") or [t.to_dict() for t in toolchain.traces])
+        sent_images: list[SentImage] = list(state.get("sent_images") or [])
+        tool_traces: list[ToolTrace] = list(state.get("tool_traces") or toolchain.traces)
 
         if route == "paper_qa":
             allowed_ids = list(state.get("allowed_citation_ids") or [])
@@ -1933,19 +2020,16 @@ def build_paper_agent_graph(
             if epoch_targets:
                 citation_targets = {
                     cid: epoch_targets[cid]
-                    for cid in citations["valid"]
+                    for cid in citations.valid
                     if cid in epoch_targets
                 }
             else:
-                normalized_context = state.get("normalized_context") or {
-                    "evidence": [],
-                    "parent_contexts": [],
-                }
+                normalized_context = state.get("normalized_context") or AnswerContext()
                 citation_targets = build_citation_targets(
-                    normalized_context, citation_ids=citations["valid"]
+                    normalized_context, citation_ids=citations.valid
                 )
         else:
-            citations = {"valid": [], "invalid": [], "allowed": [], "ok": True}
+            citations = CitationCheck()
             citation_targets = {}
 
         thread_id = state.get("thread_id") or ""
@@ -1963,13 +2047,14 @@ def build_paper_agent_graph(
                 run_id,
                 status="completed",
                 resolved_question=state.get("resolved_question") or state.get("question", ""),
-                trace=tool_traces,
-                sent_images=sent_images,
+                # 落盘边界统一转为纯字典，SQLite 侧只处理 JSON 可序列化数据。
+                trace=[item.to_dict() for item in tool_traces],
+                sent_images=[img.to_dict(include_label=False) for img in sent_images],
                 usage=usage_snapshot,
             )
             if route == "paper_qa" and state.get("epoch_state"):
                 ep = dict(state["epoch_state"])
-                ep["last_prompt_tokens"] = int(usage_snapshot.get("prompt_tokens") or 0)
+                ep["last_prompt_tokens"] = int(usage_snapshot.get("answer_prompt_tokens") or 0)
                 store.save_thread_epoch(thread_id, ep)
 
         return {
@@ -2112,7 +2197,7 @@ def run_paper_agent(
         "step_count": 0,
         "budget": effective_budget.to_dict(),
         "answer": "",
-        "citations": {"valid": [], "invalid": [], "allowed": [], "ok": True},
+        "citations": CitationCheck(),
         "citation_targets": {},
         "sent_images": [],
         "allowed_citation_ids": [],
@@ -2126,6 +2211,8 @@ def run_paper_agent(
         "completion_tokens": 0,
         "total_tokens": 0,
         "cached_tokens": 0,
+        "answer_prompt_tokens": 0,
+        "calls": [],
     }
     usage_token = _USAGE_ACCUMULATOR.set(usage_acc)
     try:
@@ -2151,6 +2238,11 @@ def run_paper_agent(
     finally:
         _USAGE_ACCUMULATOR.reset(usage_token)
 
+    # 对外结果字典是 CLI 与 HTTP 的序列化边界，统一在此处把 dataclass 投影为纯字典。
+    citations_result: CitationCheck = final_state.get("citations") or CitationCheck()
+    sent_images_result: list[SentImage] = final_state.get("sent_images") or []
+    tool_traces_result: list[ToolTrace] = final_state.get("tool_traces") or []
+
     return {
         "paper_id": paper_id,
         "thread_id": thread_id,
@@ -2159,10 +2251,10 @@ def run_paper_agent(
         "question": cleaned_question,
         "resolved_question": final_state.get("resolved_question", cleaned_question),
         "answer": final_state.get("answer", ""),
-        "citations": final_state.get("citations", {"valid": [], "invalid": [], "allowed": [], "ok": True}),
+        "citations": citations_result.to_dict(),
         "citation_targets": final_state.get("citation_targets", {}),
-        "sent_images": final_state.get("sent_images", []),
-        "tool_traces": final_state.get("tool_traces", []),
+        "sent_images": [img.to_dict(include_label=False) for img in sent_images_result],
+        "tool_traces": [item.to_dict() for item in tool_traces_result],
         "step_count": final_state.get("step_count", 0),
         "stop_reason": final_state.get("stop_reason", ""),
         "usage": usage_snapshot,

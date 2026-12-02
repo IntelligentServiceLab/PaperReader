@@ -1,0 +1,77 @@
+{
+  "dataset_name": "03_2024_grid_fault_cross_modal_eval_v1",
+  "paper_id": "03_2024_grid_fault_cross_modal",
+  "paper_title": "A grid fault diagnosis framework based on adaptive integrated decomposition and cross-modal attention fusion",
+  "mineru_dir": "output/corpus/03_2024_Neural_Networks_Grid_Fault_Cross_Modal_Attention",
+  "questions": [
+    {
+      "id": "p03_q01",
+      "category": "cross_page_composite",
+      "query": "论文第 3 节 Preliminaries 介绍了哪三种信号分解方法（CEEMDAN、WPD、VMD），并在第 3 页指出单一电压或电流输入做电网故障诊断有什么局限？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        4,
+        5
+      ],
+      "expected_block_ids": [
+        "p3-b41",
+        "p4-b58",
+        "p4-b70",
+        "p5-b78"
+      ],
+      "notes": "第 3 页 p3-b41 说明单模态局限；第 4~5 页介绍 CEEMDAN、WPD、VMD。"
+    },
+    {
+      "id": "p03_q02",
+      "category": "figure",
+      "query": "Fig. 1 展示了 HGT（Heterogeneous Graph Transformer）的原理与结构，异构子图如何通过多层 HGT 预测任务结果？",
+      "answerable": true,
+      "expected_pages": [
+        6
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p6-b113"
+      ],
+      "notes": "第 6 页 Fig. 1（p6-b113）。"
+    },
+    {
+      "id": "p03_q03",
+      "category": "table",
+      "query": "Table 3 中 CIEV-AdaIDA-CMAF 模型的神经网络结构参数以及 Table 4 不同模态特征的故障诊断结果对比是怎样的？",
+      "answerable": true,
+      "expected_pages": [
+        12,
+        14
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p12-b225",
+        "p14-b263"
+      ],
+      "notes": "第 12 页 Table 3（p12-b225）和第 14 页 Table 4（p14-b263）。"
+    },
+    {
+      "id": "p03_q04",
+      "category": "formula",
+      "query": "第 4 页 CEEMDAN 分解的公式 (1) 和公式 (2) 如何通过添加自适应噪声并求均值计算第一阶 IMF 分量 C_1(t)？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b61",
+        "p4-b63"
+      ],
+      "notes": "第 4 页公式 (1) p4-b61 和公式 (2) p4-b63。"
+    }
+  ]
+}

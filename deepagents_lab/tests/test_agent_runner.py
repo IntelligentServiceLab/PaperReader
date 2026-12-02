@@ -1,0 +1,199 @@
+"""端到端离线验证 PaperAgentService 与 CLI：标签建聊、关库恢复、跨页续聊、Trace 与中断。"""
+
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+from typing import Any
+import unittest
+
+from deepagents_lab.agent import (
+    COORD_SPACE,
+    AgentStore,
+    PaperAgentService,
+    Region,
+    RunBudget,
+)
+from deepagents_lab.agent.runner import main as runner_main
+from deepagents_lab.mineru import MinerUDocument
+from deepagents_lab.parent_chlid import build_parent_child
+from deepagents_lab.visual_search import VisualIndex
+from tests._tmp import TempDir
+from tests.test_agent_graph import _create_sample_paper
+
+
+def _make_offline_callers() -> tuple[Any, Any, Any, list[dict[str, Any]]]:
+    """构造支持多轮问答与跨页追问的离线假回调三元组，同时记录规划器收到的输入。
+
+    返回：
+        四元组 `(planner, reflector, answerer, planner_inputs)`。
+    """
+    planner_inputs: list[dict[str, Any]] = []
+
+    def planner(payload: dict[str, Any]) -> dict[str, Any]:
+        """根据问题关键词生成检索子查询；首轮针对选区图按需看图，跨页追问全篇查表。
+
+        参数：
+            payload：包含 `question`、`history` 和 `origin_anchor` 的字典。
+        """
+        planner_inputs.append(payload)
+        q = payload["question"]
+        if "准确率" in q or "Table 1" in q or "第 2 页" in q:
+            return {
+                "route": "paper_qa",
+                "resolved_question": "Table 1 中我们的方法与基线的准确率对比是多少？",
+                "sub_queries": ["Table 1 accuracy baseline 88.1 92.4"],
+                "need_visual_ids": ["demo-paper:table:p2-b6"],
+            }
+        matched_objs = (payload.get("origin_anchor") or {}).get("matched_objects") or []
+        fig_ids = [obj["object_id"] for obj in matched_objs if obj["kind"] == "figure"]
+        return {
+            "route": "paper_qa",
+            "resolved_question": "Fig. 1 双流融合网络的作用是什么？",
+            "sub_queries": ["dual-stream fusion network Fig. 1"],
+            "need_visual_ids": fig_ids,
+        }
+
+    def reflector(payload: dict[str, Any]) -> dict[str, Any]:
+        """首轮取证后直接判定充分。参数：payload 为反思输入字典。"""
+        return {"sufficient": True, "reason": "离线测试首轮即充分"}
+
+    def answerer(messages: list[dict[str, Any]]) -> str:
+        """根据最新一轮用户消息返回带合法引用的确定性回答。参数：messages 为多模态消息列表。"""
+        import re
+        user_text = messages[-1]["content"][0]["text"]
+        if "Table 1" in user_text and "准确率" in user_text:
+            # 在增量单调编号下，提取本轮第 2 页 Table 1 证据编号进行引用。
+            e_ids = re.findall(r"\[(E\d+)\]（(?:table|正文，章节：2 Experiments)", user_text)
+            cid = e_ids[0] if e_ids else "E1"
+            return f"在基准测试中，基线准确率为 88.1%，我们的方法达到 92.4% [{cid}]。"
+        return "Fig. 1 展示了用于对齐视觉 token 与文本查询的双流融合网络 [E1]。"
+
+    return planner, reflector, answerer, planner_inputs
+
+
+class AgentRunnerTests(unittest.TestCase):
+    """覆盖 PaperAgentService 完整闭环及离线 CLI 诊断子命令。"""
+
+    def test_selection_annotation_reopen_cross_page_followup_trace_and_interrupt(self) -> None:
+        """端到端验证：框选建标签提问 → 关库重开恢复 → 同标签跨页续聊 → 查 Trace → 显式中断。"""
+        with TempDir(prefix="agent-runner-e2e-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            db_path = root / "workbench.sqlite3"
+            planner, reflector, answerer, planner_inputs = _make_offline_callers()
+
+            # 1) 框选第 1 页插图创建标签并提问
+            region = Region(pdf_page=1, bbox=(120, 280, 880, 560))
+            with AgentStore(db_path) as store:
+                service = PaperAgentService(
+                    doc,
+                    index,
+                    store,
+                    planner=planner,
+                    reflector=reflector,
+                    answerer=answerer,
+                    budget=RunBudget(max_steps=2, max_images=2, max_tool_calls=6),
+                )
+                first_turn = service.ask_with_selection(
+                    "这张图讲的是什么？",
+                    region,
+                    selected_text="Fig. 1",
+                    note="重点架构图",
+                )
+                annotation_id = first_turn["annotation_id"]
+                thread_id = first_turn["thread_id"]
+                first_run_id = first_turn["run_id"]
+
+                self.assertTrue(annotation_id.startswith("ann_"))
+                self.assertTrue(first_turn["citations"]["ok"])
+                self.assertIn("E1", first_turn["citation_targets"])
+                self.assertEqual(
+                    first_turn["citation_targets"]["E1"]["highlights"][0]["coord_space"],
+                    COORD_SPACE,
+                )
+                self.assertEqual(len(first_turn["sent_images"]), 1)
+
+            # 2) 关闭并重新打开 SQLite，按 annotation_id 恢复会话与引用高亮（不重跑模型）
+            with AgentStore(db_path) as reopened_store:
+                reopened_service = PaperAgentService(
+                    doc,
+                    index,
+                    reopened_store,
+                    planner=planner,
+                    reflector=reflector,
+                    answerer=answerer,
+                )
+                opened = reopened_service.open_annotation(annotation_id)
+                self.assertEqual(opened["thread_id"], thread_id)
+                self.assertEqual(len(opened["messages"]), 2)
+                self.assertIn("E1", opened["messages"][1]["citation_targets"])
+                self.assertEqual(len(reopened_service.list_annotations()), 1)
+
+                # 3) 在同一标签绑定会话中发起跨页追问（验证全篇检索不锁死在第 1 页）
+                second_turn = reopened_service.ask_in_thread(
+                    thread_id,
+                    "那它在第 2 页 Table 1 上的准确率对比是多少？",
+                )
+                self.assertEqual(second_turn["annotation_id"], annotation_id)
+                self.assertEqual(second_turn["thread_id"], thread_id)
+                self.assertTrue(second_turn["citations"]["ok"])
+                self.assertIn("92.4%", second_turn["answer"])
+                # 确认第 2 轮收到了历史上下文与恢复的 origin_anchor，且引用回指指向第 2 页
+                self.assertEqual(len(planner_inputs[-1]["history"]), 2)
+                self.assertIsNotNone(planner_inputs[-1]["origin_anchor"])
+                cited_pages = [
+                    p
+                    for target in second_turn["citation_targets"].values()
+                    for p in target["pdf_pages"]
+                ]
+                self.assertIn(2, cited_pages)
+
+                # 4) 查看 Trace 与会话列表
+                run_detail = reopened_service.show_run(second_turn["run_id"])
+                self.assertEqual(run_detail["status"], "completed")
+                self.assertTrue(any(t["tool_name"] == "search_paper" for t in run_detail["trace"]))
+
+                # 5) 新建无选区全篇会话并验证与标签会话隔离
+                free_turn = reopened_service.ask_new_thread("本文提出了什么双流网络？")
+                self.assertIsNone(free_turn["annotation_id"])
+                self.assertNotEqual(free_turn["thread_id"], thread_id)
+                self.assertEqual(len(reopened_service.list_threads()), 2)
+
+                # 6) 模拟遗留 running 轮次并通过 interrupt_run 显式标记中断
+                dangling = reopened_store.start_run(thread_id, "模拟中断轮次")
+                interrupted = reopened_service.interrupt_run(dangling["run_id"], error="用户手动终止")
+                self.assertEqual(interrupted["status"], "interrupted")
+                self.assertEqual(interrupted["error"], "用户手动终止")
+
+            # 7) 离线验证 CLI 查询与诊断子命令（annotations / open-annotation / threads / trace）
+            def _run_cli_json(cli_args: list[str]) -> Any:
+                """执行 runner CLI 并解析其 JSON 标准输出。参数：cli_args 为命令行参数列表。"""
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    runner_main(cli_args)
+                return json.loads(buf.getvalue())
+
+            cli_anns = _run_cli_json(
+                ["annotations", "--db", str(db_path), "--paper-id", "demo-paper", "--json"]
+            )
+            self.assertEqual(len(cli_anns), 1)
+            self.assertEqual(cli_anns[0]["annotation_id"], annotation_id)
+
+            cli_opened = _run_cli_json(
+                ["open-annotation", annotation_id, "--db", str(db_path), "--json"]
+            )
+            self.assertEqual(len(cli_opened["messages"]), 4)
+
+            cli_threads = _run_cli_json(
+                ["threads", "--db", str(db_path), "--paper-id", "demo-paper", "--json"]
+            )
+            self.assertEqual(len(cli_threads), 2)
+
+            cli_trace = _run_cli_json(["trace", first_run_id, "--db", str(db_path), "--json"])
+            self.assertEqual(cli_trace["status"], "completed")
+            self.assertTrue(cli_trace["trace"])
+
+
+if __name__ == "__main__":
+    unittest.main()

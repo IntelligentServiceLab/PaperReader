@@ -1,0 +1,75 @@
+{
+  "dataset_name": "s02_gbt19964_2024_pv_eval_v1",
+  "paper_id": "s02_gbt19964_2024_pv",
+  "paper_title": "GB/T 19964-2024 光伏发电站接入电力系统技术规定",
+  "mineru_dir": "output/corpus/S02_GBT19964_2024_光伏发电站接入电力系统技术规定",
+  "questions": [
+    {
+      "id": "s02_q01",
+      "category": "text_fact",
+      "query": "GB/T 19964—2024 中光伏发电功率预测模型以哪些历史数据和实时信息作为输入？",
+      "answerable": true,
+      "expected_pages": [
+        8
+      ],
+      "expected_block_ids": [
+        "p8-b87"
+      ],
+      "notes": "第 8 页 p8-b87：历史功率、历史气象数据、历史设备运行状态及辐照度/数值天气预报等。"
+    },
+    {
+      "id": "s02_q02",
+      "category": "figure",
+      "query": "图 2（光伏发电站低电压穿越要求）与图 3（光伏发电站高电压穿越要求）展示了怎样的故障穿越曲线？",
+      "answerable": true,
+      "expected_pages": [
+        12,
+        14
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p12-b181",
+        "p14-b226"
+      ],
+      "notes": "第 12 页图 2（p12-b181）与第 14 页图 3（p14-b226）。"
+    },
+    {
+      "id": "s02_q03",
+      "category": "table",
+      "query": "表 1 规定了三相短路、两相短路和单相接地短路故障下光伏发电站低电压穿越的考核电压，表 2 规定了不同系统频率范围（如 f < 46.5 Hz）的运行要求是什么？",
+      "answerable": true,
+      "expected_pages": [
+        12,
+        15
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p12-b184",
+        "p15-b262"
+      ],
+      "notes": "第 12 页表 1（p12-b184）与第 15 页表 2（p15-b262）。"
+    },
+    {
+      "id": "s02_q04",
+      "category": "formula",
+      "query": "第 10 页一次调频有功变化量 ΔP_t 公式以及第 12 页低电压穿越动态无功电流增量 ΔI_t 公式分别如何定义？",
+      "answerable": true,
+      "expected_pages": [
+        10,
+        12
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p10-b138",
+        "p12-b188"
+      ],
+      "notes": "第 10 页公式 p10-b138 与第 12 页公式 p12-b188。"
+    }
+  ]
+}

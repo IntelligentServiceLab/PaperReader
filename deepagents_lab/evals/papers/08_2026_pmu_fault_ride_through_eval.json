@@ -1,0 +1,64 @@
+{
+  "dataset_name": "08_2026_pmu_fault_ride_through_eval_v1",
+  "paper_id": "08_2026_pmu_fault_ride_through",
+  "paper_title": "Machine learning-based voltage fault ride-through assessment of inverter-based resources using phasor measurement units",
+  "mineru_dir": "output/corpus/08_2026_基于PMU的故障穿越评估",
+  "questions": [
+    {
+      "id": "p08_q01",
+      "category": "text_fact",
+      "query": "论文第 2 页如何划分电压支撑要求（static vs dynamic），以及第 5 页提到的 FRT 不合规特征（disconnection / power cessation）指什么？",
+      "answerable": true,
+      "expected_pages": [
+        2,
+        5
+      ],
+      "expected_block_ids": [
+        "p2-b29",
+        "p5-b81"
+      ],
+      "notes": "第 2 页 p2-b29 区分静态与动态电压支撑；第 5 页 p5-b81 说明脱网与功率中断。"
+    },
+    {
+      "id": "p08_q02",
+      "category": "figure",
+      "query": "Fig. 1(a) 与 Fig. 1(b) 分别展示了不同国家的 LVRT 要求以及 IEEE Standard 2800-2022 的哪些电压故障穿越曲线？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p4-b59",
+        "p4-b60"
+      ],
+      "notes": "第 4 页 Fig. 1(a) p4-b59 与 Fig. 1(b) p4-b60。"
+    },
+    {
+      "id": "p08_q03",
+      "category": "table",
+      "query": "Table 2 报告了 Stage 1 中 LVRT Curve Training、HVRT Curve Training 与总训练耗时分别是多少秒？",
+      "answerable": true,
+      "expected_pages": [
+        7
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p7-b118"
+      ],
+      "notes": "第 7 页 Table 2（p7-b118：0.1854 s, 0.1798 s, Total 0.3652 s）。"
+    },
+    {
+      "id": "p08_q04",
+      "category": "unanswerable",
+      "query": "文中是否给出了中国西北电网 750 kV 交流断面上的 PMU 实测故障录波数据集？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文聚焦哥伦比亚电网与 IEEE 2800 标准，未涉及中国西北电网 750 kV 断面。"
+    }
+  ]
+}
