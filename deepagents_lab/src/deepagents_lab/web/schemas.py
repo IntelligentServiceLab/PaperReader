@@ -1,0 +1,105 @@
+"""Web API 统一 Pydantic 请求/响应契约模型。"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class RegionPayload(BaseModel):
+    """前端传入的统一 0–1000 归一化选区坐标。"""
+
+    pdf_page: int = Field(ge=1)
+    bbox: tuple[float, float, float, float]
+
+
+class AskRequest(BaseModel):
+    """统一多模态科研问答请求体。"""
+
+    question: str
+    region: RegionPayload | None = None
+    selected_text: str = ""
+    note: str = ""
+    annotation_id: str | None = None
+    thread_id: str | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=20)
+    max_images: int | None = Field(default=None, ge=0, le=20)
+    max_parents: int | None = Field(default=None, ge=0, le=20)
+    max_tool_calls: int | None = Field(default=None, ge=1, le=50)
+
+
+class InterruptRequest(BaseModel):
+    """显式中断运行轮次请求体。"""
+
+    error: str | None = None
+
+
+class IngestRequest(BaseModel):
+    """异步 PDF 解析、对象增强与 Zilliz 入库请求体。"""
+
+    paper_id: str
+    pdf_path: str = ""
+    mineru_dir: str | None = None
+    run_enrich: bool = True
+    use_vector: bool = True
+
+
+class TranslatePagesRequest(BaseModel):
+    """按页按需翻译请求体（P0 高优先级）。"""
+
+    pages: list[int]
+    lang: str = "zh-CN"
+
+
+class TranslateLangRequest(BaseModel):
+    """全篇翻译、取消或单块重试的目标语种请求体。"""
+
+    lang: str = "zh-CN"
+
+
+class PptGenerateRequest(BaseModel):
+    """科研论文自迭代 PPT 生成请求体。"""
+
+    title: str = ""
+    audience: str = "学术组会"
+    scenes: list[str] | None = None
+    template_id: str | None = None
+    slide_count_hint: int = Field(default=7, ge=3, le=20)
+    max_refines: int = Field(default=2, ge=0, le=5)
+    auto_propose_rules: bool = True
+
+
+class PptFeedbackRequest(BaseModel):
+    """PPT 自然语言反馈与候选规则提炼请求体。"""
+
+    feedback: str
+    is_negative: bool = True
+    use_llm: bool = True
+
+
+class PptOutcomeRequest(BaseModel):
+    """PPT 显式用户规则归因请求体（helpful=False 时必须显式指定 target_rule_ids）。"""
+
+    helpful: bool
+    target_rule_ids: list[str] | None = None
+    reason: str = ""
+
+
+class PptApproveRuleRequest(BaseModel):
+    """半自动采纳候选规则请求体。"""
+
+    tier: str | None = None
+    note: str = ""
+
+
+class PptSetTierRequest(BaseModel):
+    """调整规则层级（pinned / contextual）请求体。"""
+
+    tier: str
+    note: str = ""
+
+
+class PptConsolidateRequest(BaseModel):
+    """睡眠期压缩控容（预览或落库）请求体。"""
+
+    apply: bool = False
+    min_active_rules: int = Field(default=4, ge=2, le=50)
