@@ -1,0 +1,1925 @@
+{
+  "dataset_name": "mineru_sample_eval_v1",
+  "mode": "bm25",
+  "params": {
+    "k": 12,
+    "top_k": 6,
+    "max_parents": 2,
+    "max_images": 4
+  },
+  "summary": {
+    "total_questions": 17,
+    "answerable_count": 14,
+    "unanswerable_count": 3,
+    "object_question_count": 8,
+    "hit_at_k": 1.0,
+    "mrr": 0.8571,
+    "object_hit_at_k": 1.0,
+    "direct_object_hit_count": 6,
+    "related_object_hit_count": 2,
+    "avg_sent_images": 1.9412,
+    "citation_ok_rate": null,
+    "by_category": {
+      "text_fact": {
+        "count": 3,
+        "answerable_count": 3,
+        "hit_at_k": 1.0,
+        "mrr": 0.5,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.6667,
+        "citation_ok_rate": null
+      },
+      "cross_page_composite": {
+        "count": 3,
+        "answerable_count": 3,
+        "hit_at_k": 1.0,
+        "mrr": 1.0,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 1.0,
+        "citation_ok_rate": null
+      },
+      "figure": {
+        "count": 2,
+        "answerable_count": 2,
+        "hit_at_k": 1.0,
+        "mrr": 1.0,
+        "object_hit_at_k": 1.0,
+        "direct_object_hit_count": 2,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 3.5,
+        "citation_ok_rate": null
+      },
+      "table": {
+        "count": 3,
+        "answerable_count": 3,
+        "hit_at_k": 1.0,
+        "mrr": 1.0,
+        "object_hit_at_k": 1.0,
+        "direct_object_hit_count": 3,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 2.3333,
+        "citation_ok_rate": null
+      },
+      "formula": {
+        "count": 3,
+        "answerable_count": 3,
+        "hit_at_k": 1.0,
+        "mrr": 0.8333,
+        "object_hit_at_k": 1.0,
+        "direct_object_hit_count": 1,
+        "related_object_hit_count": 2,
+        "avg_sent_images": 4.0,
+        "citation_ok_rate": null
+      },
+      "unanswerable": {
+        "count": 3,
+        "answerable_count": 0,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.6667,
+        "citation_ok_rate": null
+      }
+    },
+    "by_paper": {
+      "mineru-sample": {
+        "count": 17,
+        "answerable_count": 14,
+        "hit_at_k": 1.0,
+        "mrr": 0.8571,
+        "object_hit_at_k": 1.0,
+        "direct_object_hit_count": 6,
+        "related_object_hit_count": 2,
+        "avg_sent_images": 1.9412,
+        "citation_ok_rate": null
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "q01",
+      "paper_id": "mineru-sample",
+      "category": "text_fact",
+      "query": "这篇综述采用的两层结构化分类体系（two-tier structured taxonomy）是从哪两个维度组织的？",
+      "answerable": true,
+      "expected_pages": [
+        1,
+        2
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p1-b9",
+        "p2-b25"
+      ],
+      "hit_pages": [
+        1,
+        2,
+        11
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 1,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            1
+          ],
+          "source_block_ids": [
+            "p1-b9"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b17"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b25",
+            "p2-b26"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            11
+          ],
+          "source_block_ids": [
+            "p11-b181"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            1
+          ],
+          "source_block_ids": [
+            "p1-b3",
+            "p1-b4"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            11
+          ],
+          "source_block_ids": [
+            "p11-b187"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q02",
+      "paper_id": "mineru-sample",
+      "category": "text_fact",
+      "query": "在多模态深度学习历史中，哪两项代表性工作分别是首个将 Transformer 扩展到多模态任务以及用对比预训练把分类转化为检索任务的里程碑？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p3-b38",
+        "p3-b39"
+      ],
+      "hit_pages": [
+        1,
+        2,
+        3,
+        4,
+        7
+      ],
+      "page_hit": true,
+      "first_hit_rank": null,
+      "reciprocal_rank": 0.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 0,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b53"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            1
+          ],
+          "source_block_ids": [
+            "p1-b2"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b23",
+            "p2-b24"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b25",
+            "p2-b26"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b123",
+            "p7-b125",
+            "p7-b126"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b55"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q03",
+      "paper_id": "mineru-sample",
+      "category": "text_fact",
+      "query": "Vision Transformer (ViT) 如何处理输入图像，并在序列前拼接了什么特殊 token？",
+      "answerable": true,
+      "expected_pages": [
+        5
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p5-b91",
+        "p5-b92"
+      ],
+      "hit_pages": [
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "page_hit": true,
+      "first_hit_rank": 2,
+      "reciprocal_rank": 0.5,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 1,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "source_block_ids": [
+            "p3-b37"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b91"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b91"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b108"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b65",
+            "p4-b66"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b115",
+            "p7-b116"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q04",
+      "paper_id": "mineru-sample",
+      "category": "cross_page_composite",
+      "query": "论文第 5 章总结了多模态 Transformer 的哪七项主要技术挑战，其中关于效率（Efficiency）和迁移性（Transferability）分别面临哪些核心瓶颈？",
+      "answerable": true,
+      "expected_pages": [
+        11,
+        12,
+        13
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p11-b187",
+        "p12-b196",
+        "p12-b203"
+      ],
+      "hit_pages": [
+        11,
+        12,
+        13
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 0,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            11
+          ],
+          "source_block_ids": [
+            "p11-b187"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b201"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b196",
+            "p12-b197"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b198"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b208"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b209"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q05",
+      "paper_id": "mineru-sample",
+      "category": "cross_page_composite",
+      "query": "论文如何从网络流结构（single-stream vs multi-stream）和交互时机（timing of interaction）两个角度对多模态自注意力变体进行分类？",
+      "answerable": true,
+      "expected_pages": [
+        7,
+        8
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p7-b112",
+        "p8-b140",
+        "p8-b141"
+      ],
+      "hit_pages": [
+        6,
+        7,
+        8,
+        9
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 3,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b141",
+            "p8-b142"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b123",
+            "p7-b125",
+            "p7-b126"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b140"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b156"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            6,
+            7
+          ],
+          "source_block_ids": [
+            "p6-b110",
+            "p7-b113"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            7,
+            8
+          ],
+          "source_block_ids": [
+            "p7-b131",
+            "p8-b135"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q06",
+      "paper_id": "mineru-sample",
+      "category": "cross_page_composite",
+      "query": "Task-agnostic 多模态预训练（4.1.1）与 Task-specific 预训练（4.1.2）分别有什么主要趋势和代表性前置任务（pretext tasks）？",
+      "answerable": true,
+      "expected_pages": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "expected_object_kinds": [],
+      "expected_block_ids": [
+        "p10-b165",
+        "p10-b176",
+        "p9-b151",
+        "p9-b161"
+      ],
+      "hit_pages": [
+        8,
+        9,
+        10
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 0,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b161"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b144"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "source_block_ids": [
+            "p10-b176"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b155"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b161"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "source_block_ids": [
+            "p10-b165",
+            "p10-b166"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q07",
+      "paper_id": "mineru-sample",
+      "category": "figure",
+      "query": "Fig. 1 展示了 Vanilla Transformer 的整体结构概览，它包含哪些核心组件？",
+      "answerable": true,
+      "expected_pages": [
+        1,
+        2
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p2-b15"
+      ],
+      "hit_pages": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 3,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "figure",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b15"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b55"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "figure",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b133"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b53"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b55"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b23",
+            "p2-b24"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q08",
+      "paper_id": "mineru-sample",
+      "category": "figure",
+      "query": "Fig. 2 图示了哪六种基于 Transformer 的跨模态交互方式（a 到 f）？",
+      "answerable": true,
+      "expected_pages": [
+        8
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p8-b133"
+      ],
+      "hit_pages": [
+        1,
+        2,
+        5,
+        7,
+        8
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 4,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "figure",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b133"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "figure",
+          "pdf_pages": [
+            2
+          ],
+          "source_block_ids": [
+            "p2-b15"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "formula",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b124"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "formula",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b127"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "formula",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b120"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b76"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q09",
+      "paper_id": "mineru-sample",
+      "category": "table",
+      "query": "第 6 页关于多模态输入 tokenization 与 token embeddings 的对比表格中，RGB 图像和视频（video）分别有哪些常见 tokenization 方式和 embedding 方法？",
+      "answerable": true,
+      "expected_pages": [
+        6
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p6-b103"
+      ],
+      "hit_pages": [
+        4,
+        5,
+        6
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 1,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b102",
+            "p6-b104"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b108"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b62",
+            "p4-b63"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "table",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b103"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            5,
+            6
+          ],
+          "source_block_ids": [
+            "p5-b99",
+            "p6-b101"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b107"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q10",
+      "paper_id": "mineru-sample",
+      "category": "table",
+      "query": "Table 2 对比了多模态交互自注意力变体的哪些维度，其中各种变体的流数（Streams）和计算复杂度（Complexities）如何？",
+      "answerable": true,
+      "expected_pages": [
+        7
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p7-b112"
+      ],
+      "hit_pages": [
+        6,
+        7,
+        9,
+        12,
+        13,
+        21
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 4,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "table",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b112"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b123",
+            "p7-b125",
+            "p7-b126"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            21
+          ],
+          "source_block_ids": [
+            "p21-b567",
+            "p21-b569"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b161"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            12,
+            13
+          ],
+          "source_block_ids": [
+            "p12-b203",
+            "p13-b206"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "source_block_ids": [
+            "p6-b105"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q11",
+      "paper_id": "mineru-sample",
+      "category": "table",
+      "query": "Table 3 列出了哪些任务无关（agnostic）多模态预训练的前置任务（Pretext tasks），以及 Table 5 中定义了哪些特殊 token（如 [CLS]、[SEP]、[MASK]）？",
+      "answerable": true,
+      "expected_pages": [
+        11,
+        21
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p11-b179",
+        "p21-b570"
+      ],
+      "hit_pages": [
+        4,
+        9,
+        10,
+        21
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 2,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "table",
+          "pdf_pages": [
+            21
+          ],
+          "source_block_ids": [
+            "p21-b570"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "source_block_ids": [
+            "p9-b161"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "source_block_ids": [
+            "p10-b168",
+            "p10-b169"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b65",
+            "p4-b66"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "source_block_ids": [
+            "p10-b170"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            21
+          ],
+          "source_block_ids": [
+            "p21-b567",
+            "p21-b569"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q12",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "公式 (1) 描述了 Vanilla Transformer 子层的残差连接与归一化操作，其中符号 N(·) 和 sublayer(·) 分别代表什么？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b56"
+      ],
+      "hit_pages": [
+        4,
+        5,
+        7,
+        13
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": true,
+      "object_hit": true,
+      "sent_image_count": 4,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b57",
+            "p4-b58"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b72"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "table",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b112"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b207"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b88"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b55"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q13",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "Masked Self-Attention (MSA) 的公式 (4) 与标准 Self-Attention 公式 (3) 相比引入了什么矩阵 M，它在 GPT 等解码器中起什么作用？",
+      "answerable": true,
+      "expected_pages": [
+        5
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p5-b76",
+        "p5-b79"
+      ],
+      "hit_pages": [
+        3,
+        5,
+        11,
+        21
+      ],
+      "page_hit": true,
+      "first_hit_rank": 2,
+      "reciprocal_rank": 0.5,
+      "is_object_question": true,
+      "direct_object_hit": true,
+      "related_object_hit": false,
+      "object_hit": true,
+      "sent_image_count": 4,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "table",
+          "pdf_pages": [
+            21
+          ],
+          "source_block_ids": [
+            "p21-b568"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b80",
+            "p5-b81",
+            "p5-b82"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b77",
+            "p5-b78"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "table",
+          "pdf_pages": [
+            11
+          ],
+          "source_block_ids": [
+            "p11-b179"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "source_block_ids": [
+            "p3-b35"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b79"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q14",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "在多模态交互公式 Early Summation 与 Cross-Attention 中，权重 α、β 和交换 Query 矩阵 Q_A、Q_B 分别表达什么含义？",
+      "answerable": true,
+      "expected_pages": [
+        7,
+        8
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p7-b117",
+        "p7-b130",
+        "p8-b136"
+      ],
+      "hit_pages": [
+        6,
+        7,
+        8
+      ],
+      "page_hit": true,
+      "first_hit_rank": 1,
+      "reciprocal_rank": 1.0,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": true,
+      "object_hit": true,
+      "sent_image_count": 4,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "figure",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b133"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "table",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b112"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b128",
+            "p7-b129"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "source_block_ids": [
+            "p7-b115",
+            "p7-b116"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            6,
+            7
+          ],
+          "source_block_ids": [
+            "p6-b110",
+            "p7-b113"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            8
+          ],
+          "source_block_ids": [
+            "p8-b141",
+            "p8-b142"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q15",
+      "paper_id": "mineru-sample",
+      "category": "unanswerable",
+      "query": "这篇综述在 ImageNet-1K 分类任务上报告了 ViT-Huge 与 Swin-L 的具体 Top-1 准确率对比数值分别是多少？",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_object_kinds": [],
+      "expected_block_ids": [],
+      "hit_pages": [
+        3,
+        4,
+        5,
+        10,
+        12
+      ],
+      "page_hit": false,
+      "first_hit_rank": null,
+      "reciprocal_rank": 0.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 2,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "source_block_ids": [
+            "p4-b56"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b198"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "source_block_ids": [
+            "p3-b37"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b91"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "source_block_ids": [
+            "p10-b170"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "source_block_ids": [
+            "p5-b76"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "q16",
+      "paper_id": "mineru-sample",
+      "category": "unanswerable",
+      "query": "作者在文中是否提供了开源代码仓库的 GitHub 链接以及在 A100 GPU 上训练本综述实验的耗时？",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_object_kinds": [],
+      "expected_block_ids": [],
+      "hit_pages": [],
+      "page_hit": false,
+      "first_hit_rank": null,
+      "reciprocal_rank": 0.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 0,
+      "evidence_summary": []
+    },
+    {
+      "id": "q17",
+      "paper_id": "mineru-sample",
+      "category": "unanswerable",
+      "query": "论文第 5 章是否讨论了多模态 Transformer 在量子计算硬件上的部署延迟优化？",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_object_kinds": [],
+      "expected_block_ids": [],
+      "hit_pages": [
+        12,
+        13
+      ],
+      "page_hit": false,
+      "first_hit_rank": null,
+      "reciprocal_rank": 0.0,
+      "is_object_question": false,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": false,
+      "sent_image_count": 0,
+      "evidence_summary": [
+        {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b208"
+          ],
+          "ranks": {
+            "bm25": 1
+          }
+        },
+        {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b218"
+          ],
+          "ranks": {
+            "bm25": 2
+          }
+        },
+        {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b217"
+          ],
+          "ranks": {
+            "bm25": 3
+          }
+        },
+        {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            13
+          ],
+          "source_block_ids": [
+            "p13-b222",
+            "p13-b223"
+          ],
+          "ranks": {
+            "bm25": 4
+          }
+        },
+        {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b191"
+          ],
+          "ranks": {
+            "bm25": 5
+          }
+        },
+        {
+          "citation_id": "E6",
+          "kind": "text",
+          "pdf_pages": [
+            12
+          ],
+          "source_block_ids": [
+            "p12-b201"
+          ],
+          "ranks": {
+            "bm25": 6
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "dataset_name": "10_2025_multitask_security_eval_eval_v1",
+  "paper_id": "10_2025_multitask_security_eval",
+  "paper_title": "Leveraging Multi-Task Learning for multi-label power system security assessment",
+  "mineru_dir": "output/corpus/10_2025_多任务电力系统安全评估",
+  "questions": [
+    {
+      "id": "p10_q01",
+      "category": "text_fact",
+      "query": "论文将电力系统安全评估（PSSA）重构为多标签多任务学习问题时，四个独立解码器 D_t 分别对应哪四类稳定性评估任务？",
+      "answerable": true,
+      "expected_pages": [
+        2,
+        4
+      ],
+      "expected_block_ids": [
+        "p2-b28",
+        "p4-b81"
+      ],
+      "notes": "第 4 页 p4-b81：t∈{1,2,3,4} 对应 static, small-signal, voltage, transient stability。"
+    },
+    {
+      "id": "p10_q02",
+      "category": "figure",
+      "query": "Fig. 1 与 Fig. 2 分别展示了基于多任务学习（MTL）的 PSSA 整体框架及共享编码器-多解码器结构是如何组织的？",
+      "answerable": true,
+      "expected_pages": [
+        2,
+        3
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p2-b34",
+        "p3-b59"
+      ],
+      "notes": "第 2 页 Fig. 1（p2-b34）和第 3 页 Fig. 2（p3-b59）。"
+    },
+    {
+      "id": "p10_q03",
+      "category": "table",
+      "query": "Table 1 中编码器各层维度（Layer sizes）和激活函数如何配置，Table 2 对比了各方法的敏感度（TP）和特异度（TN）？",
+      "answerable": true,
+      "expected_pages": [
+        6,
+        7
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p6-b150",
+        "p7-b169"
+      ],
+      "notes": "第 6 页 Table 1（p6-b150：[d, 512, 256, 128, 16], ReLU/Linear）与第 7 页 Table 2（p7-b169）。"
+    },
+    {
+      "id": "p10_q04",
+      "category": "formula",
+      "query": "第 2 页公式 (1) 暂态稳定指标 TSI 如何依据最大功角差 Δδ_max 计算？",
+      "answerable": true,
+      "expected_pages": [
+        2
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p2-b40"
+      ],
+      "notes": "第 2 页公式 (1) p2-b40：TSI = (360 - Δδ_max) / (360 + Δδ_max) * 100。"
+    }
+  ]
+}

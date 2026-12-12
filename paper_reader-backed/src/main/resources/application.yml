@@ -1,0 +1,81 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: paper-workbench-server
+  main:
+    web-application-type: servlet
+  servlet:
+    multipart:
+      max-file-size: ${MAX_UPLOAD_FILE_SIZE:50MB}
+      max-request-size: ${MAX_UPLOAD_REQUEST_SIZE:52MB}
+  mvc:
+    async:
+      request-timeout: ${SSE_TIMEOUT_MS:600000}
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:paper_workbench}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD}
+  mail:
+    host: ${MAIL_HOST:}
+    port: ${MAIL_PORT:465}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: ${MAIL_SMTP_AUTH:true}
+          starttls:
+            enable: ${MAIL_STARTTLS:true}
+          ssl:
+            enable: ${MAIL_SSL_ENABLE:false}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+jwt:
+  # 必须通过环境变量 JWT_SECRET 注入高强度随机密钥（至少 32 字节），缺失即拒绝启动
+  secret: ${JWT_SECRET}
+  # 短效 Access Token 默认 30 分钟
+  expiration-ms: ${JWT_EXPIRATION_MS:1800000}
+
+auth:
+  refresh-expiration-days: ${AUTH_REFRESH_EXPIRATION_DAYS:14}
+  refresh-cookie-name: ${AUTH_REFRESH_COOKIE_NAME:workbench_refresh_token}
+  refresh-cookie-secure: ${AUTH_REFRESH_COOKIE_SECURE:false}
+  refresh-cookie-path: ${AUTH_REFRESH_COOKIE_PATH:/api/v1/auth}
+  captcha-expire-seconds: ${AUTH_CAPTCHA_EXPIRE_SECONDS:180}
+  max-failed-login-attempts: ${AUTH_MAX_FAILED_LOGIN_ATTEMPTS:5}
+  lock-minutes: ${AUTH_LOCK_MINUTES:15}
+  password-reset-code-expire-seconds: ${AUTH_RESET_CODE_EXPIRE_SECONDS:600}
+  password-reset-resend-cooldown-seconds: ${AUTH_RESET_RESEND_COOLDOWN_SECONDS:60}
+  password-reset-max-attempts: ${AUTH_RESET_MAX_ATTEMPTS:5}
+  mail:
+    enabled: ${AUTH_MAIL_ENABLED:false}
+    from: ${AUTH_MAIL_FROM:}
+    dev-log-fallback: ${AUTH_MAIL_DEV_LOG_FALLBACK:true}
+
+ai:
+  python-base-url: ${AI_PYTHON_BASE_URL:http://127.0.0.1:8000}
+  # 与 Python AI 服务约定的内网鉴权令牌（X-Internal-Token），生产环境必填
+  internal-token: ${AI_INTERNAL_TOKEN:}
+  sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:600000}
+  connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:10000}
+  response-timeout-ms: ${AI_RESPONSE_TIMEOUT_MS:600000}
+  # 必须通过环境变量 AI_KEY_ENCRYPTION_SECRET 注入高强度随机密钥，缺失即拒绝启动
+  key-encryption-secret: ${AI_KEY_ENCRYPTION_SECRET}
+  platform-mineru-free-limit: ${AI_PLATFORM_MINERU_FREE_LIMIT:3}
+
+cors:
+  # 默认仅放行本地前端开发地址；生产环境请通过环境变量显式配置实际域名（禁止与 allowCredentials=true 混用 *）
+  allowed-origin-patterns: ${CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:5173,http://127.0.0.1:5173}
+
+storage:
+  pdf-dir: ${STORAGE_PDF_DIR:./data/pdfs}

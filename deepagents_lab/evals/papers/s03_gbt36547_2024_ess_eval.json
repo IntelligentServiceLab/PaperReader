@@ -1,0 +1,76 @@
+{
+  "dataset_name": "s03_gbt36547_2024_ess_eval_v1",
+  "paper_id": "s03_gbt36547_2024_ess",
+  "paper_title": "GB/T 36547-2024 电化学储能电站接入电网技术规定",
+  "mineru_dir": "output/corpus/S03_GBT_36547_2024_电化学储能电站接入电网技术规定",
+  "questions": [
+    {
+      "id": "s03_q01",
+      "category": "text_fact",
+      "query": "GB/T 36547—2024 涵盖电化学储能电站接入电网的哪些主要技术要求（如功率控制、一次调频、惯量响应等）？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        7
+      ],
+      "expected_block_ids": [
+        "p3-b12",
+        "p7-b56"
+      ],
+      "notes": "第 3 页目次 p3-b12 与第 7 页第 1 章范围 p7-b56。"
+    },
+    {
+      "id": "s03_q02",
+      "category": "figure",
+      "query": "图 1（电化学储能电站低电压穿越图）与图 2（电化学储能电站高电压穿越图）规定了怎样的穿越能力要求？",
+      "answerable": true,
+      "expected_pages": [
+        11,
+        13
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p11-b175",
+        "p13-b216"
+      ],
+      "notes": "第 11 页图 1（p11-b175）与第 13 页图 2（p13-b216）。"
+    },
+    {
+      "id": "s03_q03",
+      "category": "table",
+      "query": "表 1（电压适应性表）与表 2（频率适应性表）中，当电压在 90%U_N~110%U_N 以及频率 f < 46.5 Hz 时电化学储能电站的运行要求分别是什么？",
+      "answerable": true,
+      "expected_pages": [
+        14
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p14-b244",
+        "p14-b249"
+      ],
+      "notes": "第 14 页表 1（p14-b244）与表 2（p14-b249）。"
+    },
+    {
+      "id": "s03_q04",
+      "category": "formula",
+      "query": "第 9 页一次调频有功功率增量 ΔP_t 计算公式和第 10 页惯量响应触发判据公式是什么？",
+      "answerable": true,
+      "expected_pages": [
+        9,
+        10
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p9-b134",
+        "p10-b153"
+      ],
+      "notes": "第 9 页公式 p9-b134 与第 10 页公式 p10-b153。"
+    }
+  ]
+}

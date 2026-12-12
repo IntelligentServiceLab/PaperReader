@@ -1,0 +1,82 @@
+{
+  "dataset_name": "02_2025_parallel_fusion_cnn_pq_eval_v1",
+  "paper_id": "02_2025_parallel_fusion_cnn_pq",
+  "paper_title": "Parallel Fusion CNN Enabled Data-Driven Nonlinear Model on Time-Frequency Characterization for Power Quality Analysis",
+  "mineru_dir": "output/corpus/02_2025_Parallel_Fusion_CNN_Enabled_Data_Driven_Nonlinear_Model_",
+  "questions": [
+    {
+      "id": "p02_q01",
+      "category": "text_fact",
+      "query": "论文如何基于 FFT 离散谐波分量提取非线性负荷的频域特征，并说明 RGB_TF 三维矩阵在 2-D 卷积中的作用？",
+      "answerable": true,
+      "expected_pages": [
+        4,
+        5
+      ],
+      "expected_block_ids": [
+        "p4-b46",
+        "p5-b67"
+      ],
+      "notes": "p4-b46 提取谐波电压幅值与相角构建频域特征集；p5-b67 说明 RGB_TF 为三通道频域特征矩阵经 2-D 卷积输出 Z_2-D^C。"
+    },
+    {
+      "id": "p02_q02",
+      "category": "figure",
+      "query": "Fig. 2 展示的非线性负荷建模整体框架（Frameworks of the proposed nonlinear load modeling method）包含哪些核心流程？",
+      "answerable": true,
+      "expected_pages": [
+        6
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p6-b92"
+      ],
+      "notes": "第 6 页 Fig. 2（p6-b92）。"
+    },
+    {
+      "id": "p02_q03",
+      "category": "table",
+      "query": "Table I 与 Table II 分别给出了哪些设备基础参数（如 Linear loads 电阻/电感、EAF 容量）以及 PFCNN 的关键超参数（如 Epoch number）？",
+      "answerable": true,
+      "expected_pages": [
+        7,
+        8
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p7-b117",
+        "p8-b122"
+      ],
+      "notes": "第 7 页 Table I（p7-b117）和第 8 页 Table II（p8-b122）。"
+    },
+    {
+      "id": "p02_q04",
+      "category": "formula",
+      "query": "第 3 页 Problem Reformulation 与 Time-frequency Characterization 中关于电流时域向量 i(t_m) 与电压频域向量 u(f_k) 的矩阵公式如何表达？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p3-b33",
+        "p3-b39"
+      ],
+      "notes": "第 3 页公式 p3-b33 与 p3-b39。"
+    },
+    {
+      "id": "p02_q05",
+      "category": "unanswerable",
+      "query": "论文是否公开了 PFCNN 在 FPGA 嵌入式板卡上的单次推理功耗（单位 mW）实测数据？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文未报道 FPGA 嵌入式板卡推理功耗。"
+    }
+  ]
+}

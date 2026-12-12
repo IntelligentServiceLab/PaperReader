@@ -1,0 +1,396 @@
+import { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  BookOpenText,
+  Highlighter,
+  KeyRound,
+  Keyboard,
+  Languages,
+  MessageCircle,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import qqGroupQr from '../assets/qq-group-qr.jpg';
+
+export type GuideSectionId =
+  | 'quickstart'
+  | 'library'
+  | 'reader'
+  | 'ai'
+  | 'groups'
+  | 'feedback';
+
+interface UserGuideModalProps {
+  open: boolean;
+  initialSection?: GuideSectionId;
+  onClose: () => void;
+}
+
+interface GuideNavItem {
+  id: GuideSectionId;
+  label: string;
+  badge?: string;
+}
+
+const GUIDE_SECTIONS: GuideNavItem[] = [
+  { id: 'quickstart', label: '快速开始与 AI 配置' },
+  { id: 'library', label: '个人书架管理' },
+  { id: 'reader', label: '精读、批注与翻译' },
+  { id: 'ai', label: '多模态 AI 助手' },
+  { id: 'groups', label: '科研小组协同' },
+  { id: 'feedback', label: '常见问题与反馈', badge: 'QQ群' },
+];
+
+export function UserGuideModal({
+  open,
+  initialSection = 'quickstart',
+  onClose,
+}: UserGuideModalProps) {
+  const [activeSection, setActiveSection] = useState<GuideSectionId>(initialSection);
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setActiveSection(initialSection);
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 ios-modal-backdrop flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="ios-modal-enter w-full max-w-[820px] h-[min(640px,86vh)] bg-white border border-black/10 rounded-[22px] shadow-2xl overflow-hidden flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-[#ECEAE4] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-[10px] bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309]">
+              <BookOpenText className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#1C1917] tracking-[-0.01em]">
+                Paper Reader 使用文档
+              </h2>
+              <p className="text-[11.5px] text-[#78716C]">
+                快速上手论文精读、全文翻译、多模态问答与科研小组协同
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            title="关闭 (Esc)"
+            className="ios-press p-1.5 rounded-lg text-[#57534E] hover:bg-[#F5F3EE] cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
+          {/* Left Navigation */}
+          <nav
+            aria-label="使用文档目录"
+            className="sm:w-[210px] shrink-0 border-b sm:border-b-0 sm:border-r border-[#ECEAE4] bg-[#FAF9F6] p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
+          >
+            {GUIDE_SECTIONS.map((item) => {
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`ios-press px-3 py-2 rounded-xl text-left text-[12.5px] font-medium flex items-center justify-between gap-2 shrink-0 cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]'
+                      : 'text-[#57534E] hover:bg-[#F1EFEA] hover:text-[#1C1917] border border-transparent'
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  {item.badge && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 ${
+                        active
+                          ? 'bg-[#D97706] text-white'
+                          : 'bg-[#E7E5E4] text-[#57534E]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Content */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-4 text-[13px] leading-relaxed text-[#292524]">
+            {activeSection === 'quickstart' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <KeyRound className="w-4 h-4 text-[#D97706]" />
+                  <span>一、快速开始与 AI 配置（首次必看）</span>
+                </div>
+                <p className="text-[#57534E]">
+                  Paper Reader 采用个人自带密钥（BYOK）模式，所有 API Key 均经 AES-256-GCM 加密存储，仅用于你本人的论文解析与多模态问答。
+                </p>
+
+                <div className="space-y-2.5">
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">1. 打开「AI 配置」</div>
+                    <p className="text-[#57534E] text-[12.5px]">
+                      点击页面顶部导航栏中的 <strong>AI 配置</strong> 按钮。按钮右侧为<span className="text-[#2E9E5B] font-medium">绿点</span>表示已配置就绪，<span className="text-[#D97706] font-medium">橙点</span>表示尚未完成配置。
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">2. 填写 LLM 与 MinerU 密钥</div>
+                    <ul className="list-disc pl-4 space-y-1 text-[#57534E] text-[12.5px]">
+                      <li>
+                        <strong>LLM API 配置</strong>：填写 OpenAI 兼容接口的 <code>Base URL</code>、<code>Model ID</code> 与 <code>API Key</code>，推荐支持视觉理解的多模态模型以准确解读图表和公式。
+                      </li>
+                      <li>
+                        <strong>MinerU Token</strong>：用于上传解析新的本地 PDF；若仅阅读同组或全站已解析过的论文，可无需重复解析。
+                      </li>
+                    </ul>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">3. 测试连接并保存</div>
+                    <p className="text-[#57534E] text-[12.5px]">
+                      保存前可点击连通性测试，确认返回成功后即可开始上传论文、全文翻译与 AI 问答。
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeSection === 'library' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <BookOpen className="w-4 h-4 text-[#D97706]" />
+                  <span>二、个人书架管理</span>
+                </div>
+                <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">上传与去重解析</div>
+                    <p>
+                      在「我的书架」点击上传 PDF。系统按文件内容自动去重，并调用 MinerU 完成版面解析与图/表/公式提取，界面会实时展示解析进度。
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">阅读进度与整理</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>支持自定义<strong>论文重命名</strong>（仅影响你的个人书架显示）。</li>
+                      <li>支持一键标记<strong>已读 / 未读</strong>，系统会自动记住上次阅读页码。</li>
+                      <li>支持切换<strong>浅色 / 护眼 / 夜间</strong>三种阅读主题，适配不同光线环境。</li>
+                    </ul>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeSection === 'reader' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <Highlighter className="w-4 h-4 text-[#D97706]" />
+                  <span>三、三栏精读、批注与全文翻译</span>
+                </div>
+                <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">左侧导航与 PDF 浏览</div>
+                    <p>
+                      左侧栏汇总论文章节目录（TOC）、全部高亮批注、原文问答标签与历史会话；中间 PDF 区支持多档缩放、适应宽度、页码跳转及页内关键词搜索。
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">多色划线高亮与文字框批注</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>直接划选 PDF 正文即可添加多色高亮与批注备注，所有批注自动持久化。</li>
+                      <li>开启顶部<strong>文字框</strong>工具，可在页面空白处插入自由笔记文本框。</li>
+                    </ul>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1 flex items-center gap-1.5">
+                      <Languages className="w-3.5 h-3.5 text-[#D97706]" />
+                      <span>全文结构化翻译</span>
+                    </div>
+                    <p>
+                      在顶部工具栏可一键切换 <strong>原文 / 中英对照 / 纯译文</strong> 三种阅读模式。翻译自动保留公式与引用编号，支持分页流式翻译、全文翻译以及对单个译文块点击<strong>重试</strong>。
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeSection === 'ai' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <Sparkles className="w-4 h-4 text-[#D97706]" />
+                  <span>四、多模态 AI 助手与原文溯源</span>
+                </div>
+                <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">全篇提问 &amp; 拖拽框选提问</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li><strong>全篇提问</strong>：直接在右侧对话区提问，AI 结合混合检索与上下文回答。</li>
+                      <li><strong>框选图表/公式提问</strong>：点击顶部<strong>框选</strong>按钮，拖拽圈出任意模型图、实验表或公式发起提问，AI 直接结合高清裁图精准解读。</li>
+                    </ul>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">钉在原文上的标签与引用回指</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>每次框选提问都会在原文对应区域生成持久化<strong>文档标签</strong>，下次打开点击即可恢复原会话。</li>
+                      <li>回答中的 <code>[E1]</code> / <code>[R1]</code> 均为可点击引用，点击可<strong>一键跳页并高亮原文或图表框</strong>。</li>
+                    </ul>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">会话压缩与用量统计</div>
+                    <p>
+                      多轮长对话支持一键压缩上下文以节省 Token；点击顶部「用量」可查看个人 Token 消耗与 KV-Cache 命中率。
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeSection === 'groups' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <Users className="w-4 h-4 text-[#D97706]" />
+                  <span>五、科研小组协同</span>
+                </div>
+                <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">建组与口令加入</div>
+                    <p>
+                      切换顶部导航至「科研小组」，组长可创建小组、设置加组口令并分享邀请码；成员输入邀请码与口令即可加入同一课题组空间。
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">共享论文库与组长推荐导读</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li>组内共享论文直接复用已有解析产物，无需每个成员重复上传解析。</li>
+                      <li>组长可将重点论文设为<strong>组内推荐</strong>（面向全组或指定成员）并附带导读语，帮助成员快速抓住精读重点。</li>
+                    </ul>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeSection === 'feedback' && (
+              <>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
+                  <MessageCircle className="w-4 h-4 text-[#D97706]" />
+                  <span>六、常见问题与用户反馈</span>
+                </div>
+
+                {/* QQ Group Feedback Card */}
+                <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-col sm:flex-row items-center gap-4">
+                  <div className="p-2 bg-white rounded-xl border border-[#FDE68A] shadow-2xs shrink-0">
+                    <img
+                      src={qqGroupQr}
+                      alt="Paper Reader 用户交流与反馈 QQ 群二维码"
+                      className="w-36 h-36 object-contain rounded-lg"
+                    />
+                  </div>
+                  <div className="space-y-2 text-center sm:text-left">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[11px] font-semibold">
+                      <MessageCircle className="w-3 h-3" />
+                      <span>官方交流与反馈 QQ 群</span>
+                    </div>
+                    <h3 className="text-[14px] font-semibold text-[#1C1917]">
+                      扫码加入用户反馈群，直接对话开发者
+                    </h3>
+                    <p className="text-[12.5px] text-[#57534E]">
+                      使用过程中遇到任何 Bug、解析或翻译异常，或者有新功能建议，欢迎使用手机 QQ 扫描左侧二维码进群反馈。
+                    </p>
+                    <p className="text-[11.5px] text-[#78716C]">
+                      反馈 Bug 时建议附上：<strong>所在页面 + 操作步骤 + 报错提示或截图</strong>，我们会第一时间跟进处理。
+                    </p>
+                  </div>
+                </div>
+
+                {/* Shortcuts & FAQ */}
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4] space-y-2 text-[12.5px] text-[#57534E]">
+                  <div className="font-semibold text-[#1C1917] flex items-center gap-1.5">
+                    <Keyboard className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>常用快捷键</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Ctrl + J
+                      </kbd>
+                      <span>展开 / 收起右侧 AI 助手</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Esc
+                      </kbd>
+                      <span>关闭弹窗 / 取消选区</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4] space-y-1.5 text-[12.5px] text-[#57534E]">
+                  <div className="font-semibold text-[#1C1917]">常见问题速查</div>
+                  <ul className="list-disc pl-4 space-y-1">
+                    <li>
+                      <strong>提问报错或无响应</strong>：请先检查顶部「AI 配置」中的 Base URL、Model ID 与 API Key 是否正确且有可用额度。
+                    </li>
+                    <li>
+                      <strong>PDF 解析耗时较长</strong>：云端 MinerU 高峰期可能存在短暂排队，可稍候刷新状态；如提示鉴权失败请更新 MinerU Token。
+                    </li>
+                    <li>
+                      <strong>账号安全管理</strong>：点击顶部「账号安全」可修改密码或一键退出全部登录设备。
+                    </li>
+                  </ul>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-[#ECEAE4] bg-[#FAF9F6] flex items-center justify-between gap-3 shrink-0">
+          <span className="text-[11.5px] text-[#78716C]">
+            遇到问题或有功能建议？欢迎扫码加入反馈群
+          </span>
+          {activeSection !== 'feedback' ? (
+            <button
+              type="button"
+              onClick={() => setActiveSection('feedback')}
+              className="ios-press h-8 px-3 rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FDE68A] text-[#92400E] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>去扫码反馈</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="ios-press h-8 px-3.5 rounded-xl bg-[#1C1917] hover:bg-[#292524] text-white text-[12px] font-medium cursor-pointer transition-colors"
+            >
+              我知道了
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,95 @@
+{
+  "suite_name": "full_15papers_corpus_enriched_v1",
+  "papers": [
+    {
+      "paper_id": "mineru-sample",
+      "dataset": "evals/mineru_sample_eval.json",
+      "mineru_dir": "mineru-sample",
+      "enrichment": "output/sample-enrichment.json"
+    },
+    {
+      "paper_id": "2022-mineru",
+      "dataset": "evals/power_2022_eval.json",
+      "mineru_dir": "output/2022-mineru",
+      "enrichment": "output/enrichments/2022-mineru_enrich.json"
+    },
+    {
+      "paper_id": "02_2025_parallel_fusion_cnn_pq",
+      "dataset": "evals/papers/02_2025_parallel_fusion_cnn_pq_eval.json",
+      "mineru_dir": "output/corpus/02_2025_Parallel_Fusion_CNN_Enabled_Data_Driven_Nonlinear_Model_",
+      "enrichment": "output/enrichments/02_2025_parallel_fusion_cnn_pq_enrich.json"
+    },
+    {
+      "paper_id": "03_2024_grid_fault_cross_modal",
+      "dataset": "evals/papers/03_2024_grid_fault_cross_modal_eval.json",
+      "mineru_dir": "output/corpus/03_2024_Neural_Networks_Grid_Fault_Cross_Modal_Attention",
+      "enrichment": "output/enrichments/03_2024_grid_fault_cross_modal_enrich.json"
+    },
+    {
+      "paper_id": "04_2023_pv_forecasting_multimodal",
+      "dataset": "evals/papers/04_2023_pv_forecasting_multimodal_eval.json",
+      "mineru_dir": "output/corpus/04_2023_A_Robust_Photovoltaic_Power_Forecasting_Method_Based_on_",
+      "enrichment": "output/enrichments/04_2023_pv_forecasting_multimodal_enrich.json"
+    },
+    {
+      "paper_id": "05_2019_acl_mult",
+      "dataset": "evals/papers/05_2019_acl_mult_eval.json",
+      "mineru_dir": "output/corpus/05_2019_ACL_MulT_Unaligned_Multimodal_Sequences",
+      "enrichment": "output/enrichments/05_2019_acl_mult_enrich.json"
+    },
+    {
+      "paper_id": "06_2025_wind_fault_diagnosis",
+      "dataset": "evals/papers/06_2025_wind_fault_diagnosis_eval.json",
+      "mineru_dir": "output/corpus/06_2025_Multimodal_Data_Enhanced_Wind_Generator_Fault_Diagnosis_",
+      "enrichment": "output/enrichments/06_2025_wind_fault_diagnosis_enrich.json"
+    },
+    {
+      "paper_id": "07_2026_cross_attn_tf_fusion",
+      "dataset": "evals/papers/07_2026_cross_attn_tf_fusion_eval.json",
+      "mineru_dir": "output/corpus/07_2026_跨注意力时频特征融合",
+      "enrichment": "output/enrichments/07_2026_cross_attn_tf_fusion_enrich.json"
+    },
+    {
+      "paper_id": "08_2026_pmu_fault_ride_through",
+      "dataset": "evals/papers/08_2026_pmu_fault_ride_through_eval.json",
+      "mineru_dir": "output/corpus/08_2026_基于PMU的故障穿越评估",
+      "enrichment": "output/enrichments/08_2026_pmu_fault_ride_through_enrich.json"
+    },
+    {
+      "paper_id": "09_2025_deep_freq_attn_pqd",
+      "dataset": "evals/papers/09_2025_deep_freq_attn_pqd_eval.json",
+      "mineru_dir": "output/corpus/09_2025_深度频域注意力电能质量扰动识别",
+      "enrichment": "output/enrichments/09_2025_deep_freq_attn_pqd_enrich.json"
+    },
+    {
+      "paper_id": "09_2026_multiscale_tf_pqd",
+      "dataset": "evals/papers/09_2026_multiscale_tf_pqd_eval.json",
+      "mineru_dir": "output/corpus/09_2026_多尺度Transformer电能质量扰动识别",
+      "enrichment": "output/enrichments/09_2026_multiscale_tf_pqd_enrich.json"
+    },
+    {
+      "paper_id": "10_2025_multitask_security_eval",
+      "dataset": "evals/papers/10_2025_multitask_security_eval_eval.json",
+      "mineru_dir": "output/corpus/10_2025_多任务电力系统安全评估",
+      "enrichment": "output/enrichments/10_2025_multitask_security_eval_enrich.json"
+    },
+    {
+      "paper_id": "s01_gbt19963_1_2021_wind",
+      "dataset": "evals/papers/s01_gbt19963_1_2021_wind_eval.json",
+      "mineru_dir": "output/corpus/S01_GBT_19963_1_2021_风电场接入电力系统技术规定_第1部分_陆上风电",
+      "enrichment": "output/enrichments/s01_gbt19963_1_2021_wind_enrich.json"
+    },
+    {
+      "paper_id": "s02_gbt19964_2024_pv",
+      "dataset": "evals/papers/s02_gbt19964_2024_pv_eval.json",
+      "mineru_dir": "output/corpus/S02_GBT19964_2024_光伏发电站接入电力系统技术规定",
+      "enrichment": "output/enrichments/s02_gbt19964_2024_pv_enrich.json"
+    },
+    {
+      "paper_id": "s03_gbt36547_2024_ess",
+      "dataset": "evals/papers/s03_gbt36547_2024_ess_eval.json",
+      "mineru_dir": "output/corpus/S03_GBT_36547_2024_电化学储能电站接入电网技术规定",
+      "enrichment": "output/enrichments/s03_gbt36547_2024_ess_enrich.json"
+    }
+  ]
+}

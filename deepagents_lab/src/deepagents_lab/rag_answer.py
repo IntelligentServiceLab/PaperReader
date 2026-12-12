@@ -15,6 +15,13 @@ from typing import Any
 from openai import APIError, OpenAI
 
 from .answer_context import build_answer_context
+from .answer_schema import (
+    AnswerContext,
+    AnswerResult,
+    CitationCheck,
+    ImageRef,
+    SentImage,
+)
 from .llm_compat import create_chat_completion_compat
 from .mineru import MinerUDocument
 from .object_enrich import _encode_image_data_url, _resolve_vlm_config, load_enrichment_cache
@@ -36,7 +43,7 @@ _CITATION_PATTERN = re.compile(r"\[([ER][1-9][0-9]*)\]")
 AnswerCaller = Callable[[list[dict]], str]
 
 
-def verify_citations(answer: str, allowed_ids: list[str]) -> dict:
+def verify_citations(answer: str, allowed_ids: list[str]) -> CitationCheck:
     """提取回答中的引用标记并核对是否全部落在允许集合内。
 
     参数：
@@ -56,23 +63,23 @@ def verify_citations(answer: str, allowed_ids: list[str]) -> dict:
             valid.append(cid)
         else:
             invalid.append(cid)
-    return {
-        "valid": valid,
-        "invalid": invalid,
-        "allowed": list(allowed_ids),
-        "ok": not invalid,
-    }
+    return CitationCheck(
+        valid=valid,
+        invalid=invalid,
+        allowed=list(allowed_ids),
+        ok=not invalid,
+    )
 
 
 def build_multimodal_messages(
     question: str,
-    context: dict,
-) -> tuple[list[dict], list[str], list[dict]]:
+    context: AnswerContext,
+) -> tuple[list[dict], list[str], list[SentImage]]:
     """把检索证据包组装成 OpenAI 兼容的多模态消息，并收集引用集合与送图清单。
 
     参数：
         question：用户的原始自然语言问题。
-        context：build_answer_context() 返回的字典，包含 evidence 与 parent_contexts。
+        context：build_answer_context() 产出的强类型证据包。
 
     返回：
         三元组 (messages, allowed_citation_ids, sent_images)。
@@ -81,24 +88,24 @@ def build_multimodal_messages(
     # allowed_ids 记录本轮所有合法引用编号（直接命中为 E1..En，父块关联对象为 R1..Rm）。
     allowed_ids: list[str] = []
     # sent_images 记录实际编码发给模型的裁图清单，供调用方审计与展示。
-    sent_images: list[dict] = []
+    sent_images: list[SentImage] = []
     seen_image_paths: set[str] = set()
     text_sections: list[str] = [f"用户问题：{question}"]
     # image_parts 暂存 (图前说明文字, 本地裁图路径)，最后按顺序拼到多模态 user_content 末尾。
     image_parts: list[tuple[str, Path]] = []
 
-    def _register_image(cid: str, kind: str, pdf_pages: list[int], image_info: dict | None) -> bool:
+    def _register_image(cid: str, kind: str, pdf_pages: list[int], image: "ImageRef | None") -> bool:
         """校验本地裁图存在后登记到待发送清单，按路径去重。
 
         参数：
             cid：该对象对应的引用编号（如 E1 或 R1）。
             kind：对象类型（figure、table 或 formula）。
             pdf_pages：来源 PDF 页码列表，从 1 开始。
-            image_info：证据项中的 image 字段字典或 None。
+            image：证据项中的裁图引用，缺失时为 None。
         """
-        if not image_info or not image_info.get("path"):
+        if image is None or not image.path:
             return False
-        path = Path(image_info["path"])
+        path = Path(image.path)
         resolved = str(path.resolve())
         if not path.is_file() or resolved in seen_image_paths:
             return False
@@ -106,38 +113,44 @@ def build_multimodal_messages(
         page_label = ",".join(str(p) for p in pdf_pages) if pdf_pages else "?"
         label = f"以下官方裁图对应 [{cid}]（{kind}，PDF 第 {page_label} 页）："
         image_parts.append((label, path))
-        sent_images.append({
-            "citation_id": cid,
-            "kind": kind,
-            "pdf_pages": list(pdf_pages),
-            "path": resolved,
-        })
+        sent_images.append(
+            SentImage(
+                citation_id=cid,
+                kind=kind,
+                pdf_pages=list(pdf_pages),
+                path=resolved,
+                label=label,
+            )
+        )
         return True
 
     # 1) 整理直接检索命中的证据（evidence）：正文直接给原文，对象优先走裁图、缺图才兜底原文。
     evidence_lines: list[str] = []
-    for item in context.get("evidence", []):
-        cid = item["citation_id"]
+    for item in context.evidence:
+        if item.citation_id is None:
+            raise ValueError(f"证据 {item.uid} 缺少引用编号，无法组装回答消息。")
+        cid = item.citation_id
         allowed_ids.append(cid)
-        kind = item["kind"]
-        pages = item.get("pdf_pages") or []
+        pages = item.pages
         page_str = ",".join(str(p) for p in pages)
-        if kind == "text":
-            section = item.get("section") or "正文"
-            evidence_lines.append(f"[{cid}]（正文，章节：{section}，PDF 第 {page_str} 页）\n{item.get('text', '')}")
+        if item.kind == "text":
+            section = item.section or "正文"
+            evidence_lines.append(
+                f"[{cid}]（正文，章节：{section}，PDF 第 {page_str} 页）\n{item.text or ''}"
+            )
             continue
 
-        has_img = _register_image(cid, kind, pages, item.get("image"))
-        header = f"[{cid}]（{kind}，PDF 第 {page_str} 页）"
+        has_img = _register_image(cid, item.kind, pages, item.image)
+        header = f"[{cid}]（{item.kind}，PDF 第 {page_str} 页）"
         details: list[str] = []
-        if item.get("caption_text"):
-            details.append(f"题注：{item['caption_text']}")
+        if item.caption_text:
+            details.append(f"题注：{item.caption_text}")
         if has_img:
             # 图、表、公式已有裁图时不再塞冗长 HTML，直接让多模态模型看原图。
             details.append("已附带官方裁图，请直接查看下方对应图片。")
         else:
             # 仅当 MinerU 偶发缺裁图时，回退原始 LaTeX 或表格 HTML，避免丢失信息。
-            fallback = item.get("latex") or item.get("html") or ""
+            fallback = item.latex or item.html or ""
             if fallback:
                 details.append(f"（无可用裁图，原始解析内容）\n{fallback[:2500]}")
         evidence_lines.append(header + ("\n" + "\n".join(details) if details else ""))
@@ -148,23 +161,22 @@ def build_multimodal_messages(
     # 2) 整理展开的正文父块及顺藤摸瓜带出的同父块关联对象（编号 R1、R2...）。
     related_counter = 0
     parent_lines: list[str] = []
-    for parent in context.get("parent_contexts", []):
-        block_lines = [f"父块 {parent['parent_id']} 正文：\n{parent.get('text', '')}"]
-        for obj in parent.get("related_objects", []):
+    for parent in context.parent_contexts:
+        block_lines = [f"父块 {parent.parent_id} 正文：\n{parent.text}"]
+        for obj in parent.related_objects:
             related_counter += 1
-            rcid = f"R{related_counter}"
+            rcid = obj.citation_id or f"R{related_counter}"
             allowed_ids.append(rcid)
-            kind = obj.get("kind", "object")
-            pages = obj.get("pdf_pages") or []
+            pages = obj.pages
             page_str = ",".join(str(p) for p in pages)
-            has_img = _register_image(rcid, kind, pages, obj.get("image"))
-            desc = f"[{rcid}]（同父块关联 {kind}，PDF 第 {page_str} 页）"
-            if obj.get("caption_text"):
-                desc += f" 题注：{obj['caption_text']}"
+            has_img = _register_image(rcid, obj.kind, pages, obj.image)
+            desc = f"[{rcid}]（同父块关联 {obj.kind}，PDF 第 {page_str} 页）"
+            if obj.caption_text:
+                desc += f" 题注：{obj.caption_text}"
             if has_img:
                 desc += "（已附带官方裁图）"
-            elif obj.get("latex") or obj.get("html"):
-                raw = (obj.get("latex") or obj.get("html") or "")[:1500]
+            elif obj.latex or obj.html:
+                raw = (obj.latex or obj.html or "")[:1500]
                 desc += f"\n（无可用裁图，原始内容）{raw}"
             block_lines.append(desc)
         parent_lines.append("\n".join(block_lines))
@@ -287,41 +299,42 @@ def make_vlm_answerer(
 
 def answer_question(
     question: str,
-    context: dict,
+    context: AnswerContext,
     caller: AnswerCaller,
-) -> dict:
+) -> AnswerResult:
     """结合检索证据包调用多模态回答器，并对输出引用做合法性校验。
 
     参数：
         question：用户的自然语言问题，不得为空白。
-        context：build_answer_context() 返回的证据与父块上下文。
+        context：build_answer_context() 产出的证据包。
         caller：接收 messages 列表并返回回答文本的调用函数（便于离线替换）。
+
+    返回：
+        `AnswerResult`，包含回答正文、引用校验结果、送图清单与所用证据包。
     """
     if not question.strip():
         raise ValueError("问题不能为空。")
-    if not context.get("evidence") and not context.get("parent_contexts"):
-        return {
-            "question": question,
-            "answer": "未在当前论文中检索到与该问题相关的证据片段，无法直接作答。",
-            "used_model": False,
-            "citations": {"valid": [], "invalid": [], "allowed": [], "ok": True},
-            "sent_images": [],
-            "evidence": [],
-            "parent_contexts": [],
-        }
+    if context.is_empty:
+        return AnswerResult(
+            question=question,
+            answer="未在当前论文中检索到与该问题相关的证据片段，无法直接作答。",
+            context=AnswerContext(),
+            citations=CitationCheck(),
+            sent_images=[],
+            used_model=False,
+        )
 
     messages, allowed_ids, sent_images = build_multimodal_messages(question, context)
     answer_text = caller(messages).strip()
     citations = verify_citations(answer_text, allowed_ids)
-    return {
-        "question": question,
-        "answer": answer_text,
-        "used_model": True,
-        "citations": citations,
-        "sent_images": sent_images,
-        "evidence": context.get("evidence", []),
-        "parent_contexts": context.get("parent_contexts", []),
-    }
+    return AnswerResult(
+        question=question,
+        answer=answer_text,
+        context=context,
+        citations=citations,
+        sent_images=sent_images,
+        used_model=True,
+    )
 
 
 def main() -> None:
@@ -412,17 +425,17 @@ def main() -> None:
         raise SystemExit(f"回答生成失败：{type(error).__name__}") from None
 
     if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
         return
 
-    print(result["answer"])
+    print(result.answer)
     print("\n--- 引用核验 ---")
-    c = result["citations"]
-    print(f"合法引用：{c['valid'] or '无'} | 非法引用：{c['invalid'] or '无'} | 校验通过：{c['ok']}")
-    if result["sent_images"]:
+    c = result.citations
+    print(f"合法引用：{c.valid or '无'} | 非法引用：{c.invalid or '无'} | 校验通过：{c.ok}")
+    if result.sent_images:
         print("已发送裁图：")
-        for img in result["sent_images"]:
-            print(f"  - [{img['citation_id']}] {img['kind']} (p.{','.join(map(str, img['pdf_pages']))}): {img['path']}")
+        for img in result.sent_images:
+            print(f"  - [{img.citation_id}] {img.kind} (p.{','.join(map(str, img.pdf_pages))}): {img.path}")
 
 
 if __name__ == "__main__":

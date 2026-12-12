@@ -1,0 +1,228 @@
+{
+  "thresholds_version": 1,
+  "description": "离线检索门禁基线。数值取 2026-11-23 的 report_* 实测值并向下留出约 1~2 个百分点作为回归容忍度；指标提升后请手动上调阈值，否则门禁会逐渐失去约束力。",
+  "gates": [
+    {
+      "name": "full15-bm25",
+      "dataset": "full_15papers_corpus_v1",
+      "mode": "bm25",
+      "min": {
+        "hit_at_k": 0.96,
+        "mrr": 0.8,
+        "object_hit_at_k": 0.91
+      },
+      "max": {
+        "avg_sent_images": 3.0
+      },
+      "by_category_min": {
+        "table": {
+          "hit_at_k": 0.92,
+          "object_hit_at_k": 0.92
+        },
+        "formula": {
+          "hit_at_k": 0.9,
+          "mrr": 0.65,
+          "object_hit_at_k": 0.78
+        }
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "full15-bm25-enrichment",
+      "dataset": "full_15papers_corpus_enriched_v1",
+      "mode": "bm25+enrichment",
+      "min": {
+        "hit_at_k": 0.96,
+        "mrr": 0.92,
+        "object_hit_at_k": 0.99
+      },
+      "max": {
+        "avg_sent_images": 4.0
+      },
+      "by_category_min": {
+        "text_fact": {
+          "hit_at_k": 0.9
+        },
+        "cross_page_composite": {
+          "hit_at_k": 0.85
+        }
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "full15-hybrid",
+      "dataset": "full_15papers_corpus_v1",
+      "mode": "hybrid",
+      "min": {
+        "hit_at_k": 0.99,
+        "mrr": 0.86,
+        "object_hit_at_k": 0.93
+      },
+      "max": {
+        "avg_sent_images": 3.0
+      },
+      "by_category_min": {
+        "table": {
+          "mrr": 0.78,
+          "object_hit_at_k": 0.92
+        },
+        "formula": {
+          "object_hit_at_k": 0.85
+        }
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "full15-hybrid-enrichment",
+      "dataset": "full_15papers_corpus_enriched_v1",
+      "mode": "hybrid+enrichment",
+      "min": {
+        "hit_at_k": 0.99,
+        "mrr": 0.93,
+        "object_hit_at_k": 0.97
+      },
+      "max": {
+        "avg_sent_images": 4.0
+      },
+      "by_category_min": {
+        "text_fact": {
+          "mrr": 0.82
+        },
+        "cross_page_composite": {
+          "mrr": 0.85
+        },
+        "table": {
+          "object_hit_at_k": 0.92
+        }
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "mineru-sample-bm25",
+      "dataset": "mineru_sample_eval_v1",
+      "mode": "bm25",
+      "min": {
+        "hit_at_k": 1.0,
+        "mrr": 0.85,
+        "object_hit_at_k": 1.0
+      },
+      "max": {
+        "avg_sent_images": 2.2
+      },
+      "by_category_min": {
+        "formula": {
+          "mrr": 0.8
+        }
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "mineru-sample-hybrid-enrichment",
+      "dataset": "mineru_sample_eval_v1",
+      "mode": "hybrid+enrichment",
+      "min": {
+        "hit_at_k": 1.0,
+        "mrr": 0.95,
+        "object_hit_at_k": 1.0
+      },
+      "max": {
+        "avg_sent_images": 2.4
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95,
+        "refusal_rate": 0.8
+      }
+    },
+    {
+      "name": "suite-bm25",
+      "dataset": "rag_baseline_corpus_v1",
+      "mode": "bm25",
+      "min": {
+        "hit_at_k": 1.0,
+        "mrr": 0.89,
+        "object_hit_at_k": 1.0
+      },
+      "max": {
+        "avg_sent_images": 2.4
+      },
+      "by_category_min": {
+        "text_fact": {
+          "mrr": 0.65
+        }
+      }
+    },
+    {
+      "name": "full15-bm25-agent",
+      "dataset": "full_15papers_corpus_v1",
+      "mode": "bm25+agent",
+      "description": "agent 轨迹门禁的临时下限：首次 --agent 跑完后按实测值校准。agent 模式不产出检索 Hit/MRR，故不设 min。",
+      "max": {
+        "avg_sent_images": 3.0
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95
+      },
+      "agent_min": {
+        "route_valid_rate": 0.95,
+        "unanswerable_refusal_rate": 0.85,
+        "budget_compliance_rate": 1.0,
+        "object_visual_inspection_rate": 0.55,
+        "citation_page_hit_rate": 0.95
+      },
+      "agent_max": {
+        "error_rate": 0.03,
+        "tool_error_rate": 0.02
+      }
+    },
+    {
+      "name": "full15-hybrid-enrichment-agent",
+      "dataset": "full_15papers_corpus_enriched_v1",
+      "mode": "hybrid+enrichment+agent",
+      "description": "agent 轨迹门禁的临时下限：首次 --agent 跑完后按实测值校准。",
+      "max": {
+        "avg_sent_images": 4.0
+      },
+      "generation_min": {
+        "citation_ok_rate": 0.95
+      },
+      "agent_min": {
+        "route_valid_rate": 0.95,
+        "unanswerable_refusal_rate": 0.85,
+        "budget_compliance_rate": 1.0,
+        "object_visual_inspection_rate": 0.55,
+        "citation_page_hit_rate": 0.95
+      },
+      "agent_max": {
+        "error_rate": 0.03,
+        "tool_error_rate": 0.02
+      }
+    },
+    {
+      "name": "fallback-any",
+      "dataset": "*",
+      "mode": "*",
+      "min": {
+        "hit_at_k": 0.9,
+        "mrr": 0.75
+      },
+      "max": {
+        "avg_sent_images": 4.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,285 @@
+{
+  "base": {
+    "dataset_name": "full_15papers_corpus_v1",
+    "mode": "bm25+agent",
+    "params": {
+      "k": 12,
+      "top_k": 6,
+      "max_parents": 2,
+      "max_images": 4,
+      "agent_max_questions": 0,
+      "agent_budget": {
+        "max_steps": 3,
+        "max_images": 4,
+        "max_parents": 2,
+        "max_tool_calls": 6
+      },
+      "agent_timeout": 180.0,
+      "agent_categories": [
+        "formula"
+      ]
+    }
+  },
+  "other": {
+    "dataset_name": "full_15papers_corpus_v1",
+    "mode": "bm25+agent",
+    "params": {
+      "k": 12,
+      "top_k": 6,
+      "max_parents": 2,
+      "max_images": 4,
+      "agent_max_questions": 0,
+      "agent_budget": {
+        "max_steps": 3,
+        "max_images": 4,
+        "max_parents": 2,
+        "max_tool_calls": 6
+      },
+      "agent_timeout": 180.0,
+      "agent_categories": [
+        "formula"
+      ]
+    }
+  },
+  "paired_count": 16,
+  "base_only": [],
+  "other_only": [],
+  "stop_reason_transitions": {
+    "sufficient->sufficient": 12,
+    "sufficient->budget_reached": 1,
+    "budget_reached->sufficient": 1,
+    "budget_reached->budget_reached": 2
+  },
+  "complexity_distribution": {
+    "base": {
+      "simple": 9,
+      "complex": 7
+    },
+    "other": {
+      "complex": 7,
+      "simple": 9
+    }
+  },
+  "deltas": {
+    "answer_chars": {
+      "base": 780.3125,
+      "other": 807.3125,
+      "delta": 27.0
+    },
+    "tool_calls_ok": {
+      "base": 2.1875,
+      "other": 2.125,
+      "delta": -0.0625
+    },
+    "step_count": {
+      "base": 1.625,
+      "other": 1.625,
+      "delta": 0.0
+    },
+    "sent_images": {
+      "base": 0.9375,
+      "other": 0.8125,
+      "delta": -0.125
+    },
+    "tokens": {
+      "base": 12005.375,
+      "other": 12635.1875,
+      "delta": 629.8125
+    },
+    "duration_ms": {
+      "base": 35642.375,
+      "other": 37718.3125,
+      "delta": 2075.9375
+    }
+  },
+  "visual_inspection_rate": {
+    "base": 0.4375,
+    "other": 0.375
+  },
+  "total_tokens": {
+    "base": 192086,
+    "other": 202163
+  },
+  "total_duration_ms": {
+    "base": 570278,
+    "other": 603493
+  },
+  "rows": [
+    {
+      "key": "02_2025_parallel_fusion_cnn_pq/p02_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 540,
+      "tool_calls_delta": 2,
+      "steps_delta": 1,
+      "sent_images_delta": 3,
+      "tokens_delta": 13134,
+      "duration_ms_delta": 19165
+    },
+    {
+      "key": "03_2024_grid_fault_cross_modal/p03_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -11,
+      "tool_calls_delta": -2,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 1837,
+      "duration_ms_delta": 30376
+    },
+    {
+      "key": "04_2023_pv_forecasting_multimodal/p04_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 8,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 80,
+      "duration_ms_delta": 28062
+    },
+    {
+      "key": "05_2019_acl_mult/p05_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -515,
+      "tool_calls_delta": 1,
+      "steps_delta": 0,
+      "sent_images_delta": -1,
+      "tokens_delta": 4365,
+      "duration_ms_delta": 17941
+    },
+    {
+      "key": "07_2026_cross_attn_tf_fusion/p07_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -49,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": -13,
+      "duration_ms_delta": 11692
+    },
+    {
+      "key": "09_2025_deep_freq_attn_pqd/p09a_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 101,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": -119,
+      "duration_ms_delta": 454
+    },
+    {
+      "key": "09_2026_multiscale_tf_pqd/p09b_q03",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -49,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 382,
+      "duration_ms_delta": -7881
+    },
+    {
+      "key": "10_2025_multitask_security_eval/p10_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -115,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": -28,
+      "duration_ms_delta": 12344
+    },
+    {
+      "key": "2022-mineru/p22_q09",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 252,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 656,
+      "duration_ms_delta": -15411
+    },
+    {
+      "key": "2022-mineru/p22_q10",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 94,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 116,
+      "duration_ms_delta": -4700
+    },
+    {
+      "key": "mineru-sample/q12",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -84,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": -36,
+      "duration_ms_delta": 15113
+    },
+    {
+      "key": "mineru-sample/q13",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "budget_reached",
+      "answer_chars_delta": 609,
+      "tool_calls_delta": 1,
+      "steps_delta": 1,
+      "sent_images_delta": 2,
+      "tokens_delta": 1197,
+      "duration_ms_delta": 5424
+    },
+    {
+      "key": "mineru-sample/q14",
+      "base_stop_reason": "budget_reached",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": -670,
+      "tool_calls_delta": -2,
+      "steps_delta": -2,
+      "sent_images_delta": -4,
+      "tokens_delta": -12800,
+      "duration_ms_delta": -88805
+    },
+    {
+      "key": "s01_gbt19963_1_2021_wind/s01_q04",
+      "base_stop_reason": "sufficient",
+      "other_stop_reason": "sufficient",
+      "answer_chars_delta": 136,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": -98,
+      "duration_ms_delta": -190
+    },
+    {
+      "key": "s02_gbt19964_2024_pv/s02_q04",
+      "base_stop_reason": "budget_reached",
+      "other_stop_reason": "budget_reached",
+      "answer_chars_delta": 35,
+      "tool_calls_delta": 0,
+      "steps_delta": 0,
+      "sent_images_delta": 0,
+      "tokens_delta": 799,
+      "duration_ms_delta": -2570
+    },
+    {
+      "key": "s03_gbt36547_2024_ess/s03_q04",
+      "base_stop_reason": "budget_reached",
+      "other_stop_reason": "budget_reached",
+      "answer_chars_delta": 150,
+      "tool_calls_delta": -1,
+      "steps_delta": 0,
+      "sent_images_delta": -2,
+      "tokens_delta": 605,
+      "duration_ms_delta": 12201
+    }
+  ]
+}

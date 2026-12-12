@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timezone
+import hmac
 import html
 import json
 import os
 from pathlib import Path
 import queue
 import re
+import sys
 import threading
+import time
 from typing import Any
 from urllib.parse import quote
 import uuid
 
 from dotenv import dotenv_values
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.embeddings import Embeddings
 from openai import OpenAI
@@ -33,6 +36,29 @@ from ..agent.graph import (
     create_callers_from_config,
     create_default_callers_from_env,
 )
+from ..agent.ppt_builder import inspect_pptx_template
+from ..agent.ppt_evolution import (
+    ConsolidatorCaller,
+    EvolutionConfig,
+    ExtractorCaller,
+    ReconcilerCaller,
+    assist_negative_feedback_attribution,
+    consolidate_ppt_rules,
+    diagnose_ppt_rules_for_sleep,
+    make_openai_feedback_attributor,
+    make_openai_ppt_consolidator,
+    make_openai_ppt_extractor,
+    make_openai_ppt_reconciler,
+    propose_rules_from_run,
+    record_user_rule_outcome,
+)
+from ..agent.ppt_graph import (
+    SlidePlannerCaller,
+    SlideRefinerCaller,
+    make_openai_ppt_planner,
+    make_openai_ppt_refiner,
+    run_ppt_agent,
+)
 from ..agent.runner import PaperAgentService
 from ..agent.state import Region, RunBudget
 from ..agent.store import AgentStore
@@ -40,6 +66,13 @@ from ..mineru import MinerUDocument, unpack_result
 from ..object_enrich import _resolve_vlm_config, enrich_objects, load_enrichment_cache, make_vlm_summarizer
 from ..rag_answer import AnswerCaller
 from ..run_mineru_parse import download as mineru_download, submit as mineru_submit
+from ..translation import (
+    TranslationCoordinator,
+    TranslationLLM,
+    TranslationStore,
+    make_compat_translation_llm,
+    retry_single_block,
+)
 from ..vector_search import BailianEmbeddings
 from ..zilliz_store import (
     DEFAULT_COLLECTION_NAME,
@@ -88,6 +121,68 @@ class IngestRequest(BaseModel):
     mineru_dir: str | None = None
     run_enrich: bool = True
     use_vector: bool = True
+
+
+class TranslatePagesRequest(BaseModel):
+    """按页按需翻译请求体（P0 高优先级）。"""
+
+    pages: list[int]
+    lang: str = "zh-CN"
+
+
+class TranslateLangRequest(BaseModel):
+    """全篇翻译、取消或单块重试的目标语种请求体。"""
+
+    lang: str = "zh-CN"
+
+
+class PptGenerateRequest(BaseModel):
+    """科研论文自迭代 PPT 生成请求体。"""
+
+    title: str = ""
+    audience: str = "学术组会"
+    scenes: list[str] | None = None
+    template_id: str | None = None
+    slide_count_hint: int = Field(default=7, ge=3, le=20)
+    max_refines: int = Field(default=2, ge=0, le=5)
+    auto_propose_rules: bool = True
+
+
+class PptFeedbackRequest(BaseModel):
+    """PPT 自然语言反馈与候选规则提炼请求体。"""
+
+    feedback: str
+    is_negative: bool = True
+    use_llm: bool = True
+
+
+class PptOutcomeRequest(BaseModel):
+    """PPT 显式用户规则归因请求体（helpful=False 时必须显式指定 target_rule_ids）。"""
+
+    helpful: bool
+    target_rule_ids: list[str] | None = None
+    reason: str = ""
+
+
+class PptApproveRuleRequest(BaseModel):
+    """半自动采纳候选规则请求体。"""
+
+    tier: str | None = None
+    note: str = ""
+
+
+class PptSetTierRequest(BaseModel):
+    """调整规则层级（pinned / contextual）请求体。"""
+
+    tier: str
+    note: str = ""
+
+
+class PptConsolidateRequest(BaseModel):
+    """睡眠期压缩控容（预览或落库）请求体。"""
+
+    apply: bool = False
+    min_active_rules: int = Field(default=4, ge=2, le=50)
 
 
 def _extract_user_llm_config(request: Request) -> tuple[str, str, str] | None:
@@ -315,6 +410,15 @@ def create_app(
     enrich_paper: Callable[[MinerUDocument, Path], dict[str, str]] | None = None,
     ingest_output_dir: Path | str = Path("output"),
     require_user_byok: bool | None = None,
+    internal_token: str | None = None,
+    allowed_ingest_dirs: Sequence[Path | str] | None = None,
+    translation_llm: TranslationLLM | None = None,
+    ppt_planner: SlidePlannerCaller | None = None,
+    ppt_refiner: SlideRefinerCaller | None = None,
+    ppt_extractor: ExtractorCaller | None = None,
+    ppt_reconciler: ReconcilerCaller | None = None,
+    ppt_consolidator: ConsolidatorCaller | None = None,
+    ppt_output_dir: Path | str | None = None,
 ) -> FastAPI:
     """构造纯 Zilliz 产品路径的 FastAPI 应用，支持测试注入或从 `.env` 初始化。
 
@@ -336,20 +440,52 @@ def create_app(
         enrich_paper：可选自定义对象语义增强回调 `(document, cache_path) -> summaries`，用于离线测试注入。
         ingest_output_dir：异步解析产物输出根目录，默认 `output`。
         require_user_byok：是否强制开启严格 BYOK 模式（禁止回退 `.env`）；为 None 时读取 `.env` 中的 `REQUIRE_USER_BYOK`（默认 False）。
+        internal_token：服务间内网鉴权令牌（`X-Internal-Token`）；为 None 时读取 `.env` 或环境变量 `INTERNAL_API_TOKEN`（非空即强制校验）。
+        allowed_ingest_dirs：允许 `/api/papers/ingest` 读取的本地根目录白名单；为 None 时读取 `ALLOWED_INGEST_DIRS`（逗号或系统路径分隔符分隔），未配置时默认限制在 `ingest_output_dir` 所属工作目录及标准 `data/pdfs` 目录内。
 
     返回：
         已挂载全部工作台 API 与静态页面的 `FastAPI` 实例。
     """
+    env_cfg = dotenv_values(Path(env_file), encoding="utf-8-sig", interpolate=False)
     if require_user_byok is not None:
         strict_byok = bool(require_user_byok)
     else:
-        env_cfg = dotenv_values(Path(env_file), encoding="utf-8-sig", interpolate=False)
         raw_flag = (env_cfg.get("REQUIRE_USER_BYOK") or os.getenv("REQUIRE_USER_BYOK") or "").strip().lower()
         strict_byok = raw_flag in {"1", "true", "yes", "on"}
+
+    if internal_token is not None:
+        expected_internal_token = internal_token.strip()
+    else:
+        expected_internal_token = (
+            env_cfg.get("INTERNAL_API_TOKEN")
+            or os.getenv("INTERNAL_API_TOKEN")
+            or ""
+        ).strip()
+
+    resolved_ingest_out = Path(ingest_output_dir).resolve()
+    if allowed_ingest_dirs is not None:
+        ingest_allowed_roots = [Path(p).resolve() for p in allowed_ingest_dirs]
+    else:
+        raw_allowed = (
+            env_cfg.get("ALLOWED_INGEST_DIRS")
+            or os.getenv("ALLOWED_INGEST_DIRS")
+            or ""
+        ).strip()
+        if raw_allowed:
+            parts = [p.strip() for p in re.split(r"[,;]", raw_allowed) if p.strip()]
+            ingest_allowed_roots = [Path(p).resolve() for p in parts]
+        else:
+            ingest_allowed_roots = [
+                resolved_ingest_out,
+                resolved_ingest_out.parent,
+                Path("data/pdfs").resolve(),
+                Path("/data/pdfs").resolve(),
+            ]
 
     lock = threading.RLock()
     state: dict[str, Any] = {
         "kb": kb,
+        "kb_error": "",
         "store": store,
         "embeddings": embeddings,
         "planner": planner,
@@ -357,7 +493,8 @@ def create_app(
         "answerer": answerer,
         "documents": {},
         "views": {},
-        "jobs": {},
+        "translation_stores": {},
+        "translation_coordinators": {},
     }
 
     @asynccontextmanager
@@ -374,17 +511,54 @@ def create_app(
                     raise ValueError(
                         "启动纯 Zilliz Web 后端需要配置 ZILLIZ_URI（通过参数或 .env）。"
                     )
-                state["kb"] = stack.enter_context(
-                    PaperKnowledgeBase(
-                        zilliz_uri=resolved_uri,
-                        zilliz_token=resolved_token,
-                        collection_name=collection_name,
-                        meta_db_path=meta_db_path,
-                    )
+                kb_cfg = dotenv_values(resolved_env, encoding="utf-8-sig", interpolate=False)
+                raw_retries = (
+                    kb_cfg.get("PAPER_READER_KB_RETRIES")
+                    or os.getenv("PAPER_READER_KB_RETRIES")
+                    or "3"
                 )
+                try:
+                    attempts = max(1, int(raw_retries))
+                except ValueError:
+                    attempts = 3
+                last_error: Exception | None = None
+                for attempt in range(1, attempts + 1):
+                    try:
+                        state["kb"] = stack.enter_context(
+                            PaperKnowledgeBase(
+                                zilliz_uri=resolved_uri,
+                                zilliz_token=resolved_token,
+                                collection_name=collection_name,
+                                meta_db_path=meta_db_path,
+                            )
+                        )
+                        state["kb_error"] = ""
+                        last_error = None
+                        break
+                    except Exception as exc:  # noqa: BLE001 - 启动阶段需要兜住所有连接异常
+                        last_error = exc
+                        if attempt < attempts:
+                            time.sleep(min(2.0, 0.5 * attempt))
+                if last_error is not None:
+                    state["kb"] = None
+                    state["kb_error"] = f"{type(last_error).__name__}: {last_error}"
+                    strict_kb = (
+                        kb_cfg.get("PAPER_READER_STRICT_KB")
+                        or os.getenv("PAPER_READER_STRICT_KB")
+                        or ""
+                    ).strip().lower() in {"1", "true", "yes", "on"}
+                    print(
+                        "[WARN] Zilliz 知识库连接失败，服务将以降级模式启动；"
+                        f"依赖知识库的接口会返回 503。原因：{state['kb_error']}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    if strict_kb:
+                        raise last_error
 
             if state["store"] is None:
                 state["store"] = stack.enter_context(AgentStore(db_path))
+            state["store"].fail_interrupted_ingest_jobs()
 
             if state["embeddings"] is None and use_vector:
                 config = dotenv_values(resolved_env, encoding="utf-8-sig", interpolate=False)
@@ -414,15 +588,49 @@ def create_app(
 
             yield
         finally:
+            for coord in state.get("translation_coordinators", {}).values():
+                coord.close()
+            for t_store in state.get("translation_stores", {}).values():
+                t_store.close()
             stack.close()
 
     app = FastAPI(title="DeepAgents Lab - Zilliz 科研阅读工作台", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def verify_internal_token(request: Request, call_next: Callable[..., Any]) -> Any:
+        """统一内网鉴权中间件：配置 `INTERNAL_API_TOKEN` 后，除 `/api/health` 外所有 `/api/*` 请求必须校验 `X-Internal-Token`。"""
+        if expected_internal_token and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+            provided = (request.headers.get("X-Internal-Token") or "").strip()
+            if not provided or not hmac.compare_digest(provided, expected_internal_token):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "内网鉴权失败：缺少或无效的 X-Internal-Token 请求头。"},
+                )
+        return await call_next(request)
+
+    def _assert_allowed_ingest_path(target: Path, field_name: str) -> Path:
+        """校验入库路径必须落在允许的根目录白名单内，防止任意目录读取与路径遍历。
+
+        参数：
+            target：待校验的本地文件或目录路径。
+            field_name：接口字段名（用于报错提示，如 `mineru_dir` 或 `pdf_path`）。
+        """
+        resolved = target.resolve()
+        if not any(resolved.is_relative_to(root) for root in ingest_allowed_roots):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field_name} 路径不在允许的目录白名单内。",
+            )
+        return resolved
+
     def _get_kb() -> PaperKnowledgeBase:
-        """获取已就绪的 Zilliz 知识库实例。"""
+        """获取已就绪的 Zilliz 知识库实例；降级启动时返回带原因的 503。"""
         instance = state.get("kb")
         if instance is None:
-            raise HTTPException(status_code=503, detail="知识库尚未初始化。")
+            detail = "知识库尚未初始化。"
+            if state.get("kb_error"):
+                detail = f"知识库不可用（Zilliz 连接失败）：{state['kb_error']}"
+            raise HTTPException(status_code=503, detail=detail)
         return instance
 
     def _get_store() -> AgentStore:
@@ -494,11 +702,21 @@ def create_app(
         return FileResponse(html_path, media_type="text/html; charset=utf-8")
 
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
-        """返回服务健康状态与 Zilliz 知识库已入库论文数量。"""
+    def health() -> JSONResponse:
+        """返回服务健康状态；知识库不可用时返回 503 降级状态而不是整体退出。"""
+        kb_instance = state.get("kb")
+        if kb_instance is None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "degraded",
+                    "paper_count": 0,
+                    "kb_error": state.get("kb_error", ""),
+                },
+            )
         with lock:
-            papers = _get_kb().list_papers()
-        return {"status": "ok", "paper_count": len(papers)}
+            papers = kb_instance.list_papers()
+        return JSONResponse(content={"status": "ok", "paper_count": len(papers)})
 
     @app.get("/api/papers")
     def list_papers() -> dict[str, Any]:
@@ -515,18 +733,10 @@ def create_app(
             ]
         return {"papers": enriched}
 
-    def _utc_now_iso() -> str:
-        """生成 ISO-8601 UTC 时间戳字符串。"""
-        return datetime.now(timezone.utc).isoformat()
-
     def _update_job(job_id: str, **fields: Any) -> None:
-        """线程安全地更新内存异步任务状态字典。"""
+        """线程安全地更新 SQLite 持久化异步任务状态。"""
         with lock:
-            job = state["jobs"].get(job_id)
-            if job is None:
-                return
-            job.update(fields)
-            job["updated_at"] = _utc_now_iso()
+            _get_store().update_ingest_job(job_id, **fields)
 
     def _default_parse_pdf(
         paper_id: str,
@@ -726,7 +936,7 @@ def create_app(
         resolved_mineru: Path | None = None
         resolved_pdf: Path | None = None
         if req.mineru_dir:
-            candidate = Path(req.mineru_dir).resolve()
+            candidate = _assert_allowed_ingest_path(Path(req.mineru_dir), "mineru_dir")
             if not candidate.is_dir():
                 raise HTTPException(status_code=400, detail="mineru_dir 目录不存在。")
             resolved_mineru = candidate
@@ -734,25 +944,18 @@ def create_app(
             raw_pdf = (req.pdf_path or "").strip()
             if not raw_pdf:
                 raise HTTPException(status_code=400, detail="未提供 mineru_dir 时必须提供 pdf_path。")
-            candidate = Path(raw_pdf).resolve()
+            candidate = _assert_allowed_ingest_path(Path(raw_pdf), "pdf_path")
             if not candidate.is_file() or candidate.suffix.lower() != ".pdf":
                 raise HTTPException(status_code=400, detail="pdf_path 必须是存在的本地 .pdf 文件。")
             resolved_pdf = candidate
 
         job_id = f"job_{uuid.uuid4().hex[:12]}"
-        now = _utc_now_iso()
         with lock:
-            state["jobs"][job_id] = {
-                "job_id": job_id,
-                "paper_id": paper_id,
-                "status": "queued",
-                "stage": "queued",
-                "progress": 0,
-                "mineru_dir": str(resolved_mineru) if resolved_mineru is not None else None,
-                "error": None,
-                "created_at": now,
-                "updated_at": now,
-            }
+            _get_store().create_ingest_job(
+                job_id,
+                paper_id,
+                mineru_dir=str(resolved_mineru) if resolved_mineru is not None else None,
+            )
 
         threading.Thread(
             target=_run_ingest_job,
@@ -775,9 +978,9 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}")
     def get_job_status(job_id: str) -> dict[str, Any]:
-        """查询异步 PDF 解析入库任务的当前阶段与进度。"""
+        """查询持久化异步 PDF 解析入库任务的当前阶段与进度。"""
         with lock:
-            job = state["jobs"].get(job_id)
+            job = _get_store().get_ingest_job(job_id)
             if job is None:
                 raise HTTPException(status_code=404, detail=f"未找到任务：{job_id}")
             return dict(job)
@@ -1073,6 +1276,594 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"未找到运行记录：{run_id}") from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # -----------------------------------------------------------------------
+    # 论文全文翻译接口（SQLite WAL 缓存 + P0/P1 优先级调度）
+    # -----------------------------------------------------------------------
+
+    def _get_translation_context(
+        paper_id: str,
+        lang: str,
+    ) -> tuple[Path, MinerUDocument, TranslationStore, TranslationCoordinator]:
+        """获取指定论文与目标语种的文档、SQLite 翻译缓存与调度器实例。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        with lock:
+            paper = _get_paper_record(paper_id)
+            mineru_dir = Path(paper["mineru_dir"])
+            doc = _get_document(paper_id)
+            t_store = state["translation_stores"].get(paper_id)
+            if t_store is None:
+                t_store = TranslationStore(mineru_dir / "translation" / "cache.sqlite3")
+                state["translation_stores"][paper_id] = t_store
+            t_store.ensure_initialized(doc, cleaned_lang)
+            coord_key = (paper_id, cleaned_lang)
+            coord = state["translation_coordinators"].get(coord_key)
+            if coord is None:
+                coord = TranslationCoordinator(t_store, doc, cleaned_lang)
+                state["translation_coordinators"][coord_key] = coord
+            return mineru_dir, doc, t_store, coord
+
+    def _make_translation_img_builder(paper_id: str, mineru_dir: Path) -> Callable[[str], str | None]:
+        """构造将 MinerU 相对裁图路径转为 `/api/papers/{paper_id}/crop?path=...` 的回调。"""
+        resolved_root = mineru_dir.resolve()
+        images_root = (resolved_root / "images").resolve()
+
+        def _build(raw_path: str) -> str | None:
+            cleaned = (raw_path or "").strip()
+            if not cleaned:
+                return None
+            if "/" not in cleaned:
+                cleaned = f"images/{cleaned}"
+            candidate = (resolved_root / cleaned).resolve()
+            if not candidate.is_relative_to(images_root) or not candidate.is_file():
+                return None
+            rel = candidate.relative_to(resolved_root).as_posix()
+            return f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel, safe='/')}"
+
+        return _build
+
+    def _open_translation_llm(
+        user_llm: tuple[str, str, str] | None,
+        stack: ExitStack,
+    ) -> tuple[TranslationLLM, str]:
+        """构造当前请求使用的翻译模型回调（支持测试注入、BYOK 与 `.env` 回退）。"""
+        if translation_llm is not None:
+            return translation_llm, "custom"
+        api_key, base_url, model = (
+            user_llm if user_llm is not None else _resolve_vlm_config(Path(env_file))
+        )
+        client = stack.enter_context(
+            OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0)
+        )
+        return make_compat_translation_llm(client, model), model
+
+    def _stream_translation_pages(
+        paper_id: str,
+        pages: list[int] | None,
+        lang: str,
+        *,
+        priority: int,
+        user_llm: tuple[str, str, str] | None,
+    ) -> StreamingResponse:
+        """统一执行 P0 按页或 P1 全篇翻译并返回 SSE 事件流。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        target_pages = (
+            list(pages)
+            if pages is not None
+            else t_store.list_pending_pages(cleaned_lang)
+        )
+
+        events_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+        def _worker() -> None:
+            with ExitStack() as req_stack:
+                try:
+                    llm_fn, model_name = _open_translation_llm(user_llm, req_stack)
+                    for event in coord.run_pages_events(
+                        target_pages,
+                        llm_fn,
+                        priority=priority,
+                        model_name=model_name,
+                        img_url_builder=img_builder,
+                    ):
+                        events_q.put(event)
+                except Exception as exc:
+                    events_q.put({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
+                finally:
+                    events_q.put(None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _event_stream():
+            while True:
+                item = events_q.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/papers/{paper_id}/translation")
+    def get_paper_translation(
+        paper_id: str,
+        lang: str = Query(default="zh-CN"),
+    ) -> dict[str, Any]:
+        """获取指定论文的全文翻译缓存快照与页级状态。"""
+        cleaned_lang = (lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        snap = t_store.get_snapshot(
+            cleaned_lang,
+            running=coord.is_running,
+            img_url_builder=img_builder,
+        )
+        return {"paper_id": paper_id, **snap}
+
+    @app.post("/api/papers/{paper_id}/translation/pages")
+    def translate_paper_pages(
+        paper_id: str,
+        req: TranslatePagesRequest,
+        request: Request,
+    ) -> StreamingResponse:
+        """以 P0 高优先级按需翻译指定页，返回 SSE 事件流。"""
+        user_llm = _require_user_llm(request)
+        return _stream_translation_pages(
+            paper_id,
+            req.pages,
+            req.lang,
+            priority=0,
+            user_llm=user_llm,
+        )
+
+    @app.post("/api/papers/{paper_id}/translation/full")
+    def translate_paper_full(
+        paper_id: str,
+        req: TranslateLangRequest,
+        request: Request,
+    ) -> StreamingResponse:
+        """将全篇未完成页以 P1 优先级入队翻译，返回 SSE 事件流（支持期间 P0 插队）。"""
+        user_llm = _require_user_llm(request)
+        return _stream_translation_pages(
+            paper_id,
+            None,
+            req.lang,
+            priority=1,
+            user_llm=user_llm,
+        )
+
+    @app.post("/api/papers/{paper_id}/translation/cancel")
+    def cancel_paper_translation(
+        paper_id: str,
+        req: TranslateLangRequest,
+    ) -> dict[str, Any]:
+        """取消指定论文后台全篇翻译队列（已完成页保留在 SQLite）。"""
+        cleaned_lang = (req.lang or "zh-CN").strip() or "zh-CN"
+        _mineru_dir, _doc, _t_store, coord = _get_translation_context(paper_id, cleaned_lang)
+        coord.cancel()
+        return {"ok": True, "cancelled": True}
+
+    @app.post("/api/papers/{paper_id}/translation/blocks/{block_id}/retry")
+    def retry_translation_block(
+        paper_id: str,
+        block_id: str,
+        req: TranslateLangRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """重新翻译单个结构化块并写回 SQLite 缓存。"""
+        user_llm = _require_user_llm(request)
+        cleaned_lang = (req.lang or "zh-CN").strip() or "zh-CN"
+        mineru_dir, _doc, t_store, _coord = _get_translation_context(paper_id, cleaned_lang)
+        img_builder = _make_translation_img_builder(paper_id, mineru_dir)
+        meta = t_store.get_meta(cleaned_lang) or {}
+        with ExitStack() as req_stack:
+            llm_fn, _model = _open_translation_llm(user_llm, req_stack)
+            try:
+                updated, usage = retry_single_block(
+                    t_store,
+                    block_id,
+                    cleaned_lang,
+                    llm_fn,
+                    glossary=meta.get("glossary") or {},
+                )
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=f"未找到块：{block_id}") from exc
+        raw_img = updated.pop("img_path", "")
+        updated["img_url"] = img_builder(raw_img) if raw_img else None
+        return {"ok": True, "block": updated, "usage": usage}
+
+    # ------------------------------------------------------------------
+    # PPT 自迭代生成与 v3.2 半自动规则库进化接口
+    # ------------------------------------------------------------------
+
+    ppt_root_dir = Path(ppt_output_dir) if ppt_output_dir is not None else (Path(ingest_output_dir) / "ppt")
+
+    def _open_ppt_openai_client(
+        user_llm: tuple[str, str, str] | None,
+        stack: ExitStack,
+    ) -> tuple[OpenAI, str]:
+        """构造当前 PPT 请求使用的 OpenAI 兼容客户端（优先 BYOK，其次回退 `.env`）。"""
+        api_key, base_url, model = (
+            user_llm if user_llm is not None else _resolve_vlm_config(Path(env_file))
+        )
+        client = stack.enter_context(
+            OpenAI(api_key=api_key, base_url=base_url, timeout=180.0, max_retries=0)
+        )
+        return client, model
+
+    @app.post("/api/papers/{paper_id}/ppt/generate")
+    def generate_paper_ppt(
+        paper_id: str,
+        req: PptGenerateRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """基于 MinerU 论文素材与 v3.2 生效规则，运行 LangGraph 子图生成 PPT 与讲稿。"""
+        doc = _get_document(paper_id)
+        store_inst = _get_store()
+        user_llm = _extract_user_llm_config(request)
+        if strict_byok and user_llm is None and ppt_planner is None:
+            raise HTTPException(
+                status_code=403,
+                detail="请先在右上角「AI 设置」中配置您自己的 API Key、Base URL 与模型名。",
+            )
+
+        with ExitStack() as req_stack:
+            if ppt_planner is not None:
+                planner_fn = ppt_planner
+                refiner_fn = ppt_refiner
+                extractor_fn = ppt_extractor
+                reconciler_fn = ppt_reconciler
+            else:
+                client, model = _open_ppt_openai_client(user_llm, req_stack)
+                planner_fn = make_openai_ppt_planner(client, model=model)
+                refiner_fn = ppt_refiner or make_openai_ppt_refiner(client, model=model)
+                extractor_fn = ppt_extractor or make_openai_ppt_extractor(client, model=model)
+                reconciler_fn = ppt_reconciler or make_openai_ppt_reconciler(client, model=model)
+
+            result = run_ppt_agent(
+                paper_id=paper_id,
+                document=doc,
+                store=store_inst,
+                planner=planner_fn,
+                refiner=refiner_fn,
+                extractor=extractor_fn,
+                reconciler=reconciler_fn,
+                embedder=state.get("embeddings"),
+                output_dir=ppt_root_dir,
+                title=req.title,
+                audience=req.audience,
+                scenes=req.scenes,
+                template_id=req.template_id,
+                slide_count_hint=req.slide_count_hint,
+                max_refines=req.max_refines,
+                auto_propose_rules=req.auto_propose_rules,
+                config=EvolutionConfig(),
+            )
+
+        run_id = result["run_id"]
+        return {
+            **result,
+            "pptx_download_url": f"/api/ppt/runs/{quote(run_id, safe='')}/download?kind=pptx",
+            "script_download_url": f"/api/ppt/runs/{quote(run_id, safe='')}/download?kind=script",
+        }
+
+    @app.get("/api/papers/{paper_id}/ppt/runs")
+    def list_paper_ppt_runs(
+        paper_id: str,
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """列出指定论文的历史 PPT 生成记录与实际注入规则列表。"""
+        store_inst = _get_store()
+        runs = store_inst.list_ppt_runs(paper_id=paper_id, limit=limit)
+        enriched = []
+        for item in runs:
+            rid = item["run_id"]
+            enriched.append({
+                **item,
+                "injections": store_inst.list_ppt_run_injections(rid),
+                "pptx_download_url": f"/api/ppt/runs/{quote(rid, safe='')}/download?kind=pptx" if item.get("pptx_path") else None,
+                "script_download_url": f"/api/ppt/runs/{quote(rid, safe='')}/download?kind=script" if item.get("script_path") else None,
+            })
+        return {"paper_id": paper_id, "runs": enriched}
+
+    @app.get("/api/ppt/runs/{run_id}/download")
+    def download_ppt_artifact(
+        run_id: str,
+        kind: str = Query(default="pptx"),
+    ) -> FileResponse:
+        """下载指定 PPT 生成任务的 `.pptx` 演示文稿或 `_script.md` 逐页讲稿。"""
+        store_inst = _get_store()
+        try:
+            run = store_inst.get_ppt_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"未找到 PPT 生成记录：{run_id}") from exc
+
+        cleaned_kind = (kind or "pptx").strip().lower()
+        if cleaned_kind == "script":
+            raw_path = run.get("script_path")
+            media_type = "text/markdown; charset=utf-8"
+            ext = "_script.md"
+        else:
+            raw_path = run.get("pptx_path")
+            media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            ext = ".pptx"
+
+        if not raw_path or not Path(raw_path).is_file():
+            raise HTTPException(status_code=404, detail="目标 PPT 产物文件不存在。")
+        file_path = Path(raw_path).resolve()
+        safe_title = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (run.get("title") or run_id).strip())[:60] or run_id
+        return FileResponse(path=str(file_path), media_type=media_type, filename=f"{safe_title}{ext}")
+
+    @app.post("/api/ppt/runs/{run_id}/feedback")
+    def submit_ppt_feedback(
+        run_id: str,
+        req: PptFeedbackRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """提交 PPT 自然语言反馈：提炼半自动候选规则，并在负反馈时返回只读疑似归因助手建议。"""
+        store_inst = _get_store()
+        try:
+            store_inst.get_ppt_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"未找到 PPT 生成记录：{run_id}") from exc
+
+        cleaned_fb = (req.feedback or "").strip()
+        if not cleaned_fb:
+            raise HTTPException(status_code=400, detail="反馈内容不能为空。")
+
+        user_llm = _extract_user_llm_config(request)
+        with ExitStack() as req_stack:
+            extractor_fn = ppt_extractor
+            reconciler_fn = ppt_reconciler
+            attributor_fn = None
+            if req.use_llm and extractor_fn is None:
+                try:
+                    client, model = _open_ppt_openai_client(user_llm, req_stack)
+                    extractor_fn = make_openai_ppt_extractor(client, model=model)
+                    reconciler_fn = reconciler_fn or make_openai_ppt_reconciler(client, model=model)
+                    attributor_fn = make_openai_feedback_attributor(client, model=model)
+                except Exception:
+                    # 无可用 LLM 时平滑回退到确定性兜底提炼与归因助手
+                    pass
+
+            proposals = propose_rules_from_run(
+                store_inst,
+                run_id=run_id,
+                user_feedback=cleaned_fb,
+                extractor=extractor_fn,
+                reconciler=reconciler_fn,
+                embedder=state.get("embeddings"),
+            )
+            attribution_assist = (
+                assist_negative_feedback_attribution(
+                    store_inst,
+                    run_id=run_id,
+                    user_feedback=cleaned_fb,
+                    attributor=attributor_fn,
+                )
+                if req.is_negative
+                else {"run_id": run_id, "user_feedback": cleaned_fb, "suspected_rules": []}
+            )
+
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "proposals": proposals,
+            "attribution_assist": attribution_assist,
+        }
+
+    @app.post("/api/ppt/runs/{run_id}/outcome")
+    def record_ppt_user_outcome(
+        run_id: str,
+        req: PptOutcomeRequest,
+    ) -> dict[str, Any]:
+        """显式记录用户对本次运行注入规则的正/负归因（严格校验 target_rule_ids 属于 ppt_run_injections）。"""
+        store_inst = _get_store()
+        try:
+            store_inst.get_ppt_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"未找到 PPT 生成记录：{run_id}") from exc
+        try:
+            result = record_user_rule_outcome(
+                store_inst,
+                run_id=run_id,
+                helpful=req.helpful,
+                target_rule_ids=req.target_rule_ids,
+                reason=req.reason,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **result}
+
+    @app.get("/api/ppt/rules")
+    def list_ppt_rules_api(
+        status: str | None = Query(default=None),
+        category: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """查询 PPT 进化规则列表、当前版本号与离线睡眠诊断分布报告。"""
+        store_inst = _get_store()
+        rules = store_inst.list_ppt_rules(status=status, category=category)
+        diagnosis = diagnose_ppt_rules_for_sleep(store_inst, config=EvolutionConfig())
+        latest_version = store_inst.get_latest_ppt_rule_version()
+        return {
+            "rules": rules,
+            "latest_version": latest_version,
+            "diagnosis": diagnosis,
+        }
+
+    @app.post("/api/ppt/rules/{rule_id}/approve")
+    def approve_ppt_rule_api(
+        rule_id: str,
+        req: PptApproveRuleRequest | None = None,
+    ) -> dict[str, Any]:
+        """半自动采纳一条候选规则并生成全量版本快照。"""
+        store_inst = _get_store()
+        payload = req or PptApproveRuleRequest()
+        try:
+            res = store_inst.approve_ppt_rule(rule_id, tier=payload.tier, note=payload.note)  # type: ignore[arg-type]
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.post("/api/ppt/rules/{rule_id}/reject")
+    def reject_ppt_rule_api(rule_id: str) -> dict[str, Any]:
+        """拒绝一条候选规则。"""
+        store_inst = _get_store()
+        try:
+            rule = store_inst.reject_ppt_rule(rule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "rule": rule}
+
+    @app.post("/api/ppt/rules/{rule_id}/deprecate")
+    def deprecate_ppt_rule_api(rule_id: str) -> dict[str, Any]:
+        """停用一条已生效的规则并写入全量版本快照。"""
+        store_inst = _get_store()
+        try:
+            res = store_inst.deprecate_ppt_rule(rule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.post("/api/ppt/rules/{rule_id}/tier")
+    def set_ppt_rule_tier_api(
+        rule_id: str,
+        req: PptSetTierRequest,
+    ) -> dict[str, Any]:
+        """在 `pinned` 与 `contextual` 之间调整规则层级并记录快照。"""
+        store_inst = _get_store()
+        try:
+            res = store_inst.set_ppt_rule_tier(rule_id, req.tier, note=req.note)  # type: ignore[arg-type]
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.post("/api/ppt/rules/consolidate")
+    def consolidate_ppt_rules_api(
+        req: PptConsolidateRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """触发睡眠期压缩控容（apply=False 只读预览；apply=True 严格校验并原子落库）。"""
+        store_inst = _get_store()
+        user_llm = _extract_user_llm_config(request)
+        with ExitStack() as req_stack:
+            if ppt_consolidator is not None:
+                cons_fn = ppt_consolidator
+            else:
+                if strict_byok and user_llm is None:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="请先在右上角「AI 设置」中配置您自己的 API Key、Base URL 与模型名。",
+                    )
+                client, model = _open_ppt_openai_client(user_llm, req_stack)
+                cons_fn = make_openai_ppt_consolidator(client, model=model)
+
+            try:
+                res = consolidate_ppt_rules(
+                    store_inst,
+                    consolidator=cons_fn,
+                    apply=req.apply,
+                    min_active_rules=req.min_active_rules,
+                    config=EvolutionConfig(),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.get("/api/ppt/versions")
+    def list_ppt_versions_api(
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        """列出 PPT 规则集历史版本快照。"""
+        store_inst = _get_store()
+        return {"versions": store_inst.list_ppt_rule_versions(limit=limit)}
+
+    @app.post("/api/ppt/versions/{version}/rollback")
+    def rollback_ppt_version_api(version: int) -> dict[str, Any]:
+        """一键保活回滚到指定历史规则版本（保留持续活跃规则的实时计数）。"""
+        store_inst = _get_store()
+        try:
+            res = store_inst.rollback_ppt_rules(version)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    # ------------------------------------------------------------------
+    # 自定义 PPT 模板管理（上传 .pptx 母版、列表、删除）
+    # ------------------------------------------------------------------
+
+    _MAX_TEMPLATE_BYTES = 20 * 1024 * 1024
+
+    @app.get("/api/ppt/templates")
+    def list_ppt_templates_api() -> dict[str, Any]:
+        """列出所有已上传的自定义 `.pptx` 模板元信息。"""
+        store_inst = _get_store()
+        return {"templates": store_inst.list_ppt_templates()}
+
+    @app.post("/api/ppt/templates")
+    async def upload_ppt_template_api(
+        file: UploadFile = File(...),
+        name: str = Form(""),
+    ) -> dict[str, Any]:
+        """上传并解析用户自定义 `.pptx` 母版文件（仅支持 `.pptx`，上限 20 MB）。"""
+        raw_filename = (file.filename or "").strip()
+        if not raw_filename.lower().endswith(".pptx"):
+            raise HTTPException(status_code=400, detail="仅支持上传 .pptx 格式的 PowerPoint 模板文件。")
+        payload = await file.read()
+        if not payload:
+            raise HTTPException(status_code=400, detail="上传的模板文件为空。")
+        if len(payload) > _MAX_TEMPLATE_BYTES:
+            raise HTTPException(status_code=400, detail="模板文件大小不能超过 20 MB。")
+
+        tpl_id = f"tpl_{uuid.uuid4().hex[:12]}"
+        tpl_dir = ppt_root_dir / "templates"
+        tpl_dir.mkdir(parents=True, exist_ok=True)
+        tpl_path = tpl_dir / f"{tpl_id}.pptx"
+        tpl_path.write_bytes(payload)
+
+        try:
+            meta = inspect_pptx_template(tpl_path)
+        except ValueError as exc:
+            tpl_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        display_name = name.strip() or Path(raw_filename).stem or tpl_id
+        store_inst = _get_store()
+        record = store_inst.create_ppt_template(
+            template_id=tpl_id,
+            name=display_name,
+            file_path=str(tpl_path),
+            slide_width_in=meta["slide_width_in"],
+            slide_height_in=meta["slide_height_in"],
+            layout_map=meta["layout_map"],
+            theme_palette=meta["theme_palette"],
+            preview_summary=meta["preview_summary"],
+        )
+        return {"ok": True, "template": record}
+
+    @app.delete("/api/ppt/templates/{template_id}")
+    def delete_ppt_template_api(template_id: str) -> dict[str, Any]:
+        """删除指定的自定义 `.pptx` 模板及其磁盘文件。"""
+        store_inst = _get_store()
+        try:
+            removed = store_inst.delete_ppt_template(template_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raw_path = removed.get("file_path")
+        if raw_path:
+            Path(raw_path).unlink(missing_ok=True)
+        return {"ok": True, "deleted": removed}
 
     return app
 

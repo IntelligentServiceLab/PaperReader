@@ -1,6 +1,7 @@
 """面向单篇论文的受控工具集，实现渐进式按需读图、父块展开与安全计算。"""
 
 import ast
+from dataclasses import replace
 import math
 import operator
 from typing import Any, Callable
@@ -8,6 +9,16 @@ from typing import Any, Callable
 from langchain_core.stores import InMemoryStore
 
 from ..answer_context import build_answer_context
+from ..answer_schema import (
+    AnswerContext,
+    AvailableObject,
+    CalculationRecord,
+    ContextItem,
+    InspectResult,
+    ParentContext,
+    ParentReadResult,
+    SearchResult,
+)
 from ..mineru import MinerUDocument
 from ..visual_search import VisualIndex
 from .state import RunBudget, ToolTrace
@@ -230,7 +241,7 @@ class PaperToolchain:
         self._traces: list[ToolTrace] = []
         self._tool_calls_used = 0
         self._images_used = 0
-        self._inspected_images: dict[str, dict[str, Any]] = {}
+        self._inspected_images: dict[str, ContextItem] = {}
 
     @property
     def traces(self) -> list[ToolTrace]:
@@ -306,7 +317,7 @@ class PaperToolchain:
         k: int = 10,
         top_k: int = 6,
         bm25_query: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> SearchResult:
         """检索论文正文与关联对象摘要，默认不加载任何裁图以实现渐进式按需读图。
 
         参数：
@@ -316,8 +327,7 @@ class PaperToolchain:
             bm25_query：可选的 BM25 专用关键词查询（如英文论文中的英文核心术语与图表编号）。
 
         返回：
-            包含 `ok`、`query`、`evidence`、`parent_contexts`、`available_objects` 与
-            `sent_images`（默认为空列表）的结构化结果字典。
+            `SearchResult`，包含证据包、可按需查看的对象清单与失败原因。
         """
         cleaned_bm25 = bm25_query.strip() if isinstance(bm25_query, str) and bm25_query.strip() else None
         args: dict[str, Any] = {"query": query, "k": k, "top_k": top_k}
@@ -325,31 +335,15 @@ class PaperToolchain:
             args["bm25_query"] = cleaned_bm25
         budget_err = self._consume_tool_call("search_paper", args)
         if budget_err is not None:
-            return {
-                "ok": False,
-                "error": budget_err,
-                "query": query,
-                "evidence": [],
-                "parent_contexts": [],
-                "available_objects": [],
-                "sent_images": [],
-            }
+            return SearchResult(query=query, ok=False, error=budget_err)
         if not isinstance(query, str) or not query.strip() or k < 1 or top_k < 1:
             error = "query 不能为空，且 k 与 top_k 必须为正整数。"
             self._record_trace("search_paper", args, summary=error, ok=False, error=error)
-            return {
-                "ok": False,
-                "error": error,
-                "query": query,
-                "evidence": [],
-                "parent_contexts": [],
-                "available_objects": [],
-                "sent_images": [],
-            }
+            return SearchResult(query=query, ok=False, error=error)
 
         hits = self.visual_index.search(query, k=k, bm25_query=cleaned_bm25)
         # 显式传入 image_kinds=() 与 max_images=0，确保检索阶段绝不无脑加载官方裁图。
-        context = build_answer_context(
+        context: AnswerContext = build_answer_context(
             hits,
             self.parents,
             expand_parent=self.parents is not None,
@@ -360,77 +354,67 @@ class PaperToolchain:
             max_images=0,
         )
 
-        available_objects: list[dict[str, Any]] = []
+        available_objects: list[AvailableObject] = []
         seen_object_ids: set[str] = set()
 
-        def _collect_object(obj: dict[str, Any], source_label: str) -> None:
+        def _collect_object(obj: ContextItem, source_label: str) -> None:
             """收集可供按需看图的图/表/公式元数据摘要并去重。
 
             参数：
-                obj：证据项或父块关联对象字典。
+                obj：证据项或父块关联对象。
                 source_label：来源标记（`"evidence"` 或 `"parent_related"`）。
             """
-            oid = obj.get("object_id") or obj.get("child_id")
-            kind = obj.get("kind")
-            if not oid or kind not in ("figure", "table", "formula") or oid in seen_object_ids:
+            oid = obj.object_id or obj.child_id
+            if not oid or not obj.is_visual or oid in seen_object_ids:
                 return
             seen_object_ids.add(oid)
-            available_objects.append({
-                "object_id": oid,
-                "kind": kind,
-                "pdf_pages": list(obj.get("pdf_pages") or []),
-                "source_block_id": obj.get("source_block_id"),
-                "caption_text": obj.get("caption_text", ""),
-                "source": source_label,
-                "already_inspected": oid in self._inspected_images,
-            })
+            available_objects.append(
+                AvailableObject(
+                    object_id=oid,
+                    kind=obj.kind,
+                    pdf_pages=obj.pages,
+                    source_block_id=obj.source_block_id,
+                    caption_text=obj.caption_text,
+                    source=source_label,
+                    already_inspected=oid in self._inspected_images,
+                )
+            )
 
-        for item in context["evidence"]:
+        for item in context.evidence:
             _collect_object(item, "evidence")
-        for parent in context["parent_contexts"]:
-            for obj in parent.get("related_objects", []):
+        for parent in context.parent_contexts:
+            for obj in parent.related_objects:
                 _collect_object(obj, "parent_related")
 
         summary = (
-            f"命中 {len(context['evidence'])} 条证据、"
-            f"{len(context['parent_contexts'])} 个父块、"
+            f"命中 {len(context.evidence)} 条证据、"
+            f"{len(context.parent_contexts)} 个父块、"
             f"{len(available_objects)} 个可按需查看的对象（未加载裁图）。"
         )
         self._record_trace("search_paper", args, summary=summary, ok=True)
-        return {
-            "ok": True,
-            "query": query,
-            "evidence": context["evidence"],
-            "parent_contexts": context["parent_contexts"],
-            "available_objects": available_objects,
-            "sent_images": [],
-        }
+        return SearchResult(query=query, context=context, available_objects=available_objects)
 
-    def inspect_visual(self, object_ids: list[str]) -> dict[str, Any]:
+    def inspect_visual(self, object_ids: list[str]) -> InspectResult:
         """按需加载指定图/表/公式的官方裁图路径，严格受 max_images 预算约束且自动去重。
 
         参数：
             object_ids：待查看的对象 ID 列表（如 `paper:figure:p3-b12`）。
 
         返回：
-            包含 `ok`、`inspected`、`reused_ids`、`skipped_budget`、`missing_ids`、
-            `images_used` 和 `remaining_images` 的结构化字典。
+            `InspectResult`，包含已查看对象、复用编号、超预算与缺失对象及剩余预算。
         """
         args = {"object_ids": list(object_ids)}
         budget_err = self._consume_tool_call("inspect_visual", args)
         if budget_err is not None:
-            return {
-                "ok": False,
-                "error": budget_err,
-                "inspected": [],
-                "reused_ids": [],
-                "skipped_budget": list(object_ids),
-                "missing_ids": [],
-                "images_used": self._images_used,
-                "remaining_images": self.remaining_images,
-            }
+            return InspectResult(
+                skipped_budget=list(object_ids),
+                images_used=self._images_used,
+                remaining_images=self.remaining_images,
+                ok=False,
+                error=budget_err,
+            )
 
-        inspected: list[dict[str, Any]] = []
+        inspected: list[ContextItem] = []
         reused_ids: list[str] = []
         skipped_budget: list[str] = []
         missing_ids: list[str] = []
@@ -445,9 +429,7 @@ class PaperToolchain:
 
             # 已查看过的对象直接复用缓存记录，不重复扣减图片预算。
             if oid in self._inspected_images:
-                cached = dict(self._inspected_images[oid])
-                cached["reused"] = True
-                inspected.append(cached)
+                inspected.append(replace(self._inspected_images[oid], reused=True))
                 reused_ids.append(oid)
                 continue
 
@@ -461,17 +443,17 @@ class PaperToolchain:
                 missing_ids.append(oid)
                 continue
 
-            image_info = resolved.get("image")
-            image_path = image_info.get("path") if isinstance(image_info, dict) else None
-            record = {
-                **resolved,
-                "object_id": oid,
-                "image_path": image_path,
-                "reused": False,
-            }
+            image_path = resolved.image.path if resolved.image is not None else None
+            record = replace(
+                resolved,
+                object_id=oid,
+                child_id=oid,
+                image_path=image_path,
+                reused=False,
+            )
             if image_path:
                 self._images_used += 1
-                self._inspected_images[oid] = dict(record)
+                self._inspected_images[oid] = record
             inspected.append(record)
 
         summary = (
@@ -480,43 +462,32 @@ class PaperToolchain:
             f"剩余读图预算 {self.remaining_images}/{self.budget.max_images}。"
         )
         self._record_trace("inspect_visual", args, summary=summary, ok=True)
-        return {
-            "ok": True,
-            "inspected": inspected,
-            "reused_ids": reused_ids,
-            "skipped_budget": skipped_budget,
-            "missing_ids": missing_ids,
-            "images_used": self._images_used,
-            "remaining_images": self.remaining_images,
-        }
+        return InspectResult(
+            inspected=inspected,
+            reused_ids=reused_ids,
+            skipped_budget=skipped_budget,
+            missing_ids=missing_ids,
+            images_used=self._images_used,
+            remaining_images=self.remaining_images,
+        )
 
-    def read_parent_context(self, parent_ids: list[str]) -> dict[str, Any]:
+    def read_parent_context(self, parent_ids: list[str]) -> ParentReadResult:
         """按需展开指定父块的完整正文及其挂载的图表/公式对象 ID 列表。
 
         参数：
             parent_ids：待读取的父块 ID 列表（如 `paper:parent:1`）。
 
         返回：
-            包含 `ok`、`parents`（父块详情列表）和 `missing_ids` 的结构化字典。
+            `ParentReadResult`，包含父块详情与缺失的父块 ID。
         """
         args = {"parent_ids": list(parent_ids)}
         budget_err = self._consume_tool_call("read_parent_context", args)
         if budget_err is not None:
-            return {
-                "ok": False,
-                "error": budget_err,
-                "parents": [],
-                "missing_ids": list(parent_ids),
-            }
+            return ParentReadResult(missing_ids=list(parent_ids), ok=False, error=budget_err)
         if self.parents is None:
             error = "当前工具链未配置父块存储。"
             self._record_trace("read_parent_context", args, summary=error, ok=False, error=error)
-            return {
-                "ok": False,
-                "error": error,
-                "parents": [],
-                "missing_ids": list(parent_ids),
-            }
+            return ParentReadResult(missing_ids=list(parent_ids), ok=False, error=error)
 
         unique_ids: list[str] = []
         seen: set[str] = set()
@@ -526,64 +497,47 @@ class PaperToolchain:
                 unique_ids.append(pid)
 
         docs = self.parents.mget(unique_ids) if unique_ids else []
-        parents_out: list[dict[str, Any]] = []
+        parents_out: list[ParentContext] = []
         missing_ids: list[str] = []
         for pid, doc in zip(unique_ids, docs, strict=True):
             if doc is None:
                 missing_ids.append(pid)
                 continue
-            parents_out.append({
-                "parent_id": pid,
-                "section": doc.metadata.get("section", ""),
-                "pdf_pages": list(doc.metadata.get("pdf_pages", [])),
-                "source_block_ids": list(doc.metadata.get("source_block_ids", [])),
-                "object_child_ids": list(doc.metadata.get("object_child_ids", [])),
-                "text": doc.page_content,
-            })
+            parents_out.append(
+                ParentContext(
+                    parent_id=pid,
+                    text=doc.page_content,
+                    section=str(doc.metadata.get("section") or ""),
+                    pdf_pages=list(doc.metadata.get("pdf_pages") or []),
+                    source_block_ids=list(doc.metadata.get("source_block_ids") or []),
+                    object_child_ids=list(doc.metadata.get("object_child_ids") or []),
+                )
+            )
 
         summary = f"展开 {len(parents_out)} 个父块，缺失 {len(missing_ids)} 个。"
         self._record_trace("read_parent_context", args, summary=summary, ok=True)
-        return {
-            "ok": True,
-            "parents": parents_out,
-            "missing_ids": missing_ids,
-        }
+        return ParentReadResult(parents=parents_out, missing_ids=missing_ids)
 
-    def safe_calculate(self, expression: str) -> dict[str, Any]:
+    def safe_calculate(self, expression: str) -> CalculationRecord:
         """使用 AST 白名单确定性计算数学表达式，拒绝任意代码执行与危险语法。
 
         参数：
             expression：待计算的数学表达式字符串（如 `"(92.4 - 88.1) / 88.1 * 100"`）。
 
         返回：
-            包含 `ok`、`expression`、`result`（成功时为 float，失败时为 None）与 `error` 的字典。
+            `CalculationRecord`，成功时 `result` 为 float，失败时 `error` 说明原因。
         """
         args = {"expression": expression}
         budget_err = self._consume_tool_call("safe_calculate", args)
         if budget_err is not None:
-            return {
-                "ok": False,
-                "expression": expression,
-                "result": None,
-                "error": budget_err,
-            }
+            return CalculationRecord(expression=expression, ok=False, error=budget_err)
         try:
             value = evaluate_safe_expression(expression)
         except (ValueError, ZeroDivisionError, OverflowError, TypeError) as exc:
             error = str(exc)
             self._record_trace("safe_calculate", args, summary=f"计算被拦截或失败：{error}", ok=False, error=error)
-            return {
-                "ok": False,
-                "expression": expression,
-                "result": None,
-                "error": error,
-            }
+            return CalculationRecord(expression=expression, ok=False, error=error)
 
         summary = f"{expression} = {value:g}"
         self._record_trace("safe_calculate", args, summary=summary, ok=True)
-        return {
-            "ok": True,
-            "expression": expression,
-            "result": value,
-            "error": None,
-        }
+        return CalculationRecord(expression=expression, ok=True, result=value)

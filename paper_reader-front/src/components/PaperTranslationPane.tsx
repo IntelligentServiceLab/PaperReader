@@ -1,0 +1,1306 @@
+import {
+  forwardRef,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
+import DOMPurify from 'dompurify';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileUp,
+  Image as ImageIcon,
+  KeyRound,
+  Languages,
+  Link2,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Table2,
+} from 'lucide-react';
+import type {
+  AiConfigStatus,
+  PaperStatusResponse,
+  PaperTranslationState,
+  TranslationBlock,
+  TranslationPage,
+  TranslationViewMode,
+} from '../types/workbench';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { escapeHtml, renderLatexInHtmlElement } from '../utils/latex';
+import { AuthCropImage } from './AuthCropImage';
+import { MarkdownContent } from './MarkdownContent';
+
+export interface PaperTranslationPaneHandle {
+  scrollToPage: (pdfPage: number, smooth?: boolean) => void;
+}
+
+interface PaperTranslationPaneProps {
+  paperId: string | null;
+  paperParseStatus: string;
+  paperIngestStatus?: PaperStatusResponse | null;
+  aiConfig?: AiConfigStatus | null;
+  aiConfigLoaded?: boolean;
+  enablingAi?: boolean;
+  viewMode: Exclude<TranslationViewMode, 'off'>;
+  totalPages: number;
+  currentPage: number;
+  translation: PaperTranslationState | null;
+  loadingInitial?: boolean;
+  loadError?: string | null;
+  isFullTranslating: boolean;
+  retryingBlockIds: Set<string>;
+  activeBlockId: string | null;
+  syncScroll: boolean;
+  onToggleSyncScroll: () => void;
+  onCurrentPageChange?: (page: number) => void;
+  onTranslateFull: () => void;
+  onStopFull: () => void;
+  onRetryBlock: (blockId: string) => void;
+  onSelectBlock: (block: TranslationBlock) => void;
+  onEnablePaperAi: () => void;
+  onOpenAiSettings: (notice?: string) => void;
+  onReuploadPaper?: () => void;
+  onPreviewImage: (blobUrl: string, caption: string) => void;
+}
+
+function looksLikeHtmlTable(text?: string | null): boolean {
+  if (!text) return false;
+  return /<\s*table[\s>]/i.test(text);
+}
+
+function stripLeadingHeadingHashes(text: string): string {
+  return text.replace(/^\s{0,3}#{1,6}\s+/, '').trim();
+}
+
+function formatEquationMarkdown(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    (trimmed.startsWith('$$') && trimmed.endsWith('$$')) ||
+    (trimmed.startsWith('\\[') && trimmed.endsWith('\\]'))
+  ) {
+    return trimmed;
+  }
+  return `$$\n${trimmed}\n$$`;
+}
+
+function formatSanitizedTableHtml(rawHtml: string): string {
+  const sanitized = DOMPurify.sanitize(rawHtml);
+  if (typeof DOMParser === 'undefined' || !sanitized.trim()) {
+    return sanitized;
+  }
+  const doc = new DOMParser().parseFromString(sanitized, 'text/html');
+  const tableEl = doc.querySelector('table');
+  if (!tableEl) {
+    return sanitized;
+  }
+  renderLatexInHtmlElement(tableEl);
+  return tableEl.outerHTML;
+}
+
+function isGfmSeparatorLine(line: string): boolean {
+  return /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*(?:\s*:?-+:?\s*\|?)?\s*$/.test(line);
+}
+
+function isPipeTableLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  return trimmed.includes(' | ') || (trimmed.match(/\|/g)?.length ?? 0) >= 2;
+}
+
+function splitPipeSegments(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s
+    .split(/\s*\|\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+function buildHtmlTableFromSegments(segments: string[], colCount: number, hasHeader: boolean): string {
+  const cols = Math.max(2, colCount);
+  const rows: string[][] = [];
+  for (let i = 0; i < segments.length; i += cols) {
+    const slice = segments.slice(i, i + cols);
+    while (slice.length < cols) slice.push('');
+    rows.push(slice);
+  }
+  if (!rows.length) return '';
+
+  const renderCells = (cells: string[], tag: 'th' | 'td') =>
+    `<tr>${cells.map((c) => `<${tag}>${escapeHtml(c)}</${tag}>`).join('')}</tr>`;
+
+  if (hasHeader && rows.length > 1) {
+    const head = `<thead>${renderCells(rows[0], 'th')}</thead>`;
+    const body = `<tbody>${rows.slice(1).map((r) => renderCells(r, 'td')).join('')}</tbody>`;
+    return `<table>${head}${body}</table>`;
+  }
+  return `<table><tbody>${rows.map((r) => renderCells(r, 'td')).join('')}</tbody></table>`;
+}
+
+function injectTranslatedCellsIntoTableHtml(
+  rawHtml: string,
+  segments: string[]
+): { html: string; matched: boolean } {
+  const sanitized = DOMPurify.sanitize(rawHtml);
+  if (typeof DOMParser === 'undefined' || !sanitized.trim()) {
+    return { html: sanitized, matched: false };
+  }
+
+  const doc = new DOMParser().parseFromString(sanitized, 'text/html');
+  const tableEl = doc.querySelector('table');
+  if (!tableEl) {
+    return { html: sanitized, matched: false };
+  }
+
+  const walker = doc.createTreeWalker(tableEl, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    if ((current.nodeValue ?? '').trim().length > 0) {
+      textNodes.push(current as Text);
+    }
+    current = walker.nextNode();
+  }
+
+  if (segments.length > 0 && textNodes.length === segments.length) {
+    for (let i = 0; i < textNodes.length; i += 1) {
+      textNodes[i].nodeValue = segments[i];
+    }
+    const clean = DOMPurify.sanitize(tableEl.outerHTML);
+    return { html: formatSanitizedTableHtml(clean), matched: true };
+  }
+
+  if (segments.length > 0) {
+    let maxCols = 0;
+    const trList = Array.from(tableEl.querySelectorAll('tr'));
+    for (const tr of trList) {
+      let rowCols = 0;
+      for (const cell of Array.from(tr.children)) {
+        const span = Number.parseInt(cell.getAttribute('colspan') ?? '1', 10);
+        rowCols += Number.isFinite(span) && span > 0 ? span : 1;
+      }
+      if (rowCols > maxCols) maxCols = rowCols;
+    }
+    const hasHeader =
+      Boolean(tableEl.querySelector('thead')) ||
+      Boolean(trList[0]?.querySelector('th'));
+    if (maxCols >= 2) {
+      const rebuilt = buildHtmlTableFromSegments(segments, maxCols, hasHeader);
+      return { html: formatSanitizedTableHtml(rebuilt), matched: true };
+    }
+  }
+
+  return { html: formatSanitizedTableHtml(sanitized), matched: false };
+}
+
+interface TableRenderData {
+  captionLines: string[];
+  footnoteLines: string[];
+  safeTableHtml: string;
+  markdownTable: string;
+  originalTableHtml: string;
+  fallbackPipeText: string;
+}
+
+function buildTableRenderData(block: TranslationBlock): TableRenderData {
+  const originalTableHtml = (block.html_body ?? '').trim();
+  const explicitTranslatedHtml = (
+    block.translated_html ??
+    (looksLikeHtmlTable(block.translated_text) ? block.translated_text : null) ??
+    ''
+  ).trim();
+
+  if (explicitTranslatedHtml) {
+    return {
+      captionLines: (block.translated_caption ?? '').trim()
+        ? [(block.translated_caption ?? '').trim()]
+        : [],
+      footnoteLines: [],
+      safeTableHtml: formatSanitizedTableHtml(explicitTranslatedHtml),
+      markdownTable: '',
+      originalTableHtml: originalTableHtml ? formatSanitizedTableHtml(originalTableHtml) : '',
+      fallbackPipeText: '',
+    };
+  }
+
+  const rawText = (block.translated_text ?? '').trim();
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  // Detect GFM markdown table block if present
+  const gfmSepIdx = lines.findIndex((l) => isGfmSeparatorLine(l));
+  if (gfmSepIdx >= 1) {
+    const startIdx = gfmSepIdx - 1;
+    let endIdx = gfmSepIdx;
+    while (endIdx + 1 < lines.length && lines[endIdx + 1].includes('|')) {
+      endIdx += 1;
+    }
+    return {
+      captionLines: lines.slice(0, startIdx),
+      footnoteLines: lines.slice(endIdx + 1),
+      safeTableHtml: '',
+      markdownTable: lines.slice(startIdx, endIdx + 1).join('\n'),
+      originalTableHtml: originalTableHtml ? formatSanitizedTableHtml(originalTableHtml) : '',
+      fallbackPipeText: '',
+    };
+  }
+
+  // Standard backend format: caption/notes lines + flat `" | "` delimited cell sequence
+  const firstPipeIdx = lines.findIndex((l) => isPipeTableLine(l));
+  let captionLines: string[] = [];
+  let footnoteLines: string[] = [];
+  let pipeLines: string[] = [];
+
+  if (firstPipeIdx >= 0) {
+    let lastPipeIdx = firstPipeIdx;
+    while (lastPipeIdx + 1 < lines.length && isPipeTableLine(lines[lastPipeIdx + 1])) {
+      lastPipeIdx += 1;
+    }
+    captionLines = lines.slice(0, firstPipeIdx);
+    pipeLines = lines.slice(firstPipeIdx, lastPipeIdx + 1);
+    footnoteLines = lines.slice(lastPipeIdx + 1);
+  } else {
+    captionLines = lines;
+  }
+
+  if (block.translated_caption?.trim() && !captionLines.length) {
+    captionLines = [block.translated_caption.trim()];
+  }
+
+  const segments = pipeLines.flatMap(splitPipeSegments);
+  let safeTableHtml = '';
+  let fallbackPipeText = '';
+
+  if (originalTableHtml) {
+    const injected = injectTranslatedCellsIntoTableHtml(originalTableHtml, segments);
+    if (injected.matched) {
+      safeTableHtml = injected.html;
+    } else if (segments.length >= 2) {
+      safeTableHtml = formatSanitizedTableHtml(buildHtmlTableFromSegments(segments, 2, true));
+    } else {
+      safeTableHtml = injected.html;
+    }
+  } else if (segments.length >= 2) {
+    safeTableHtml = formatSanitizedTableHtml(buildHtmlTableFromSegments(segments, 2, true));
+  } else if (pipeLines.length > 0) {
+    fallbackPipeText = pipeLines.join('\n');
+  }
+
+  return {
+    captionLines,
+    footnoteLines,
+    safeTableHtml,
+    markdownTable: '',
+    originalTableHtml: originalTableHtml ? formatSanitizedTableHtml(originalTableHtml) : '',
+    fallbackPipeText,
+  };
+}
+
+function getBlockCopyText(block: TranslationBlock): string {
+  if (block.block_type === 'image') {
+    return (
+      block.translated_caption ||
+      block.translated_text ||
+      block.source_caption ||
+      block.source_text ||
+      ''
+    ).trim();
+  }
+  if (block.block_type === 'table') {
+    const parts = [
+      block.translated_caption || block.source_caption || '',
+      block.translated_html || block.translated_text || block.html_body || '',
+    ].filter((s) => s.trim().length > 0);
+    return parts.join('\n\n').trim();
+  }
+  return (block.translated_text || block.source_text || '').trim();
+}
+
+function isRenderableBlock(block: TranslationBlock): boolean {
+  const hasTrans = Boolean((block.translated_text || '').trim());
+  const hasSrc = Boolean((block.source_text || '').trim());
+  const hasImg = Boolean((block.img_url || '').trim());
+  const hasHtml = Boolean((block.translated_html || block.html_body || '').trim());
+  const hasCaption = Boolean((block.translated_caption || block.source_caption || '').trim());
+
+  if (!hasTrans && !hasSrc && !hasImg && !hasHtml && !hasCaption) {
+    return false;
+  }
+
+  if (block.status === 'skipped') {
+    if (block.block_type === 'image') return hasImg || hasTrans || hasCaption;
+    if (block.block_type === 'table') return hasHtml || hasImg || hasTrans;
+    if (block.block_type === 'equation' || block.block_type === 'ref_text') {
+      return hasTrans || hasSrc;
+    }
+    return hasTrans || hasSrc;
+  }
+
+  return true;
+}
+
+function TranslationBlockCard({
+  block,
+  isActive,
+  isRetrying,
+  onSelect,
+  onRetryBlock,
+  onPreviewImage,
+}: {
+  block: TranslationBlock;
+  isActive: boolean;
+  isRetrying: boolean;
+  onSelect: (block: TranslationBlock) => void;
+  onRetryBlock: (blockId: string) => void;
+  onPreviewImage: (blobUrl: string, caption: string) => void;
+}) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [showTableImage, setShowTableImage] = useState(false);
+  const [refExpanded, setRefExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const tableData = useMemo(
+    () => (block.block_type === 'table' ? buildTableRenderData(block) : null),
+    [block]
+  );
+
+  const handleCopy = async (e: MouseEvent) => {
+    e.stopPropagation();
+    const text = getBlockCopyText(block);
+    if (!text) return;
+    try {
+      await copyTextToClipboard(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  if (block.block_type === 'ref_text') {
+    const refText = (block.source_text || block.translated_text || '').trim();
+    if (!refText) return null;
+    return (
+      <div
+        onClick={() => onSelect(block)}
+        className={`group/block rounded-xl border transition-colors cursor-pointer ${
+          isActive
+            ? 'border-[#D97706] bg-[#FFFBEB]/60 ring-2 ring-[#D97706]/15'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[#D97706]/40'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setRefExpanded((v) => !v);
+            onSelect(block);
+          }}
+          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-[12px] text-[var(--text-sub)] hover:text-[var(--text-main)] cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            {refExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[#D97706]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-faint)]" />
+            )}
+            <span>参考文献（原文保留，点击{refExpanded ? '收起' : '展开'}）</span>
+          </span>
+          {block.bbox && (
+            <span className="text-[10.5px] font-mono text-[var(--text-faint)] opacity-0 group-hover/block:opacity-100 transition-opacity">
+              定位原文
+            </span>
+          )}
+        </button>
+        {refExpanded && (
+          <div className="px-3.5 pb-3 pt-1 border-t border-[var(--border-subtle)] text-[12px] leading-relaxed text-[var(--text-sub)] whitespace-pre-wrap break-words">
+            {refText}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const hasOriginalSource = Boolean(
+    (block.source_text || block.source_caption || block.html_body || '').trim()
+  );
+  const isBlockFailed = block.status === 'error';
+
+  const renderTitle = () => {
+    const translatedTitle = (block.translated_text || '').trim();
+    const level = Math.min(3, Math.max(1, block.text_level ?? 2));
+    const headingClass =
+      level === 1
+        ? 'text-[19px] font-bold tracking-tight leading-snug text-[var(--text-main)]'
+        : level === 2
+          ? 'text-[16px] font-semibold tracking-tight leading-snug text-[var(--text-main)]'
+          : 'text-[14.5px] font-semibold leading-snug text-[var(--text-main)]';
+
+    if (isBlockFailed && !translatedTitle) {
+      return (
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2 text-[12.5px] text-[#B91C1C] flex items-center gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>标题未能成功翻译为中文，请点击「重译」重试</span>
+        </div>
+      );
+    }
+    if (!translatedTitle) {
+      if (!hasOriginalSource) return null;
+      return (
+        <div className="text-[12.5px] italic text-[var(--text-faint)]">
+          （标题待翻译，请点击右上角「一键翻全篇」）
+        </div>
+      );
+    }
+
+    const rawTitle = stripLeadingHeadingHashes(translatedTitle);
+    const inner = (
+      <MarkdownContent
+        content={rawTitle}
+        className="[&_p]:m-0 [&_h1]:m-0 [&_h2]:m-0 [&_h3]:m-0 [&_p]:text-inherit [&_p]:font-inherit [&_p]:leading-inherit"
+      />
+    );
+    if (level === 1) return <h1 className={headingClass}>{inner}</h1>;
+    if (level === 2) return <h2 className={headingClass}>{inner}</h2>;
+    return <h3 className={headingClass}>{inner}</h3>;
+  };
+
+  const renderBody = () => {
+    switch (block.block_type) {
+      case 'title':
+        return renderTitle();
+
+      case 'equation': {
+        const eq = formatEquationMarkdown(block.translated_text || block.source_text || '');
+        return eq ? (
+          <MarkdownContent content={eq} className="py-1 overflow-x-auto" />
+        ) : null;
+      }
+
+      case 'image': {
+        const translatedCaption = (
+          block.translated_caption ||
+          block.translated_text ||
+          ''
+        ).trim();
+        const hasSourceCaption = Boolean((block.source_caption || block.source_text || '').trim());
+        return (
+          <div className="space-y-2.5">
+            {block.img_url && (
+              <AuthCropImage
+                variant="block"
+                url={block.img_url}
+                alt={translatedCaption || block.source_caption || `第 ${block.pdf_page} 页插图`}
+                caption={translatedCaption || block.source_caption || `第 ${block.pdf_page} 页插图`}
+                onPreview={onPreviewImage}
+              />
+            )}
+            {translatedCaption ? (
+              <MarkdownContent
+                content={translatedCaption}
+                className="text-[12.5px] text-[var(--text-sub)] leading-relaxed text-center"
+              />
+            ) : isBlockFailed && hasSourceCaption ? (
+              <div className="text-[12px] text-[#B91C1C] text-center">
+                图注未能成功翻译为中文，请点击「重译」重试
+              </div>
+            ) : hasSourceCaption ? (
+              <div className="text-[12px] italic text-[var(--text-faint)] text-center">
+                （图注待翻译）
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+
+      case 'table': {
+        if (!tableData) return null;
+        const captionStr = tableData.captionLines.join('\n').trim();
+        const footnoteStr = tableData.footnoteLines.join('\n').trim();
+        const hasAnyTableVisual = Boolean(
+          tableData.safeTableHtml ||
+            tableData.markdownTable ||
+            tableData.fallbackPipeText ||
+            block.img_url
+        );
+
+        return (
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {captionStr ? (
+                  <MarkdownContent
+                    content={captionStr}
+                    className="text-[12.5px] font-medium text-[var(--text-main)] leading-relaxed"
+                  />
+                ) : isBlockFailed ? (
+                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#B91C1C]">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>表格未能成功翻译为中文，请点击「重译」</span>
+                  </span>
+                ) : !block.translated_text?.trim() && hasOriginalSource ? (
+                  <span className="text-[12px] italic text-[var(--text-faint)]">
+                    （表格待翻译）
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-sub)]">
+                    <Table2 className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>表格译文</span>
+                  </span>
+                )}
+              </div>
+
+              {block.img_url && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowTableImage((v) => !v);
+                  }}
+                  className={`ios-press h-6.5 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                    showTableImage
+                      ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                      : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-sub)] hover:text-[var(--text-main)]'
+                  }`}
+                >
+                  <ImageIcon className="w-3 h-3" />
+                  <span>{showTableImage ? '看译文表' : '看原表图'}</span>
+                </button>
+              )}
+            </div>
+
+            {showTableImage && block.img_url ? (
+              <AuthCropImage
+                variant="block"
+                url={block.img_url}
+                alt={captionStr || block.source_caption || `第 ${block.pdf_page} 页表格原图`}
+                caption={captionStr || block.source_caption || `第 ${block.pdf_page} 页表格原图`}
+                onPreview={onPreviewImage}
+              />
+            ) : tableData.safeTableHtml ? (
+              <div
+                className="translation-table-wrap"
+                dangerouslySetInnerHTML={{ __html: tableData.safeTableHtml }}
+              />
+            ) : tableData.markdownTable ? (
+              <MarkdownContent content={tableData.markdownTable} />
+            ) : tableData.fallbackPipeText ? (
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-main)] leading-relaxed">
+                {tableData.fallbackPipeText}
+              </div>
+            ) : tableData.originalTableHtml ? (
+              <div
+                className="translation-table-wrap opacity-85"
+                dangerouslySetInnerHTML={{ __html: tableData.originalTableHtml }}
+              />
+            ) : block.img_url ? (
+              <AuthCropImage
+                variant="block"
+                url={block.img_url}
+                alt={captionStr || block.source_caption || `第 ${block.pdf_page} 页表格`}
+                caption={captionStr || block.source_caption || `第 ${block.pdf_page} 页表格`}
+                onPreview={onPreviewImage}
+              />
+            ) : !hasAnyTableVisual ? null : null}
+
+            {footnoteStr && !showTableImage && (
+              <MarkdownContent
+                content={footnoteStr}
+                className="text-[11.5px] text-[var(--text-sub)] leading-relaxed"
+              />
+            )}
+          </div>
+        );
+      }
+
+      default: {
+        const translatedBody = (block.translated_text || '').trim();
+        if (isBlockFailed && !translatedBody) {
+          return (
+            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2.5 text-[12.5px] text-[#B91C1C] flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>本段未能成功翻译为中文，请点击右上角「重译」或「一键翻全篇」重试</span>
+            </div>
+          );
+        }
+        if (!translatedBody) {
+          if (!hasOriginalSource) return null;
+          return (
+            <div className="text-[12.5px] italic text-[var(--text-faint)]">
+              （待翻译，请点击右上角「一键翻全篇」开始翻译）
+            </div>
+          );
+        }
+        return (
+          <MarkdownContent
+            content={translatedBody}
+            className="text-[14px] leading-[1.72]"
+          />
+        );
+      }
+    }
+  };
+
+  const originalComparisonText = (
+    block.source_text ||
+    block.source_caption ||
+    block.html_body ||
+    ''
+  ).trim();
+  const originalTableCompareHtml =
+    block.block_type === 'table' && block.html_body?.trim()
+      ? formatSanitizedTableHtml(block.html_body)
+      : looksLikeHtmlTable(originalComparisonText)
+        ? formatSanitizedTableHtml(originalComparisonText)
+        : '';
+
+  return (
+    <div
+      onClick={() => onSelect(block)}
+      className={`group/block relative rounded-xl px-3 py-2 -mx-3 transition-all cursor-pointer ${
+        isActive
+          ? 'bg-[#FFFBEB]/75 ring-1 ring-[#D97706]/55 shadow-[0_2px_10px_rgba(217,119,6,0.08)]'
+          : 'hover:bg-[var(--bg-subtle)]/85'
+      }`}
+    >
+      {/* Floating Hover Action Toolbar */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`absolute -top-3.5 right-2 z-10 flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-xs transition-opacity duration-150 ${
+          isRetrying || showOriginal || isActive || isBlockFailed
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/block:opacity-100 focus-within:opacity-100'
+        }`}
+      >
+        {hasOriginalSource && (
+          <button
+            type="button"
+            onClick={() => setShowOriginal((v) => !v)}
+            title={showOriginal ? '收起原文对比' : '展开原文对比'}
+            className={`h-5.5 px-1.5 rounded-full text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+              showOriginal
+                ? 'bg-[#FEF3C7] text-[#92400E]'
+                : 'text-[var(--text-sub)] hover:text-[var(--text-main)] hover:bg-[var(--bg-muted)]'
+            }`}
+          >
+            <Languages className="w-3 h-3" />
+            <span>{showOriginal ? '收起原文' : '原文对比'}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => void handleCopy(e)}
+          title="复制本段译文"
+          className="h-5.5 px-1.5 rounded-full text-[10.5px] font-medium text-[var(--text-sub)] hover:text-[var(--text-main)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3 text-[#2E9E5B]" />
+              <span className="text-[#2E9E5B]">已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          disabled={isRetrying}
+          onClick={() => onRetryBlock(block.block_id)}
+          title="重新翻译本块"
+          className="h-5.5 px-1.5 rounded-full text-[10.5px] font-medium text-[var(--text-sub)] hover:text-[#B45309] hover:bg-[#FFFBEB] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+        >
+          <RotateCcw className={`w-3 h-3 ${isRetrying ? 'animate-spin text-[#D97706]' : ''}`} />
+          <span>{isRetrying ? '重译中' : '重译'}</span>
+        </button>
+      </div>
+
+      {/* Block main content */}
+      {renderBody()}
+
+      {/* Expandable original comparison */}
+      {showOriginal && originalComparisonText && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2.5 px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12.5px] leading-relaxed text-[var(--text-sub)] cursor-text space-y-2"
+        >
+          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">
+            原文对照
+          </div>
+          {originalTableCompareHtml ? (
+            <div
+              className="translation-table-wrap opacity-90"
+              dangerouslySetInnerHTML={{ __html: originalTableCompareHtml }}
+            />
+          ) : (
+            <div className="whitespace-pre-wrap break-words">{originalComparisonText}</div>
+          )}
+        </div>
+      )}
+
+      {block.error && (
+        <div className="mt-1.5 text-[11.5px] text-[#DC2626] flex items-center gap-1">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{block.error}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PageSkeleton({ translating }: { translating: boolean }) {
+  return (
+    <div className="space-y-3 py-2">
+      <div className="flex items-center gap-2 text-[12px] text-[var(--text-sub)]">
+        {translating ? (
+          <>
+            <Loader2 className="w-3.5 h-3.5 text-[#D97706] animate-spin shrink-0" />
+            <span>正在结合术语表翻译本页结构化内容…</span>
+          </>
+        ) : (
+          <span className="text-[var(--text-faint)]">
+            尚未翻译，请点击右上角「一键翻全篇」开始翻译整篇论文
+          </span>
+        )}
+      </div>
+      <div className="space-y-2.5 animate-pulse">
+        <div className="h-4 w-2/5 rounded-md bg-[var(--bg-muted)]" />
+        <div className="h-3 w-full rounded bg-[var(--bg-muted)]" />
+        <div className="h-3 w-11/12 rounded bg-[var(--bg-muted)]" />
+        <div className="h-3 w-4/5 rounded bg-[var(--bg-muted)]" />
+      </div>
+    </div>
+  );
+}
+
+export const PaperTranslationPane = forwardRef<
+  PaperTranslationPaneHandle,
+  PaperTranslationPaneProps
+>(function PaperTranslationPane(
+  {
+    paperId,
+    paperParseStatus,
+    paperIngestStatus,
+    aiConfig,
+    aiConfigLoaded = false,
+    enablingAi = false,
+    viewMode,
+    totalPages,
+    currentPage,
+    translation,
+    loadingInitial = false,
+    loadError = null,
+    isFullTranslating,
+    retryingBlockIds,
+    activeBlockId,
+    syncScroll,
+    onToggleSyncScroll,
+    onCurrentPageChange,
+    onTranslateFull,
+    onStopFull,
+    onRetryBlock,
+    onSelectBlock,
+    onEnablePaperAi,
+    onOpenAiSettings,
+    onReuploadPaper,
+    onPreviewImage,
+  },
+  ref
+) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      scrollToPage: (pdfPage: number, smooth = true) => {
+        const container = scrollRef.current;
+        if (!container) return;
+        const target = container.querySelector<HTMLElement>(
+          `[data-trans-page="${Number(pdfPage)}"]`
+        );
+        if (!target) return;
+        const offsetTop = target.offsetTop - 16;
+        container.scrollTo({
+          top: Math.max(0, offsetTop),
+          behavior: smooth ? 'smooth' : 'auto',
+        });
+      },
+    }),
+    []
+  );
+
+  const handlePaneScroll = () => {
+    if (viewMode !== 'only' || !onCurrentPageChange) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const cards = container.querySelectorAll<HTMLElement>('[data-trans-page]');
+    if (!cards.length) return;
+
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+    let bestPage = 1;
+    let bestOverlap = -1;
+
+    cards.forEach((card) => {
+      const pageNum = Number(card.getAttribute('data-trans-page'));
+      if (!Number.isFinite(pageNum)) return;
+      const top = card.offsetTop;
+      const bottom = top + card.offsetHeight;
+      const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        bestPage = pageNum;
+      }
+    });
+
+    if (bestOverlap > 0) {
+      onCurrentPageChange(bestPage);
+    }
+  };
+
+  const normalizedParseStatus = (
+    paperIngestStatus?.parseStatus ??
+    paperParseStatus ??
+    'READY'
+  ).toUpperCase();
+  const isReady = normalizedParseStatus === 'READY';
+  const isIngesting =
+    normalizedParseStatus === 'PROCESSING' || normalizedParseStatus === 'PENDING';
+  const isFailed = normalizedParseStatus === 'FAILED';
+  const ingestPct = Math.min(100, Math.max(0, Math.round(paperIngestStatus?.progress ?? 8)));
+  const llmConfigured = aiConfigLoaded ? Boolean(aiConfig?.llm_configured) : true;
+
+  const pageMap = useMemo(() => {
+    const map = new Map<number, TranslationPage>();
+    for (const p of translation?.pages ?? []) {
+      map.set(p.pdf_page, p);
+    }
+    return map;
+  }, [translation?.pages]);
+
+  const maxKnownPage = useMemo(() => {
+    let maxP = Math.max(totalPages, translation?.total_pages ?? 0);
+    for (const p of pageMap.keys()) {
+      if (p > maxP) maxP = p;
+    }
+    return maxP;
+  }, [totalPages, translation?.total_pages, pageMap]);
+
+  const pageNumbers = useMemo(
+    () => (maxKnownPage > 0 ? Array.from({ length: maxKnownPage }, (_, idx) => idx + 1) : []),
+    [maxKnownPage]
+  );
+
+  const translatedPageCount = useMemo(() => {
+    let count = 0;
+    for (const p of pageMap.values()) {
+      if (p.status === 'done') count += 1;
+    }
+    return Math.max(count, translation?.translated_pages ?? 0);
+  }, [pageMap, translation?.translated_pages]);
+
+  const effectiveTotalPages = Math.max(maxKnownPage, translatedPageCount);
+  const progressPct =
+    effectiveTotalPages > 0
+      ? Math.min(100, Math.round((translatedPageCount / effectiveTotalPages) * 100))
+      : 0;
+  const allPagesDone =
+    effectiveTotalPages > 0 &&
+    translatedPageCount >= effectiveTotalPages &&
+    Array.from(pageMap.values()).every((p) => p.status !== 'error');
+
+  return (
+    <section
+      aria-label="全文译文阅读区"
+      className={`flex-1 min-w-0 flex flex-col min-h-0 bg-[var(--bg-paper)] overflow-hidden ${
+        viewMode === 'split' ? 'border-l border-[var(--border-subtle)]' : ''
+      }`}
+    >
+      {/* Translation Pane Top Bar */}
+      <div className="h-11 px-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-main)] shrink-0">
+            <Languages className="w-4 h-4 text-[#D97706]" />
+            <span>{viewMode === 'only' ? '全文中文阅读' : '中文对照译文'}</span>
+          </div>
+
+          {isReady && effectiveTotalPages > 0 && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11.5px] font-mono tabular-nums text-[var(--text-sub)] whitespace-nowrap">
+                已译 {translatedPageCount} / {effectiveTotalPages} 页
+              </span>
+              <div
+                className="hidden sm:block w-20 h-1.5 rounded-full bg-[var(--segment-bg)] overflow-hidden shrink-0"
+                title={`翻译进度 ${progressPct}%`}
+              >
+                <div
+                  style={{ width: `${progressPct}%` }}
+                  className="h-full rounded-full bg-gradient-to-r from-[#D97706] to-[#F59E0B] transition-all duration-300"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Sync Scroll Switch */}
+          {viewMode === 'split' && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={syncScroll}
+              onClick={onToggleSyncScroll}
+              title={syncScroll ? '点击关闭左右同步滚动' : '点击开启左右同步滚动'}
+              className={`ios-press h-7.5 px-2.5 rounded-xl border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                syncScroll
+                  ? 'bg-[#FFFBEB] border-[#F59E0B]/60 text-[#B45309]'
+                  : 'bg-[var(--bg-subtle)] border-[var(--border-subtle)] text-[var(--text-sub)] hover:text-[var(--text-main)]'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">同步滚动</span>
+              <span
+                className={`w-6 h-3.5 rounded-full p-0.5 transition-colors inline-flex items-center ${
+                  syncScroll ? 'bg-[#D97706]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`w-2.5 h-2.5 rounded-full bg-white shadow-xs transition-transform ${
+                    syncScroll ? 'translate-x-2.5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
+
+          {/* Full Translate / Stop Button */}
+          {isReady && (
+            isFullTranslating ? (
+              <button
+                type="button"
+                onClick={onStopFull}
+                className="ios-press h-7.5 px-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!paperId || allPagesDone}
+                onClick={onTranslateFull}
+                title={allPagesDone ? '全篇已翻译完成' : '一键按页顺序翻译整篇论文'}
+                className={`ios-press h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-default transition-colors ${
+                  allPagesDone
+                    ? 'border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+                    : 'bg-[#D97706] hover:bg-[#B45309] text-white shadow-xs disabled:opacity-50'
+                }`}
+              >
+                {allPagesDone ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>全篇已译</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>一键翻全篇</span>
+                  </>
+                )}
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Content */}
+      <div
+        ref={scrollRef}
+        onScroll={handlePaneScroll}
+        className={`flex-1 overflow-y-auto bg-[var(--bg-canvas)] ${
+          viewMode === 'only' ? 'px-5 sm:px-8 lg:px-10 py-6' : 'px-4 sm:px-6 py-5'
+        }`}
+      >
+        {!paperId ? (
+          <div className="max-w-[520px] mx-auto mt-10 ios-card p-6 text-center text-[13px] text-[var(--text-sub)]">
+            请先从书架选择一篇论文以开启全文翻译。
+          </div>
+        ) : !isReady ? (
+          <div className="max-w-[460px] mx-auto mt-10 ios-card p-6 space-y-4 border-[#FDE68A]">
+            {isIngesting ? (
+              <>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
+                    <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <h3 className="text-[14px] font-semibold text-[var(--text-main)]">
+                      正在进行 AI 版面解析…
+                    </h3>
+                    <p className="text-[12.5px] text-[var(--text-sub)] leading-relaxed">
+                      MinerU 正在提取正文段落、公式与图表位置，解析完成后即可直接开启全文对照翻译。
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11.5px] font-mono tabular-nums text-[var(--text-sub)]">
+                    <span>解析进度</span>
+                    <span className="text-[#B45309] font-semibold">{ingestPct}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[var(--segment-bg)] overflow-hidden">
+                    <div
+                      style={{ width: `${ingestPct}%` }}
+                      className="h-full rounded-full bg-gradient-to-r from-[#D97706] to-[#F59E0B] transition-all duration-300"
+                    />
+                  </div>
+                </div>
+              </>
+            ) : isFailed ? (
+              <>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-center text-[#DC2626] shrink-0">
+                    <AlertCircle className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <h3 className="text-[14px] font-semibold text-[var(--text-main)]">
+                      AI 解析失败，暂无法进行结构化翻译
+                    </h3>
+                    <p className="text-[12.5px] text-[var(--text-sub)] leading-relaxed">
+                      {paperIngestStatus?.errorMessage || '请重试开启 AI 解析或重新上传该论文。'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={enablingAi}
+                    onClick={onEnablePaperAi}
+                    className="ios-press flex-1 h-9 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-55 text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {enablingAi ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>重试 AI 解析</span>
+                  </button>
+                  {onReuploadPaper && (
+                    <button
+                      type="button"
+                      onClick={onReuploadPaper}
+                      className="ios-press h-9 px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[12.5px] text-[var(--text-main)] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      <span>重新上传</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#D97706] shrink-0">
+                    <Sparkles className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <h3 className="text-[14px] font-semibold text-[var(--text-main)]">
+                      请先开启 AI 解析以使用全文翻译
+                    </h3>
+                    <p className="text-[12.5px] text-[var(--text-sub)] leading-relaxed">
+                      基于 MinerU 结构化块识别正文、公式、图表与参考文献，自动生成高保真中英对照排版并支持双向点击定位。
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={enablingAi}
+                  onClick={onEnablePaperAi}
+                  className="ios-press w-full h-9.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-55 text-white text-[13px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  {enablingAi ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>{enablingAi ? '正在启动 AI 解析…' : '开启 AI 解析'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div
+            className={
+              viewMode === 'only'
+                ? 'w-full max-w-[1080px] mx-auto space-y-5'
+                : 'w-full max-w-[760px] mx-auto space-y-5'
+            }
+          >
+            {!llmConfigured && (
+              <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-[12.5px] text-[#92400E]">
+                  <KeyRound className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <span>尚未配置个人 LLM API Key，配置后即可使用一键全文翻译。</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAiSettings('请先配置个人 LLM API Key 以使用全文翻译。')}
+                  className="ios-press h-7.5 px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12px] font-medium shrink-0 cursor-pointer"
+                >
+                  去配置
+                </button>
+              </div>
+            )}
+
+            {loadError && (
+              <div className="ios-card p-3.5 border-[#FECACA] bg-[#FEF2F2] flex items-center gap-2.5 text-[12.5px] text-[#B91C1C]">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{loadError}</span>
+              </div>
+            )}
+
+            {loadingInitial && pageNumbers.length === 0 ? (
+              <div className="ios-card p-6 bg-[var(--pdf-page-bg)]">
+                <PageSkeleton translating />
+              </div>
+            ) : pageNumbers.length === 0 ? (
+              <div className="ios-card p-8 text-center text-[13px] text-[var(--text-sub)]">
+                暂无可翻译页信息，等待 PDF 页面加载完成…
+              </div>
+            ) : (
+              pageNumbers.map((pageNum) => {
+                const page = pageMap.get(pageNum);
+                const status = page?.status ?? 'idle';
+                const rawBlocks = page?.blocks ?? [];
+                const visibleBlocks = rawBlocks.filter(isRenderableBlock);
+                const hasTranslatedContent = visibleBlocks.some(
+                  (b) => Boolean((b.translated_text || '').trim()) || Boolean(b.img_url)
+                );
+                const isCurrent = pageNum === currentPage;
+
+                return (
+                  <article
+                    key={pageNum}
+                    data-trans-page={pageNum}
+                    style={{ backgroundColor: 'var(--pdf-page-bg)' }}
+                    className={`rounded-[18px] border shadow-[var(--card-shadow)] transition-colors ${
+                      viewMode === 'only' ? 'px-6 sm:px-9 py-6' : 'px-5 sm:px-6 py-4.5'
+                    } ${
+                      isCurrent
+                        ? 'border-[#D97706]/45'
+                        : 'border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {/* Page Header */}
+                    <div className="pb-3 mb-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] font-mono text-[11px] font-semibold tabular-nums text-[var(--text-sub)]">
+                          第 {pageNum} 页
+                        </span>
+                        {status === 'translating' && (
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#B45309] font-medium">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
+                            <span>翻译中…</span>
+                          </span>
+                        )}
+                        {status === 'done' && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#2E9E5B]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>已译</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {status === 'error' && (
+                          <button
+                            type="button"
+                            disabled={isFullTranslating || !paperId}
+                            onClick={onTranslateFull}
+                            className="ios-press h-7 px-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] disabled:opacity-50 text-[#B91C1C] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>继续翻译</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Page Content */}
+                    {status === 'error' && visibleBlocks.length === 0 ? (
+                      <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-4 py-3.5 flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2 text-[12.5px] text-[#B91C1C]">
+                          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                          <span>{page?.error || '本页翻译失败，请点击继续翻译重试'}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isFullTranslating || !paperId}
+                          onClick={onTranslateFull}
+                          className="ios-press h-7.5 px-3 rounded-lg bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[12px] font-medium shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          继续翻译
+                        </button>
+                      </div>
+                    ) : visibleBlocks.length === 0 ||
+                      (status === 'idle' && !hasTranslatedContent) ? (
+                      <PageSkeleton translating={status === 'translating'} />
+                    ) : (
+                      <div className="space-y-4">
+                        {visibleBlocks.map((block) => (
+                          <TranslationBlockCard
+                            key={block.block_id}
+                            block={block}
+                            isActive={activeBlockId === block.block_id}
+                            isRetrying={retryingBlockIds.has(block.block_id)}
+                            onSelect={onSelectBlock}
+                            onRetryBlock={onRetryBlock}
+                            onPreviewImage={onPreviewImage}
+                          />
+                        ))}
+                        {status === 'translating' && (
+                          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)]">
+                            <PageSkeleton translating />
+                          </div>
+                        )}
+                        {status === 'error' && (
+                          <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] text-[#B91C1C]">
+                            <span>{page?.error || '本页部分内容翻译失败'}</span>
+                            <button
+                              type="button"
+                              disabled={isFullTranslating || !paperId}
+                              onClick={onTranslateFull}
+                              className="ios-press h-7 px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[11.5px] font-medium shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              继续翻译
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+});

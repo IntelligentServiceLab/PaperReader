@@ -1,0 +1,78 @@
+{
+  "dataset_name": "09_2025_deep_freq_attn_pqd_eval_v1",
+  "paper_id": "09_2025_deep_freq_attn_pqd",
+  "paper_title": "基于深度频域注意力网络的复合电能质量扰动识别方法",
+  "mineru_dir": "output/corpus/09_2025_深度频域注意力电能质量扰动识别",
+  "questions": [
+    {
+      "id": "p09a_q01",
+      "category": "cross_page_composite",
+      "query": "DFAN 中基于 DCT 的频域解耦模块与通道注意力机制模块（全连接层 W_1、W_2 的维度压缩与拓展）分别是如何设计的？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        4,
+        5
+      ],
+      "expected_block_ids": [
+        "p3-b32",
+        "p4-b62",
+        "p5-b76"
+      ],
+      "notes": "p3-b32 频域解耦输入层；p4-b62 与 p5-b76 说明 W_1 (C->C/4) 和 W_2 (C/4->C) 及 ReLU/Sigmoid。"
+    },
+    {
+      "id": "p09a_q02",
+      "category": "figure",
+      "query": "图 1（基于 DCT 的 PQD 信号分解过程）与图 3（DFAN 网络整体架构）分别展示了什么流程？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        4
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p3-b29",
+        "p4-b63"
+      ],
+      "notes": "第 3 页图 1（p3-b29）与第 4 页图 3（p4-b63）。"
+    },
+    {
+      "id": "p09a_q03",
+      "category": "table",
+      "query": "表 1 中 DFAN 的收缩系数与残差网络各卷积层通道数如何设置，表 2 对比了 20 dB 至 50 dB 噪声下哪些模型的正确率？",
+      "answerable": true,
+      "expected_pages": [
+        7,
+        8
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p7-b126",
+        "p8-b138"
+      ],
+      "notes": "第 7 页表 1（p7-b126：收缩系数 4，通道 32,64,128）与第 8 页表 2（p8-b138）。"
+    },
+    {
+      "id": "p09a_q04",
+      "category": "formula",
+      "query": "第 3 页公式 (1) 和公式 (2) 给出的离散余弦变换（DCT）系数 f_k 与正交系数 C(k) 的数学表达式是什么？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p3-b35",
+        "p3-b37"
+      ],
+      "notes": "第 3 页公式 (1) p3-b35 和公式 (2) p3-b37。"
+    }
+  ]
+}

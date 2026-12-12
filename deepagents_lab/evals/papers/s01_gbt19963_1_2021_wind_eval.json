@@ -1,0 +1,76 @@
+{
+  "dataset_name": "s01_gbt19963_1_2021_wind_eval_v1",
+  "paper_id": "s01_gbt19963_1_2021_wind",
+  "paper_title": "GB/T 19963.1-2021 风电场接入电力系统技术规定 第1部分：陆上风电",
+  "mineru_dir": "output/corpus/S01_GBT_19963_1_2021_风电场接入电力系统技术规定_第1部分_陆上风电",
+  "questions": [
+    {
+      "id": "s01_q01",
+      "category": "text_fact",
+      "query": "GB/T 19963.1—2021 相比 2011 版新增了哪些关键术语和定义，标准的主要起草单位有哪些？",
+      "answerable": true,
+      "expected_pages": [
+        5,
+        6
+      ],
+      "expected_block_ids": [
+        "p5-b19",
+        "p6-b43"
+      ],
+      "notes": "第 5 页 p5-b19 列出新增术语；第 6 页 p6-b43 列出起草单位（中国电科院等）。"
+    },
+    {
+      "id": "s01_q02",
+      "category": "figure",
+      "query": "图 1（风电场低电压穿越要求）与图 2（风电场高电压穿越要求）分别规定了怎样的并网点电压-时间包络线？",
+      "answerable": true,
+      "expected_pages": [
+        16,
+        18
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p16-b261",
+        "p18-b308"
+      ],
+      "notes": "第 16 页图 1（p16-b261）与第 18 页图 2（p18-b308）。"
+    },
+    {
+      "id": "s01_q03",
+      "category": "table",
+      "query": "表 1 规定的风电场有功功率变化限值推荐值（如装机容量 P_N < 30 MW 时的 10 min 与 1 min 限值）及表 3 低电压穿越考核电压分别是什么？",
+      "answerable": true,
+      "expected_pages": [
+        12,
+        16
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p12-b165",
+        "p16-b265"
+      ],
+      "notes": "第 12 页表 1（p12-b165：10 MW / 3 MW）与第 16 页表 3（p16-b265）。"
+    },
+    {
+      "id": "s01_q04",
+      "category": "formula",
+      "query": "第 13 页风电场惯量响应功率计算公式 ΔP_t 与触发条件 Δf × df/dt > 0 如何表达？",
+      "answerable": true,
+      "expected_pages": [
+        13
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p13-b182",
+        "p13-b183"
+      ],
+      "notes": "第 13 页公式 p13-b182 和 p13-b183。"
+    }
+  ]
+}

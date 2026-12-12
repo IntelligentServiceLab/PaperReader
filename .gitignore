@@ -1,5 +1,15 @@
-# Logs
-logs
+# ==============================================================================
+# my-agent Monorepo 统一忽略规则（Python + Java + React + Runtime + Security）
+# ==============================================================================
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+deploy/.env
+
+# --- Logs ---
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -7,27 +17,61 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# --- Frontend / Node ---
+node_modules/
+dist/
+dist-ssr/
 *.local
 
-# Java / Maven build output
+# --- Java / Maven ---
 target/
 *.class
 *.jar
 !.mvn/wrapper/maven-wrapper.jar
 
-# Runtime data (uploaded PDFs, local DB dumps, etc.)
-data/
+# --- Python / uv ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
 
-# Editor directories and files
+# --- Runtime Data, Local DB & Temp Files ---
+data/
+output/
+tmp/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+deepagents_lab/mineru-sample/
+deepagents_lab/mineru-sample.zip
+deepagents_lab/static/*.pdf
+deepagents_lab/probe_vectors.json
+deepagents_lab/codegraph.json
+
+# --- Local Tooling & IDE ---
+.codegraph/
+.idea/
 .vscode/*
 !.vscode/extensions.json
-.idea
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
+
+# --- Office Lock Files & Presentation Binaries (do not commit to code repo) ---
+~$*
+*.docx
+*.pptx
+out.pdf

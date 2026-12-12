@@ -1,0 +1,120 @@
+{
+  "dataset_name": "power_2022_eval_v1",
+  "paper_id": "2022-mineru",
+  "paper_title": "基于分布式框架的新能源场站并网性能评估",
+  "mineru_dir": "output/2022-mineru",
+  "questions": [
+    {
+      "id": "p22_q01",
+      "category": "text_fact",
+      "query": "边缘计算架构下的应用平台从下至上由哪四个层次组成，分别承担什么核心职责？",
+      "answerable": true,
+      "expected_pages": [3],
+      "expected_block_ids": ["p3-b43", "p3-b44", "p3-b46", "p3-b47", "p3-b48"],
+      "notes": "第 3 页 1.2 节说明由感知设备、计算终端、协同网关和数据主站四层组成。"
+    },
+    {
+      "id": "p22_q02",
+      "category": "text_fact",
+      "query": "文中快速频率响应能力包含哪四个具体指标，其中光伏和风电在响应时间与调节时间上的要求分别是多少？",
+      "answerable": true,
+      "expected_pages": [6],
+      "expected_block_ids": ["p6-b118", "p6-b119", "p6-b120", "p6-b121", "p6-b122"],
+      "notes": "第 6 页 3.2 节定义响应滞后时间（2 s）、响应时间（风电 12 s，光伏 5 s）、调节时间（15 s）和控制偏差。"
+    },
+    {
+      "id": "p22_q03",
+      "category": "cross_page_composite",
+      "query": "与传统集中式并网性能评估相比，本文提出的分布式并网性能评估框架解决了哪些不足，并带来了哪些优势？",
+      "answerable": true,
+      "expected_pages": [2, 3, 7],
+      "expected_block_ids": ["p2-b25", "p2-b29", "p3-b39", "p7-b139"],
+      "notes": "第 2 页 p2-b25 列出集中式 4 点不足，第 3 页 p3-b39 与第 7 页 p7-b139 总结分布式框架在局部冗余去坏数和降低远程通信负担上的优势。"
+    },
+    {
+      "id": "p22_q04",
+      "category": "cross_page_composite",
+      "query": "论文对比了 DFT、ANF 和 PLL 三种频率参数估计方法，它们各自的原理特点以及在青海光伏电站实测中的表现差异是什么？",
+      "answerable": true,
+      "expected_pages": [5, 6, 7],
+      "expected_block_ids": ["p5-b90", "p5-b97", "p5-b102", "p6-b116", "p7-b138"],
+      "notes": "第 5 页介绍 DFT/ANF/PLL 数学模型，第 6 页 p6-b116 与第 7 页 p7-b138 总结实测对比：PLL 跟随性和鲁棒性最优，ANF 受高次谐波影响较大。"
+    },
+    {
+      "id": "p22_q05",
+      "category": "figure",
+      "query": "图 2 应用平台架构和图 4 并网性能评估指标体系分别展示了哪些模块或二级指标？",
+      "answerable": true,
+      "expected_pages": [3],
+      "expected_object_kinds": ["figure"],
+      "expected_block_ids": ["p3-b42", "p3-b54"],
+      "notes": "第 3 页图 2（p3-b42）展示应用平台逻辑架构，图 4（p3-b54）展示 6 个二级指标与 20 个三级指标体系。"
+    },
+    {
+      "id": "p22_q06",
+      "category": "figure",
+      "query": "图 8 频率参数估计结果对比的两个子图分别覆盖什么频率区间，图 9 虚拟转动惯量响应曲线中光伏出力发生了怎样的变化？",
+      "answerable": true,
+      "expected_pages": [6, 7],
+      "expected_object_kinds": ["figure"],
+      "expected_block_ids": ["p6-b114", "p6-b115", "p7-b134"],
+      "notes": "第 6 页图 8(a)/(b)（p6-b114, p6-b115）覆盖 50.0~50.5 Hz 与 51.0~51.4 Hz；第 7 页图 9（p7-b134）及第 6 页 p6-b127 说明出力延迟约 300 ms，由 0.250 pu 降至 0.196 pu。"
+    },
+    {
+      "id": "p22_q07",
+      "category": "table",
+      "query": "表 1 快速频率响应能力评估结果列出了哪些评估指标列，其中轻载上扰工况下的目标值、响应滞后时间、响应时间和调节时间分别是多少？",
+      "answerable": true,
+      "expected_pages": [7],
+      "expected_object_kinds": ["table"],
+      "expected_block_ids": ["p7-b133"],
+      "notes": "第 7 页表 1（p7-b133）：轻载上扰目标值 50.21 Hz，响应滞后时间 1.12 s，响应时间 2.56 s，调节时间 3.10 s。"
+    },
+    {
+      "id": "p22_q08",
+      "category": "table",
+      "query": "在快速频率响应能力现场试验中，轻载和重载工况的有功出力范围是如何划分的，表 1 的整体评估结论是什么？",
+      "answerable": true,
+      "expected_pages": [6, 7],
+      "expected_object_kinds": ["table"],
+      "expected_block_ids": ["p7-b133"],
+      "notes": "第 6 页 p6-b126 给出轻载 0.2~0.3 pu、重载 0.5~0.9 pu，对应第 7 页表 1（p7-b133）评估结果均在要求范围内。"
+    },
+    {
+      "id": "p22_q09",
+      "category": "formula",
+      "query": "公式 (4) 和公式 (5) 如何定义有功功率设定值控制期间的允许偏差上下限、最大偏差 σ 与响应时间 t_p,res？",
+      "answerable": true,
+      "expected_pages": [5],
+      "expected_object_kinds": ["formula"],
+      "expected_block_ids": ["p5-b86", "p5-b88"],
+      "notes": "第 5 页公式 (4)（p5-b86）给出 P_max/P_min = P_2 ± 0.05 P_s，公式 (5)（p5-b88）给出 σ = |P_3 - P_2| 和 t_p,res = t_p,1 - t_p,0。"
+    },
+    {
+      "id": "p22_q10",
+      "category": "formula",
+      "query": "虚拟惯性时间常数 T_J 的计算公式 (11) 是什么，其中各符号的物理含义及参考值范围是多少？",
+      "answerable": true,
+      "expected_pages": [6],
+      "expected_object_kinds": ["formula"],
+      "expected_block_ids": ["p6-b124"],
+      "notes": "第 6 页公式 (11)（p6-b124）及 p6-b125 说明 T_J 参考值为 4~12 s，f_N 为额定频率，P_N 为额定有功功率，ΔP 为有功变化量，df/dt 为频率变化率。"
+    },
+    {
+      "id": "p22_q11",
+      "category": "unanswerable",
+      "query": "本文的边缘计算终端采用的具体 CPU 型号、内存容量以及单台硬件采购成本分别是多少？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文仅介绍逻辑架构与软件模块，未给出边缘计算终端的具体 CPU 型号、内存或采购成本。"
+    },
+    {
+      "id": "p22_q12",
+      "category": "unanswerable",
+      "query": "文中是否评估了电化学储能电站与核电机组联合调频的经济收益对比？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文实例仅针对青海某光伏电站的频率响应能力测试，未涉及电化学储能与核电机组联合调频经济收益。"
+    }
+  ]
+}

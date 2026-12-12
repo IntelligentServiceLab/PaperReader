@@ -2,11 +2,14 @@
 
 from typing import Any
 
+from ..answer_schema import AnswerContext, ContextItem, SourceRef
 from ..mineru import MinerUDocument
 from .state import (
     COORD_SPACE,
     CitationHighlight,
     CitationTarget,
+    MatchedObject,
+    MatchedText,
     Region,
     SelectionAnchor,
     validate_bbox,
@@ -78,8 +81,8 @@ def resolve_selection(
 
     resolved_paper_id = (paper_id or document.directory.name).strip()
     anchor_block_ids: list[str] = []
-    matched_texts: list[dict[str, Any]] = []
-    matched_objects: list[dict[str, Any]] = []
+    matched_texts: list[MatchedText] = []
+    matched_objects: list[MatchedObject] = []
 
     for index, block in enumerate(document.blocks):
         if block["page_idx"] + 1 != region.pdf_page:
@@ -102,14 +105,16 @@ def resolve_selection(
         if raw_type == "text":
             text = (block.get("text") or "").strip()
             anchor_block_ids.append(source_block_id)
-            matched_texts.append({
-                "source_block_id": source_block_id,
-                "pdf_page": region.pdf_page,
-                "bbox": list(block_bbox),
-                "coord_space": COORD_SPACE,
-                "text": text,
-                "overlap_ratio": round(ratio, 4),
-            })
+            matched_texts.append(
+                MatchedText(
+                    source_block_id=source_block_id,
+                    pdf_page=region.pdf_page,
+                    bbox=block_bbox,
+                    coord_space=COORD_SPACE,
+                    text=text,
+                    overlap_ratio=round(ratio, 4),
+                )
+            )
             continue
 
         kind = _BLOCK_KIND_MAP.get(raw_type)
@@ -127,18 +132,20 @@ def resolve_selection(
 
         object_id = f"{resolved_paper_id}:{kind}:{source_block_id}"
         anchor_block_ids.append(source_block_id)
-        matched_objects.append({
-            "object_id": object_id,
-            "source_block_id": source_block_id,
-            "kind": kind,
-            "pdf_page": region.pdf_page,
-            "bbox": list(block_bbox),
-            "coord_space": COORD_SPACE,
-            "caption_text": caption_text,
-            "latex": latex,
-            "image_path": str(image) if image else None,
-            "overlap_ratio": round(ratio, 4),
-        })
+        matched_objects.append(
+            MatchedObject(
+                object_id=object_id,
+                source_block_id=source_block_id,
+                kind=kind,
+                pdf_page=region.pdf_page,
+                bbox=block_bbox,
+                coord_space=COORD_SPACE,
+                caption_text=caption_text,
+                latex=latex,
+                image_path=str(image) if image else None,
+                overlap_ratio=round(ratio, 4),
+            )
+        )
 
     return SelectionAnchor(
         region=region,
@@ -149,42 +156,40 @@ def resolve_selection(
     )
 
 
-def _extract_highlights(item: dict[str, Any]) -> list[CitationHighlight]:
-    """从单条证据或关联对象字典中提取去重后的统一坐标高亮框列表。
+def _extract_highlights(item: ContextItem) -> list[CitationHighlight]:
+    """从单条证据或关联对象中提取去重后的统一坐标高亮框列表。
 
     参数：
-        item：证据项或关联对象字典，包含 `sources` 列表或顶层 `pdf_page`/`source_block_id`/`bbox`。
+        item：证据项或关联对象，包含 `sources` 或顶层 `pdf_page`/`source_block_id`/`bbox`。
     """
-    raw_sources = item.get("sources")
-    if not raw_sources and item.get("source_block_id") and item.get("pdf_page"):
-        raw_sources = [{
-            "pdf_page": item["pdf_page"],
-            "source_block_id": item["source_block_id"],
-            "bbox": item.get("bbox"),
-        }]
+    sources: list[SourceRef] = list(item.sources)
+    if not sources and item.source_block_id and item.pdf_page:
+        sources = [
+            SourceRef(
+                pdf_page=item.pdf_page,
+                source_block_id=item.source_block_id,
+                bbox=list(item.bbox) if item.bbox else None,
+            )
+        ]
 
     highlights: list[CitationHighlight] = []
     seen: set[tuple[int, str, tuple[float, float, float, float] | None]] = set()
-    for src in raw_sources or []:
-        page = src.get("pdf_page")
-        block_id = src.get("source_block_id")
-        if not page or not block_id:
-            continue
-        raw_bbox = src.get("bbox")
+    for src in sources:
+        raw_bbox = src.bbox
         norm_bbox: tuple[float, float, float, float] | None = None
         if raw_bbox is not None:
             try:
                 norm_bbox = validate_bbox(raw_bbox)
             except ValueError:
                 norm_bbox = None
-        key = (int(page), str(block_id), norm_bbox)
+        key = (src.pdf_page, src.source_block_id, norm_bbox)
         if key in seen:
             continue
         seen.add(key)
         highlights.append(
             CitationHighlight(
-                pdf_page=int(page),
-                source_block_id=str(block_id),
+                pdf_page=src.pdf_page,
+                source_block_id=src.source_block_id,
                 bbox=norm_bbox,
                 coord_space=COORD_SPACE,
             )
@@ -192,50 +197,50 @@ def _extract_highlights(item: dict[str, Any]) -> list[CitationHighlight]:
     return highlights
 
 
-def _extract_image_path(item: dict[str, Any]) -> str | None:
+def _extract_image_path(item: ContextItem) -> str | None:
     """从证据项或关联对象中提取可选官方裁图路径。
 
     参数：
-        item：证据项或关联对象字典，可能含 `image: {"path": ...}` 或 `image_path` 字段。
+        item：证据项或关联对象，可能含 `image` 或 `image_path` 字段。
     """
-    image_info = item.get("image")
-    if isinstance(image_info, dict) and image_info.get("path"):
-        return str(image_info["path"])
-    if isinstance(item.get("image_path"), str) and item["image_path"]:
-        return item["image_path"]
+    if item.image is not None and item.image.path:
+        return item.image.path
+    if item.image_path:
+        return item.image_path
     return None
 
 
 def build_citation_targets(
-    context: dict[str, Any],
+    context: AnswerContext,
     citation_ids: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """将 build_answer_context() 产出的证据与关联对象映射为前端可点击高亮的引用回指字典。
+    """将证据包中的证据与关联对象映射为前端可点击高亮的引用回指字典。
 
     编号规则与 `rag_answer.build_multimodal_messages()` 严格一致：
-    - `context["evidence"]` 使用各项自带的 `citation_id`（`E1`、`E2`...）；
-    - `context["parent_contexts"][].related_objects` 按遍历顺序依次编号为 `R1`、`R2`...。
+    - `context.evidence` 使用各项自带的 `citation_id`（`E1`、`E2`...）；
+    - `context.parent_contexts[].related_objects` 按遍历顺序依次编号为 `R1`、`R2`...。
 
     参数：
-        context：`build_answer_context()` 返回的字典，包含 `evidence` 和 `parent_contexts`。
+        context：`build_answer_context()` 产出的证据包。
         citation_ids：可选的引用编号白名单（例如仅保留回答实际引用过的 `valid` 列表）；
             为 None 时返回全部可用引用编号的回指目标。
 
     返回：
-        以 `citation_id` 为键、`CitationTarget.to_dict()` 为值的有序字典。
+        以 `citation_id` 为键、`CitationTarget.to_dict()` 为值的有序字典；
+        该字典会写入 SQLite 与前端 JSON，故保留纯字典形态。
     """
     filter_set = set(citation_ids) if citation_ids is not None else None
     targets: dict[str, dict[str, Any]] = {}
 
-    for index, item in enumerate(context.get("evidence", []), start=1):
-        cid = item.get("citation_id") or f"E{index}"
+    for index, item in enumerate(context.evidence, start=1):
+        cid = item.citation_id or f"E{index}"
         if filter_set is not None and cid not in filter_set:
             continue
         highlights = _extract_highlights(item)
-        pages = list(item.get("pdf_pages") or sorted({h.pdf_page for h in highlights}))
+        pages = item.pages or sorted({h.pdf_page for h in highlights})
         target = CitationTarget(
             citation_id=cid,
-            kind=item.get("kind", "text"),
+            kind=item.kind,
             pdf_pages=pages,
             highlights=highlights,
             image_path=_extract_image_path(item),
@@ -243,20 +248,17 @@ def build_citation_targets(
         targets[cid] = target.to_dict()
 
     related_counter = 0
-    for parent in context.get("parent_contexts", []):
-        for obj in parent.get("related_objects", []):
+    for parent in context.parent_contexts:
+        for obj in parent.related_objects:
             related_counter += 1
-            cid = obj.get("citation_id") or f"R{related_counter}"
+            cid = obj.citation_id or f"R{related_counter}"
             if filter_set is not None and cid not in filter_set:
                 continue
             highlights = _extract_highlights(obj)
-            pages = list(
-                obj.get("pdf_pages")
-                or ([obj["pdf_page"]] if obj.get("pdf_page") else sorted({h.pdf_page for h in highlights}))
-            )
+            pages = obj.pages or sorted({h.pdf_page for h in highlights})
             target = CitationTarget(
                 citation_id=cid,
-                kind=obj.get("kind", "object"),
+                kind=obj.kind,
                 pdf_pages=pages,
                 highlights=highlights,
                 image_path=_extract_image_path(obj),

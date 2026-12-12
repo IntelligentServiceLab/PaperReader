@@ -1,0 +1,68 @@
+{
+  "dataset_name": "09_2026_multiscale_tf_pqd_eval_v1",
+  "paper_id": "09_2026_multiscale_tf_pqd",
+  "paper_title": "多尺度特征融合 Transformer 的轻量化电能质量扰动识别模型",
+  "mineru_dir": "output/corpus/09_2026_多尺度Transformer电能质量扰动识别",
+  "questions": [
+    {
+      "id": "p09b_q01",
+      "category": "cross_page_composite",
+      "query": "多尺度 DSConv-Transformer 模型为何要设置 Stem 模块压缩长度为 2000 的原始电压序列，它还包含哪几个核心模块？",
+      "answerable": true,
+      "expected_pages": [
+        2,
+        4,
+        5
+      ],
+      "expected_block_ids": [
+        "p2-b15",
+        "p4-b49",
+        "p5-b59"
+      ],
+      "notes": "p2-b15 摘要介绍多尺度深度可分离卷积、差分增强池化与轻量化自注意力；p5-b59 说明长度 2000 直接进 Transformer 开销高故加 Stem 压缩。"
+    },
+    {
+      "id": "p09b_q02",
+      "category": "table",
+      "query": "表 1 将基本电能质量扰动划分为哪些类别（如幅值扰动、电压波动等），表 2 给出的实验硬件配置（CPU/操作系统）是什么？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        7
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p3-b37",
+        "p7-b119"
+      ],
+      "notes": "第 3 页表 1（p3-b37）与第 7 页表 2（p7-b119：Windows 10 64-bit, Intel Core i7-14650HX）。"
+    },
+    {
+      "id": "p09b_q03",
+      "category": "formula",
+      "query": "第 4 页公式 (1) 如何用乘性项 c_A(t)、c_F(t) 与加性项 c_D(t)、c_T(t) 表示复合电能质量扰动信号 p(t)？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b43",
+        "p4-b45"
+      ],
+      "notes": "第 4 页公式 p4-b43 和 p4-b45。"
+    },
+    {
+      "id": "p09b_q04",
+      "category": "unanswerable",
+      "query": "论文是否测试了该轻量化模型在 5G 边缘基站切片网络中的端到端通信丢包率？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文未涉及 5G 切片网络通信丢包测试。"
+    }
+  ]
+}

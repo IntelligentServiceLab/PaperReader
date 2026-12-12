@@ -1,0 +1,66 @@
+{
+  "dataset_name": "06_2025_wind_fault_diagnosis_eval_v1",
+  "paper_id": "06_2025_wind_fault_diagnosis",
+  "paper_title": "Multimodal Data Enhanced Wind Generator Fault Diagnosis Considering Small Sample Conditions",
+  "mineru_dir": "output/corpus/06_2025_Multimodal_Data_Enhanced_Wind_Generator_Fault_Diagnosis_",
+  "questions": [
+    {
+      "id": "p06_q01",
+      "category": "text_fact",
+      "query": "本文融合哪两类传感器信号进行风力发电机故障诊断，以及 DWCNN 中多分支特征融合后通过什么网络层进一步提炼？",
+      "answerable": true,
+      "expected_pages": [
+        4,
+        5
+      ],
+      "expected_block_ids": [
+        "p4-b56",
+        "p5-b76"
+      ],
+      "notes": "p4-b56 融合相电流与定子振动信号；p5-b76 说明经全连接层融合后通过 64-GRU 层提炼。"
+    },
+    {
+      "id": "p06_q02",
+      "category": "figure",
+      "query": "Fig. 1 与 Fig. 2 分别展示了哪两种发电机故障模型（SAGE 和 SISC）及其气隙磁动势（MMF）分布？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [
+        "figure"
+      ],
+      "expected_block_ids": [
+        "p3-b36",
+        "p3-b37"
+      ],
+      "notes": "第 3 页 Fig. 1（p3-b36）与 Fig. 2（p3-b37）。"
+    },
+    {
+      "id": "p06_q03",
+      "category": "table",
+      "query": "Table I 对比了哪些生成模型（如 GAN 等）的差异与优势，Table II 给出了 ERPMG 发电机的哪些实验参数？",
+      "answerable": true,
+      "expected_pages": [
+        4,
+        6
+      ],
+      "expected_object_kinds": [
+        "table"
+      ],
+      "expected_block_ids": [
+        "p4-b55",
+        "p6-b93"
+      ],
+      "notes": "第 4 页 Table I（p4-b55）与第 6 页 Table II（p6-b93）。"
+    },
+    {
+      "id": "p06_q04",
+      "category": "unanswerable",
+      "query": "论文是否研究了海上浮式风电机组在台风极端海况下的塔筒疲劳寿命预测？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文研究风力发电机 SAGE/SISC 小样本故障诊断，未涉及浮式风机塔筒疲劳寿命。"
+    }
+  ]
+}

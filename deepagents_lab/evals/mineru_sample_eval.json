@@ -1,0 +1,165 @@
+{
+  "dataset_name": "mineru_sample_eval_v1",
+  "paper_title": "Multimodal Learning with Transformers: A Survey",
+  "mineru_dir": "mineru-sample",
+  "questions": [
+    {
+      "id": "q01",
+      "category": "text_fact",
+      "query": "这篇综述采用的两层结构化分类体系（two-tier structured taxonomy）是从哪两个维度组织的？",
+      "answerable": true,
+      "expected_pages": [1, 2],
+      "expected_block_ids": ["p1-b9", "p2-b25"],
+      "notes": "第 1 页 p1-b9 与第 2 页 p2-b25 指出从 application（Section 4）和 challenge（Section 5）两个互补维度组织分类体系。"
+    },
+    {
+      "id": "q02",
+      "category": "text_fact",
+      "query": "在多模态深度学习历史中，哪两项代表性工作分别是首个将 Transformer 扩展到多模态任务以及用对比预训练把分类转化为检索任务的里程碑？",
+      "answerable": true,
+      "expected_pages": [3],
+      "expected_block_ids": ["p3-b38", "p3-b39"],
+      "notes": "第 3 页 Section 2.2（p3-b38, p3-b39）指出 VideoBERT [7] 首次将 Transformer 扩展到多模态任务，CLIP [9] 用多模态预训练把分类转换为零样本检索任务。"
+    },
+    {
+      "id": "q03",
+      "category": "text_fact",
+      "query": "Vision Transformer (ViT) 如何处理输入图像，并在序列前拼接了什么特殊 token？",
+      "answerable": true,
+      "expected_pages": [5],
+      "expected_block_ids": ["p5-b91", "p5-b92"],
+      "notes": "第 5 页 Section 3.2（p5-b91, p5-b92）说明 ViT 将图像切分为固定大小 patch（如 16x16、32x32），线性投影后与 [CLASS] token 拼接。"
+    },
+    {
+      "id": "q04",
+      "category": "cross_page_composite",
+      "query": "论文第 5 章总结了多模态 Transformer 的哪七项主要技术挑战，其中关于效率（Efficiency）和迁移性（Transferability）分别面临哪些核心瓶颈？",
+      "answerable": true,
+      "expected_pages": [11, 12, 13],
+      "expected_block_ids": ["p11-b187", "p12-b196", "p12-b203"],
+      "notes": "第 11 页 p11-b187 列出 7 项挑战；第 12 页 p12-b196~b201 讨论 Transferability（过拟合、跨任务与跨语言鸿沟），p12-b203 与第 13 页 p13-b206~b215 讨论 Efficiency。"
+    },
+    {
+      "id": "q05",
+      "category": "cross_page_composite",
+      "query": "论文如何从网络流结构（single-stream vs multi-stream）和交互时机（timing of interaction）两个角度对多模态自注意力变体进行分类？",
+      "answerable": true,
+      "expected_pages": [7, 8],
+      "expected_block_ids": ["p8-b140", "p8-b141", "p7-b112"],
+      "notes": "第 8 页 Section 3.3.3（p8-b140, p8-b141）按单流/多流及 early/late interaction 对第 7 页 Table 2 中的自注意力变体进行归类。"
+    },
+    {
+      "id": "q06",
+      "category": "cross_page_composite",
+      "query": "Task-agnostic 多模态预训练（4.1.1）与 Task-specific 预训练（4.1.2）分别有什么主要趋势和代表性前置任务（pretext tasks）？",
+      "answerable": true,
+      "expected_pages": [8, 9, 10, 11],
+      "expected_block_ids": ["p9-b151", "p9-b161", "p10-b165", "p10-b176"],
+      "notes": "跨 8~11 页：第 9 页 p9-b151~b157 总结 6 个趋势，第 10 页 p10-b165~b169 分类 pretext tasks，p10-b176 与第 11 页 p11-b181 讨论 task-specific 预训练。"
+    },
+    {
+      "id": "q07",
+      "category": "figure",
+      "query": "Fig. 1 展示了 Vanilla Transformer 的整体结构概览，它包含哪些核心组件？",
+      "answerable": true,
+      "expected_pages": [1, 2],
+      "expected_object_kinds": ["figure"],
+      "expected_block_ids": ["p2-b15"],
+      "notes": "第 2 页插图 p2-b15（Fig. 1. Overview of Transformer [2].），第 1 页 p1-b7 引用 Figure 1。"
+    },
+    {
+      "id": "q08",
+      "category": "figure",
+      "query": "Fig. 2 图示了哪六种基于 Transformer 的跨模态交互方式（a 到 f）？",
+      "answerable": true,
+      "expected_pages": [8],
+      "expected_object_kinds": ["figure"],
+      "expected_block_ids": ["p8-b133"],
+      "notes": "第 8 页插图 p8-b133（Fig. 2），展示 (a)~(f) 六种跨模态交互结构，需要附带官方裁图核对各子图结构。"
+    },
+    {
+      "id": "q09",
+      "category": "table",
+      "query": "第 6 页关于多模态输入 tokenization 与 token embeddings 的对比表格中，RGB 图像和视频（video）分别有哪些常见 tokenization 方式和 embedding 方法？",
+      "answerable": true,
+      "expected_pages": [6],
+      "expected_object_kinds": ["table"],
+      "expected_block_ids": ["p6-b103"],
+      "notes": "第 6 页无表题表格 p6-b103（正文称为 Table 1），检验无表题表格的召回与直接看官方裁图读数。"
+    },
+    {
+      "id": "q10",
+      "category": "table",
+      "query": "Table 2 对比了多模态交互自注意力变体的哪些维度，其中各种变体的流数（Streams）和计算复杂度（Complexities）如何？",
+      "answerable": true,
+      "expected_pages": [7],
+      "expected_object_kinds": ["table"],
+      "expected_block_ids": ["p7-b112"],
+      "notes": "第 7 页带表题表格 p7-b112（TABLE 2），对比 Definitions、Streams、Formulations、Complexities 和 References。"
+    },
+    {
+      "id": "q11",
+      "category": "table",
+      "query": "Table 3 列出了哪些任务无关（agnostic）多模态预训练的前置任务（Pretext tasks），以及 Table 5 中定义了哪些特殊 token（如 [CLS]、[SEP]、[MASK]）？",
+      "answerable": true,
+      "expected_pages": [11, 21],
+      "expected_object_kinds": ["table"],
+      "expected_block_ids": ["p11-b179", "p21-b570"],
+      "notes": "第 11 页 Table 3（p11-b179）与第 21 页 Table 5（p21-b570）跨页双表联合查询。"
+    },
+    {
+      "id": "q12",
+      "category": "formula",
+      "query": "公式 (1) 描述了 Vanilla Transformer 子层的残差连接与归一化操作，其中符号 N(·) 和 sublayer(·) 分别代表什么？",
+      "answerable": true,
+      "expected_pages": [4],
+      "expected_object_kinds": ["formula"],
+      "expected_block_ids": ["p4-b56"],
+      "notes": "第 4 页公式 p4-b56（tag{1}）及其后正文 p4-b57，检验公式裁图与紧邻变量解释的召回。"
+    },
+    {
+      "id": "q13",
+      "category": "formula",
+      "query": "Masked Self-Attention (MSA) 的公式 (4) 与标准 Self-Attention 公式 (3) 相比引入了什么矩阵 M，它在 GPT 等解码器中起什么作用？",
+      "answerable": true,
+      "expected_pages": [5],
+      "expected_object_kinds": ["formula"],
+      "expected_block_ids": ["p5-b76", "p5-b79"],
+      "notes": "第 5 页公式 p5-b76（tag{3}）和 p5-b79（tag{4}）及正文 p5-b78、p5-b80 解释掩码矩阵 M。"
+    },
+    {
+      "id": "q14",
+      "category": "formula",
+      "query": "在多模态交互公式 Early Summation 与 Cross-Attention 中，权重 α、β 和交换 Query 矩阵 Q_A、Q_B 分别表达什么含义？",
+      "answerable": true,
+      "expected_pages": [7, 8],
+      "expected_object_kinds": ["formula"],
+      "expected_block_ids": ["p7-b117", "p7-b130", "p8-b136"],
+      "notes": "第 7 页公式 p7-b117、p7-b130 与第 8 页公式 p8-b136，检验跨页公式与正文说明召回。"
+    },
+    {
+      "id": "q15",
+      "category": "unanswerable",
+      "query": "这篇综述在 ImageNet-1K 分类任务上报告了 ViT-Huge 与 Swin-L 的具体 Top-1 准确率对比数值分别是多少？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文未报告 ViT-Huge 与 Swin-L 在 ImageNet-1K 上的具体 Top-1 准确率数值对比。"
+    },
+    {
+      "id": "q16",
+      "category": "unanswerable",
+      "query": "作者在文中是否提供了开源代码仓库的 GitHub 链接以及在 A100 GPU 上训练本综述实验的耗时？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：本文未提供开源代码仓库链接或 A100 GPU 训练耗时。"
+    },
+    {
+      "id": "q17",
+      "category": "unanswerable",
+      "query": "论文第 5 章是否讨论了多模态 Transformer 在量子计算硬件上的部署延迟优化？",
+      "answerable": false,
+      "expected_pages": [],
+      "notes": "负样本：第 5 章讨论了效率等 7 项挑战，但未涉及量子计算硬件部署。"
+    }
+  ]
+}

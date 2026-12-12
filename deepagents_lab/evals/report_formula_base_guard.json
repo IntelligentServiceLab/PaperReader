@@ -1,0 +1,5027 @@
+{
+  "dataset_name": "full_15papers_corpus_v1",
+  "mode": "bm25+agent",
+  "pipeline": "agent",
+  "params": {
+    "k": 12,
+    "top_k": 6,
+    "max_parents": 2,
+    "max_images": 4,
+    "agent_max_questions": 0,
+    "agent_budget": {
+      "max_steps": 3,
+      "max_images": 4,
+      "max_parents": 2,
+      "max_tool_calls": 6
+    },
+    "agent_timeout": 180.0,
+    "agent_categories": [
+      "formula"
+    ]
+  },
+  "summary": {
+    "total_questions": 16,
+    "answerable_count": 16,
+    "unanswerable_count": 0,
+    "object_question_count": 16,
+    "hit_at_k": null,
+    "mrr": null,
+    "object_hit_at_k": null,
+    "direct_object_hit_count": 0,
+    "related_object_hit_count": 0,
+    "avg_sent_images": 0.8125,
+    "citation_ok_rate": 1.0,
+    "agent": {
+      "count": 16,
+      "error_count": 0,
+      "error_rate": 0.0,
+      "route_valid_rate": 1.0,
+      "route_distribution": {
+        "paper_qa": 16
+      },
+      "stop_reason_distribution": {
+        "sufficient": 13,
+        "budget_reached": 3
+      },
+      "complexity_distribution": {
+        "simple": 9,
+        "complex": 7
+      },
+      "unanswerable_count": 0,
+      "unanswerable_refusal_rate": null,
+      "unanswerable_structured_refusal_rate": null,
+      "unanswerable_text_refusal_rate": null,
+      "budget_compliance_rate": 1.0,
+      "tool_error_rate": 0.0,
+      "avg_tool_calls": 2.125,
+      "avg_steps": 1.625,
+      "object_question_count": 16,
+      "object_visual_inspection_rate": 0.375,
+      "object_visual_inspection_count": 6,
+      "citation_page_hit_rate": 1.0,
+      "llm_calls": 46,
+      "total_tokens": 202163,
+      "avg_duration_ms": 37718.3
+    },
+    "by_category": {
+      "formula": {
+        "count": 16,
+        "answerable_count": 16,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.8125,
+        "citation_ok_rate": 1.0
+      }
+    },
+    "by_paper": {
+      "mineru-sample": {
+        "count": 3,
+        "answerable_count": 3,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 1.3333,
+        "citation_ok_rate": 1.0
+      },
+      "2022-mineru": {
+        "count": 2,
+        "answerable_count": 2,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 1.0,
+        "citation_ok_rate": 1.0
+      },
+      "02_2025_parallel_fusion_cnn_pq": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 3.0,
+        "citation_ok_rate": 1.0
+      },
+      "03_2024_grid_fault_cross_modal": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 2.0,
+        "citation_ok_rate": 1.0
+      },
+      "04_2023_pv_forecasting_multimodal": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "05_2019_acl_mult": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 1.0,
+        "citation_ok_rate": 1.0
+      },
+      "07_2026_cross_attn_tf_fusion": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "09_2025_deep_freq_attn_pqd": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "09_2026_multiscale_tf_pqd": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "10_2025_multitask_security_eval": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "s01_gbt19963_1_2021_wind": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      },
+      "s02_gbt19964_2024_pv": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 1.0,
+        "citation_ok_rate": 1.0
+      },
+      "s03_gbt36547_2024_ess": {
+        "count": 1,
+        "answerable_count": 1,
+        "hit_at_k": null,
+        "mrr": null,
+        "object_hit_at_k": null,
+        "direct_object_hit_count": 0,
+        "related_object_hit_count": 0,
+        "avg_sent_images": 0.0,
+        "citation_ok_rate": 1.0
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "q12",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "公式 (1) 描述了 Vanilla Transformer 子层的残差连接与归一化操作，其中符号 N(·) 和 sublayer(·) 分别代表什么？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b56"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (1) $\\mathbf{Z} \\leftarrow N(\\text{sublayer}(\\mathbf{Z}) + \\mathbf{Z})$ 中，$\\text{sublayer}(\\cdot)$ 指该子层自身实现的映射，$N(\\cdot)$ 指归一化操作 [E1][R1]。\n\n- $\\text{sublayer}(\\cdot)$：即当前子层（MHSA 或 FFN）所执行的变换，其输出与输入 $\\mathbf{Z}$ 相加构成残差连接 [E1][R1]。\n- $N(\\cdot)$：归一化层，论文举例为 BN(·)（Batch Normalization）[160] 或 LN(·)（Layer Normalization）[161] [E1]。\n- 位置：归一化施加在“残差相加之后”，即 post-normalization；论文指出原始 Vanilla Transformer 对每个 MHSA 和 FFN 子层都采用这种后归一化，而 pre-normalization 在数学上更合理，该问题仍待理论与实验进一步研究 [E1]。",
+      "citations": {
+        "valid": [
+          "E1",
+          "R1"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b57",
+              "bbox": [
+                71.0,
+                539.0,
+                491.0,
+                585.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b58",
+              "bbox": [
+                71.0,
+                587.0,
+                493.0,
+                734.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b56",
+              "bbox": [
+                184.0,
+                517.0,
+                377.0,
+                534.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文中公式 (1) 描述了 Vanilla Transformer 子层的残差连接与归一化操作，其中符号 N(·) 和 sublayer(·) 分别代表什么？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "Vanilla Transformer 子层公式 (1) 中 N(·) 与 sublayer(·) 分别代表什么（残差连接与归一化）",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Vanilla Transformer Formula (1) residual connection layer normalization N(·) sublayer(·) LayerNorm"
+            },
+            "summary": "命中 6 条证据、2 个父块、4 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 26265,
+          "llm_calls": 2,
+          "prompt_tokens": 7235,
+          "completion_tokens": 605,
+          "total_tokens": 7840,
+          "cached_tokens": 1280,
+          "cache_hit_rate": 17.7,
+          "answer_prompt_tokens": 5194,
+          "answer_cache_hit_rate": 24.6,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2041,
+              "completion_tokens": 291,
+              "total_tokens": 2332,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 5194,
+              "completion_tokens": 314,
+              "total_tokens": 5508,
+              "cached_tokens": 1280,
+              "cache_hit_rate": 24.6
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "q13",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "Masked Self-Attention (MSA) 的公式 (4) 与标准 Self-Attention 公式 (3) 相比引入了什么矩阵 M，它在 GPT 等解码器中起什么作用？",
+      "answerable": true,
+      "expected_pages": [
+        5
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p5-b76",
+        "p5-b79"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 4,
+      "answer": "**结论：MSA 在 softmax 之前引入了一个掩码矩阵 $\\mathbf{M}$，通过 Hadamard 逐元素乘积 $\\odot$ 加到注意力 logits 上，把“不该看的位置”压掉；在 GPT 这类解码器里，$\\mathbf{M}$ 是上三角掩码，实现 look-ahead（因果）注意力，使每个 token 只能看自己和过去的 token。**\n\n**1. 公式差异（逐项对照）**\n\n标准自注意力 [R3]：\n\n$$\\mathbf{Z} = SA(\\mathbf{Q},\\mathbf{K},\\mathbf{V}) = Softmax\\left(\\frac{\\mathbf{Q}\\mathbf{K}^{\\top}}{\\sqrt{d_q}}\\right)\\mathbf{V}$$\n\n掩码自注意力 [R4]：\n\n$$\\mathbf{Z} = MSA(\\mathbf{Q},\\mathbf{K},\\mathbf{V}) = Softmax\\left(\\frac{\\mathbf{Q}\\mathbf{K}^{\\top}}{\\sqrt{d_q}} \\odot \\mathbf{M}\\right)\\mathbf{V}$$\n\n其中 $\\mathbf{Q}=\\mathbf{Z}\\mathbf{W}^{Q},\\ \\mathbf{K}=\\mathbf{Z}\\mathbf{W}^{K},\\ \\mathbf{V}=\\mathbf{Z}\\mathbf{W}^{V}$ [R2]。唯一的结构改动就是 $\\odot\\,\\mathbf{M}$：$\\mathbf{M}$ 是 masking matrix（掩码矩阵），$\\odot$ 按 Table 4 定义为 Hadamard product（逐元素相乘）[E1]，作用位置在 softmax 内部、缩放点积之后。\n\n**2. $\\mathbf{M}$ 的构造**\n\n论文只给出原则性描述，没有给出具体数值矩阵：GPT 中采用**上三角掩码**，从而形成 look-ahead attention，即每个 token 只能看过去的 token [E2]。实现方式灵活，可用 0-1 硬掩码，也可用软掩码 [E2]。注意论文中 MSA 与 MHSA 是两个不同缩写：前者是 Masked Self-Attention，后者是 Multi-Head Self-Attention [E1]，不要混淆。\n\n**3. 在解码器中的作用**\n\n- **阻断未来信息泄漏**：修改自注意力的目的，是帮助 Transformer 的解码器学习上下文依赖，防止某个位置关注它后面的位置 [E3]。\n- **注入先验知识**：本质上 MSA 是给 Transformer 模型注入额外知识的手段，掩码按领域知识和先验知识设计，编码器和解码器都能用 [E2]。\n\n背景补充（非本文原文）：$\\mathbf{M}$ 中被屏蔽的位置通常取 $-\\infty$（或极大负数），经 softmax 后权重趋近 0，等价于在注意力图上“删边”；这也解释了 [E3] 中“自注意力把输入编码成全连接图”的说法——加掩码后图变成有向无环的因果图。",
+      "citations": {
+        "valid": [
+          "R3",
+          "R4",
+          "R2",
+          "E1",
+          "E2",
+          "E3"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "E8",
+          "E9",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R3": {
+          "citation_id": "R3",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b76",
+              "bbox": [
+                124.0,
+                290.0,
+                439.0,
+                329.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\mineru-sample\\images\\d3a74d4ef7dcb4f3ce8cefdad2e436cf399e87384b2edaa24c0ef7d3c9128744.jpg"
+        },
+        "R4": {
+          "citation_id": "R4",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b79",
+              "bbox": [
+                86.0,
+                507.0,
+                457.0,
+                545.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\mineru-sample\\images\\8ee527f7cbc7c87b195dca22235796fa43363fd538d88ae4d893c0762bdc3780.jpg"
+        },
+        "R2": {
+          "citation_id": "R2",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b74",
+              "bbox": [
+                150.0,
+                241.0,
+                413.0,
+                258.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\mineru-sample\\images\\2bee32a63214563797f32bb12f4ecb4a176c1e3f1d73fff9ca2a65f343eabc0b.jpg"
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "table",
+          "pdf_pages": [
+            21
+          ],
+          "highlights": [
+            {
+              "pdf_page": 21,
+              "source_block_id": "p21-b568",
+              "bbox": [
+                80.0,
+                176.0,
+                486.0,
+                469.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b80",
+              "bbox": [
+                71.0,
+                550.0,
+                493.0,
+                638.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b81",
+              "bbox": [
+                71.0,
+                638.0,
+                493.0,
+                712.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b82",
+              "bbox": [
+                71.0,
+                715.0,
+                491.0,
+                773.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E3": {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b77",
+              "bbox": [
+                71.0,
+                335.0,
+                493.0,
+                438.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b78",
+              "bbox": [
+                71.0,
+                440.0,
+                493.0,
+                501.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "论文中 Masked Self-Attention (MSA) 的公式 (4) 与标准 Self-Attention 公式 (3) 相比引入了什么矩阵 M，它是如何构造的，以及在 GPT 等解码器中起什么作用？",
+        "stop_reason": "budget_reached",
+        "step_count": 3,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "Masked Self-Attention 公式 (4) 与标准 Self-Attention 公式 (3) 的对比，引入的 mask 矩阵 M 的定义与形式",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Masked Self-Attention MSA equation (4) Self-Attention equation (3) mask matrix M masked attention"
+            },
+            "summary": "命中 6 条证据、2 个父块、7 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "掩码矩阵在 GPT 等 Transformer 解码器中的作用：防止看到未来 token、保持自回归因果性",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "decoder GPT autoregressive causal masking future tokens masked self-attention"
+            },
+            "summary": "命中 6 条证据、2 个父块、5 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "mineru-sample:formula:p5-b74",
+                "mineru-sample:formula:p5-b76"
+              ]
+            },
+            "summary": "本次返回 2 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 2/4。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "mineru-sample:formula:p5-b79",
+                "mineru-sample:formula:p5-b83"
+              ]
+            },
+            "summary": "本次返回 2 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 0/4。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 4,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 49426,
+          "llm_calls": 4,
+          "prompt_tokens": 17453,
+          "completion_tokens": 3343,
+          "total_tokens": 20796,
+          "cached_tokens": 1536,
+          "cache_hit_rate": 8.8,
+          "answer_prompt_tokens": 7030,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2048,
+              "completion_tokens": 428,
+              "total_tokens": 2476,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4239,
+              "completion_tokens": 794,
+              "total_tokens": 5033,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4136,
+              "completion_tokens": 1115,
+              "total_tokens": 5251,
+              "cached_tokens": 1536,
+              "cache_hit_rate": 37.1
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 7030,
+              "completion_tokens": 1006,
+              "total_tokens": 8036,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "q14",
+      "paper_id": "mineru-sample",
+      "category": "formula",
+      "query": "在多模态交互公式 Early Summation 与 Cross-Attention 中，权重 α、β 和交换 Query 矩阵 Q_A、Q_B 分别表达什么含义？",
+      "answerable": true,
+      "expected_pages": [
+        7,
+        8
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p7-b117",
+        "p7-b130",
+        "p8-b136"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "**α、β 是控制两个模态在融合时相对贡献的加权系数；交换 Q 则是让一个模态“用自己的问题去检索另一个模态的信息”，从而实现跨模态条件化。**\n\n- **Early Summation**：$\\mathbf{Z}\\leftarrow Tf(\\alpha\\mathbf{Z}_{(A)}\\oplus\\beta\\mathbf{Z}_{(B)})$，即在同一 token 位置上把两个模态的嵌入按 α、β 加权求和，再送入 Transformer 层 [E4][E3]。α、β 就是各模态的融合权重；论文指出其缺点正是权重需要人工设定 [E1]。\n- **Cross-Attention**：$\\mathbf{Z}_{(A)}\\leftarrow MHSA(\\mathbf{Q}_B,\\mathbf{K}_A,\\mathbf{V}_A)$、$\\mathbf{Z}_{(B)}\\leftarrow MHSA(\\mathbf{Q}_A,\\mathbf{K}_B,\\mathbf{V}_B)$，即把 Query 跨流交换：A 的表示由 B 的 Query 驱动，去 attend A 自己的 Key/Value，反之亦然，使每个模态以另一模态为条件（VilBERT 首提）[R4][E3]。\n- 代价：不增加计算复杂度，但各模态内部缺少自注意力，丢失全局上下文 [E3]。",
+      "citations": {
+        "valid": [
+          "E4",
+          "E3",
+          "E1",
+          "R4"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E4": {
+          "citation_id": "E4",
+          "kind": "formula",
+          "pdf_pages": [
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b117",
+              "bbox": [
+                81.0,
+                616.0,
+                483.0,
+                635.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E3": {
+          "citation_id": "E3",
+          "kind": "table",
+          "pdf_pages": [
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b112",
+              "bbox": [
+                78.0,
+                119.0,
+                918.0,
+                276.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b118",
+              "bbox": [
+                71.0,
+                645.0,
+                491.0,
+                768.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R4": {
+          "citation_id": "R4",
+          "kind": "formula",
+          "pdf_pages": [
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b130",
+              "bbox": [
+                602.0,
+                837.0,
+                826.0,
+                875.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文中多模态交互的 Early Summation 与 Cross-Attention 公式里，权重 α、β 以及交换后的 Query 矩阵 Q_A、Q_B 分别表达什么含义？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "Explain the meanings of weights alpha and beta and the swapped Query matrices Q_A and Q_B in the Early Summation and Cross-Attention multimodal interaction formulas.",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Early Summation Cross-Attention alpha beta Q_A Q_B Query matrix multimodal interaction"
+            },
+            "summary": "命中 6 条证据、2 个父块、8 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 18600,
+          "llm_calls": 2,
+          "prompt_tokens": 7292,
+          "completion_tokens": 1140,
+          "total_tokens": 8432,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 5252,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2040,
+              "completion_tokens": 305,
+              "total_tokens": 2345,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 5252,
+              "completion_tokens": 835,
+              "total_tokens": 6087,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p22_q09",
+      "paper_id": "2022-mineru",
+      "category": "formula",
+      "query": "公式 (4) 和公式 (5) 如何定义有功功率设定值控制期间的允许偏差上下限、最大偏差 σ 与响应时间 t_p,res？",
+      "answerable": true,
+      "expected_pages": [
+        5
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p5-b86",
+        "p5-b88"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 2,
+      "answer": "按文中式(4)、(5)，允许偏差带以设定目标值 $P_2$ 为中心、按额定有功功率 $P_{\\mathrm{s}}$ 的 $\\pm 5\\%$ 划定；最大偏差 $\\sigma$ 取实际最大运行值 $P_3$ 与目标值 $P_2$ 之差的绝对值；响应时间 $t_{\\mathrm{p,res}}$ 则从控制开始时刻算到功率“持续进入允许范围”的开始时刻。\n\n- **允许偏差上下限**（式(4)，[R1]）：\n  $$P_{\\max}=P_2+0.05P_{\\mathrm{s}},\\qquad P_{\\min}=P_2-0.05P_{\\mathrm{s}}$$\n  其中 $P_2$ 为有功功率设定控制目标值，$P_{\\mathrm{s}}$ 为新能源场站额定有功功率，$P_{\\max}$、$P_{\\min}$ 分别为控制期间允许偏差的上限和下限 [E1][R1]。\n\n- **最大偏差 $\\sigma$**（式(5)上，[E3]）：\n  $$\\sigma=\\left|P_3-P_2\\right|$$\n  $P_3$ 是设定值控制期间有功功率偏离控制目标的最大运行值，因此 $\\sigma$ 衡量的是相对目标值的最大偏离幅度 [E1][E3]。\n\n- **响应时间 $t_{\\mathrm{p,res}}$**（式(5)下，[E3]）：\n  $$t_{\\mathrm{p,res}}=t_{\\mathrm{p,1}}-t_{\\mathrm{p,0}}$$\n  $t_{\\mathrm{p,0}}$ 为设定值控制开始时刻，$t_{\\mathrm{p,1}}$ 为控制期间有功功率开始持续运行在允许范围内的时刻；二者之差即为响应时间 [E1][E3]。",
+      "citations": {
+        "valid": [
+          "R1",
+          "E1",
+          "E3"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b86",
+              "bbox": [
+                200.0,
+                546.0,
+                361.0,
+                582.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\2022-mineru\\images\\ae800952690d8c4b3435ea7270a92f03c092e51065111b07fbab174decdeef4d.jpg"
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            4,
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b77",
+              "bbox": [
+                510.0,
+                870.0,
+                917.0,
+                923.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b85",
+              "bbox": [
+                80.0,
+                508.0,
+                482.0,
+                542.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b87",
+              "bbox": [
+                78.0,
+                586.0,
+                482.0,
+                640.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E3": {
+          "citation_id": "E3",
+          "kind": "formula",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b88",
+              "bbox": [
+                211.0,
+                643.0,
+                347.0,
+                682.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\2022-mineru\\images\\ccafa13b1d1a688670dcc7016e9826d37a4eba52fa2aa8bfa9788d8559167eb0.jpg"
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "在当前论文中，公式 (4) 和公式 (5) 如何定义有功功率设定值控制期间的允许偏差上下限、最大偏差 σ 与响应时间 t_p,res？",
+        "stop_reason": "sufficient",
+        "step_count": 2,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "论文中公式(4)和公式(5)如何定义有功功率设定值控制期间的允许偏差上下限、最大偏差σ与响应时间t_p,res",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "有功功率设定值控制 允许偏差 上限 下限 最大偏差 σ 响应时间 t_p,res 公式(4) 公式(5) 有功功率设定值控制能力计算"
+            },
+            "summary": "命中 6 条证据、2 个父块、6 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "2022-mineru:formula:p5-b86",
+                "2022-mineru:formula:p5-b88"
+              ]
+            },
+            "summary": "本次返回 2 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 2/4。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 2,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 36692,
+          "llm_calls": 4,
+          "prompt_tokens": 13624,
+          "completion_tokens": 2142,
+          "total_tokens": 15766,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 4257,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1800,
+              "completion_tokens": 514,
+              "total_tokens": 2314,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 3834,
+              "completion_tokens": 431,
+              "total_tokens": 4265,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 3733,
+              "completion_tokens": 406,
+              "total_tokens": 4139,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 4257,
+              "completion_tokens": 791,
+              "total_tokens": 5048,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p22_q10",
+      "paper_id": "2022-mineru",
+      "category": "formula",
+      "query": "虚拟惯性时间常数 T_J 的计算公式 (11) 是什么，其中各符号的物理含义及参考值范围是多少？",
+      "answerable": true,
+      "expected_pages": [
+        6
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p6-b124"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (11) 是虚拟惯性时间常数的定义式，本质上是把“功率变化率”与“频率变化率”关联起来，用来衡量新能源场站虚拟惯量支撑的强弱 [E1][E3]：\n\n$$T_{\\mathrm{J}} = -f_{\\mathrm{N}}\\frac{\\Delta P}{P_{\\mathrm{N}}}\\Big/\\frac{\\mathrm{d}f}{\\mathrm{d}t}$$\n\n- $T_{\\mathrm{J}}$：虚拟惯性时间常数，参考值 $4\\sim12\\ \\mathrm{s}$ [E1]；\n- $f_{\\mathrm{N}}$：额定频率；$P_{\\mathrm{N}}$：额定有功功率；$\\Delta P$：有功变化量；$\\mathrm{d}f/\\mathrm{d}t$：频率变化率 [E1]。\n\n论文只给出了 $T_{\\mathrm{J}}$ 的参考值范围，其余符号均未给出参考值范围。该式涉及频率变化量和变化率，因此对动态频率参数估计的精度要求较高 [E1]；实例中光伏惯量测试算得 $T_{\\mathrm{J}}=5.7\\ \\mathrm{s}$，落在推荐范围内，评价合格 [E2]。",
+      "citations": {
+        "valid": [
+          "E1",
+          "E3",
+          "E2"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            6
+          ],
+          "highlights": [
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b118",
+              "bbox": [
+                510.0,
+                242.0,
+                917.0,
+                332.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b119",
+              "bbox": [
+                510.0,
+                335.0,
+                915.0,
+                388.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b120",
+              "bbox": [
+                510.0,
+                391.0,
+                917.0,
+                444.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b121",
+              "bbox": [
+                510.0,
+                447.0,
+                915.0,
+                500.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b122",
+              "bbox": [
+                510.0,
+                502.0,
+                915.0,
+                538.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b123",
+              "bbox": [
+                510.0,
+                539.0,
+                917.0,
+                612.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b125",
+              "bbox": [
+                510.0,
+                646.0,
+                914.0,
+                701.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E3": {
+          "citation_id": "E3",
+          "kind": "formula",
+          "pdf_pages": [
+            6
+          ],
+          "highlights": [
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b124",
+              "bbox": [
+                645.0,
+                615.0,
+                781.0,
+                645.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            6,
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b126",
+              "bbox": [
+                510.0,
+                703.0,
+                917.0,
+                794.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 6,
+              "source_block_id": "p6-b127",
+              "bbox": [
+                510.0,
+                796.0,
+                917.0,
+                925.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b135",
+              "bbox": [
+                78.0,
+                480.0,
+                485.0,
+                683.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文中虚拟惯性时间常数 T_J 的计算公式 (11) 是什么？公式中各符号的物理含义及各自的参考值范围是多少？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "虚拟惯性时间常数 T_J 的计算公式 (11) 及其各符号的物理含义与参考值范围",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "虚拟惯性时间常数 T_J 公式(11) 符号 物理含义 参考值范围 新能源场站 频率响应"
+            },
+            "summary": "命中 6 条证据、2 个父块、4 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 13122,
+          "llm_calls": 2,
+          "prompt_tokens": 5629,
+          "completion_tokens": 779,
+          "total_tokens": 6408,
+          "cached_tokens": 2048,
+          "cache_hit_rate": 36.4,
+          "answer_prompt_tokens": 3838,
+          "answer_cache_hit_rate": 26.7,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1791,
+              "completion_tokens": 307,
+              "total_tokens": 2098,
+              "cached_tokens": 1024,
+              "cache_hit_rate": 57.2
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 3838,
+              "completion_tokens": 472,
+              "total_tokens": 4310,
+              "cached_tokens": 1024,
+              "cache_hit_rate": 26.7
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p02_q04",
+      "paper_id": "02_2025_parallel_fusion_cnn_pq",
+      "category": "formula",
+      "query": "第 3 页 Problem Reformulation 与 Time-frequency Characterization 中关于电流时域向量 i(t_m) 与电压频域向量 u(f_k) 的矩阵公式如何表达？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p3-b33",
+        "p3-b39"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 3,
+      "answer": "**一句话结论**：时域侧把 $i(t)$、$u(t)$、$y(t)$ 都写成 $N\\times 1$ 列向量，用逐元素相乘（Hadamard 积 $\\odot$）表达\"动态导纳 × 电压 = 电流\"；频域侧则把 $\\hat u(f_k)$ 写成 $(L+1)\\times 1$ 列向量，由 $N$ 点 FFT 变换矩阵左乘时域电压列向量得到。\n\n**1）时域：式(1) 的矩阵形式**（[R1]，PDF 第 3 页）\n\n$$\\begin{bmatrix} i(t_1)\\\\ \\vdots\\\\ i(t_m)\\\\ \\vdots\\\\ i(t_N)\\end{bmatrix}=\\begin{bmatrix} y(t_1)\\\\ \\vdots\\\\ y(t_m)\\\\ \\vdots\\\\ y(t_N)\\end{bmatrix}\\odot\\begin{bmatrix} u(t_1)\\\\ \\vdots\\\\ u(t_m)\\\\ \\vdots\\\\ u(t_N)\\end{bmatrix}$$\n\n- $i(t)$、$u(t)$ 是长度为 $N$ 的离散时间电流、电压，$y(t)$ 是等效导纳，可由神经网络或数学方程逼近/计算 [E1]。\n- 关键点在于 $\\odot$ 而非普通矩阵乘：第 $m$ 个采样点的电流只由同一时刻的 $y(t_m)$ 与 $u(t_m)$ 决定，这正是\"非线性负荷 = 时变导纳（谐波电流源）\"的建模假设 [E4]。\n\n**2）频域：式(2) 的 FFT 矩阵形式**（[R8]、[R9]，PDF 第 3 页）\n\n$$\\begin{bmatrix}\\hat u(f_0)\\\\ \\vdots\\\\ \\hat u(f_k)\\\\ \\vdots\\\\ \\hat u(f_L)\\end{bmatrix}=\\begin{bmatrix}1&\\cdots&1&\\cdots&1\\\\ \\vdots&\\ddots&\\vdots&\\ddots&\\vdots\\\\ 1&\\cdots&W_N^{k(m-1)}&\\cdots&W_N^{k(N-1)}\\\\ \\vdots&\\ddots&\\vdots&\\ddots&\\vdots\\\\ 1&\\cdots&W_N^{L(m-1)}&\\cdots&W_N^{L(N-1)}\\end{bmatrix}\\begin{bmatrix}u(t_1)\\\\ \\vdots\\\\ u(t_m)\\\\ \\vdots\\\\ u(t_N)\\end{bmatrix}$$\n\n- 左端 $\\hat u(f_k)$ 是 FFT 结果，即直流、基波与各次谐波分量的离散相量 $\\hat\\Phi_k$；$L+1$ 是输出长度，对应原信号在双边频谱下的长度；变换核 $W_N=e^{(-2\\pi i)/N}$ [E8]。\n- 矩阵规模为 $(L+1)\\times N$：行索引是频率 $f_0\\sim f_L$，列索引是采样时刻 $t_1\\sim t_N$。\n\n**3）两式的衔接（Time-frequency Characterization 一节）**：式(2) 得到的离散相量并不直接喂给网络，而是经信号重构写成 $(L+1)\\times N$ 的时频矩阵——此时变换核取共轭形式 $W_N^{-k(m-1)}$ 并乘 $1/n$ 归一化，把各次谐波分量摊回时间轴 [E10]；随后按式(4) 归一化到 $0\\sim255$ 灰度、再按式(5) 伪彩色映射为 RGB 图，与 1-D 电压信号并行送入 PFCNN [R5]、[R7]、[E9]。",
+      "citations": {
+        "valid": [
+          "R1",
+          "E1",
+          "E4",
+          "R8",
+          "R9",
+          "E8",
+          "E10",
+          "R5",
+          "R7",
+          "E9"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "E8",
+          "E9",
+          "E10",
+          "E11",
+          "E12",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6",
+          "R7",
+          "R8",
+          "R9"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b33",
+              "bbox": [
+                166.0,
+                758.0,
+                393.0,
+                854.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\02_2025_Parallel_Fusion_CNN_Enabled_Data_Driven_Nonlinear_Model_\\images\\36b31d3c3f530f24306c615510b2fe4f9e9d626e9c89d60dd8c3b5a76a4c9a7d.jpg"
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b34",
+              "bbox": [
+                63.0,
+                864.0,
+                496.0,
+                941.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E4": {
+          "citation_id": "E4",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b32",
+              "bbox": [
+                63.0,
+                568.0,
+                496.0,
+                751.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R8": {
+          "citation_id": "R8",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b39",
+              "bbox": [
+                552.0,
+                664.0,
+                897.0,
+                766.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\02_2025_Parallel_Fusion_CNN_Enabled_Data_Driven_Nonlinear_Model_\\images\\1dae3791ca7403b33cb823b57b38ec327459c26fde9f614f68cc8b3d71ae0232.jpg"
+        },
+        "R9": {
+          "citation_id": "R9",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b40",
+              "bbox": [
+                629.0,
+                771.0,
+                710.0,
+                867.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\02_2025_Parallel_Fusion_CNN_Enabled_Data_Driven_Nonlinear_Model_\\images\\3258e13eb470c918e6d7cd6c8ded2ace2f30407ca8fd6bd5a0392146c3801620.jpg"
+        },
+        "E8": {
+          "citation_id": "E8",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b38",
+              "bbox": [
+                506.0,
+                590.0,
+                939.0,
+                652.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b41",
+              "bbox": [
+                506.0,
+                878.0,
+                939.0,
+                941.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E10": {
+          "citation_id": "E10",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b47",
+              "bbox": [
+                77.0,
+                297.0,
+                447.0,
+                493.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R5": {
+          "citation_id": "R5",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b50",
+              "bbox": [
+                97.0,
+                700.0,
+                446.0,
+                736.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R7": {
+          "citation_id": "R7",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b55",
+              "bbox": [
+                604.0,
+                364.0,
+                828.0,
+                411.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E9": {
+          "citation_id": "E9",
+          "kind": "text",
+          "pdf_pages": [
+            7
+          ],
+          "highlights": [
+            {
+              "pdf_page": 7,
+              "source_block_id": "p7-b107",
+              "bbox": [
+                82.0,
+                170.0,
+                496.0,
+                321.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "在第 3 页的 Problem Reformulation 与 Time-frequency Characterization 两节中，电流时域向量 i(t_m) 与电压频域向量 u(f_k) 分别如何用矩阵公式表达？",
+        "stop_reason": "sufficient",
+        "step_count": 2,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "Problem Reformulation 中电流时域向量 i(t_m) 的矩阵表达公式是什么？",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Problem Reformulation current time-domain vector i(t_m) matrix formulation"
+            },
+            "summary": "命中 6 条证据、2 个父块、4 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "Time-frequency Characterization 中电压频域向量 u(f_k) 的矩阵表达公式是什么？",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Time-frequency Characterization voltage frequency-domain vector u(f_k) matrix formulation FFT"
+            },
+            "summary": "命中 6 条证据、2 个父块、6 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "02_2025_parallel_fusion_cnn_pq:formula:p3-b33",
+                "02_2025_parallel_fusion_cnn_pq:formula:p3-b39",
+                "02_2025_parallel_fusion_cnn_pq:formula:p3-b40"
+              ]
+            },
+            "summary": "本次返回 3 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 1/4。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 3,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 41017,
+          "llm_calls": 4,
+          "prompt_tokens": 17642,
+          "completion_tokens": 3218,
+          "total_tokens": 20860,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 5822,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1986,
+              "completion_tokens": 318,
+              "total_tokens": 2304,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4994,
+              "completion_tokens": 517,
+              "total_tokens": 5511,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4840,
+              "completion_tokens": 471,
+              "total_tokens": 5311,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 5822,
+              "completion_tokens": 1912,
+              "total_tokens": 7734,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p03_q04",
+      "paper_id": "03_2024_grid_fault_cross_modal",
+      "category": "formula",
+      "query": "第 4 页 CEEMDAN 分解的公式 (1) 和公式 (2) 如何通过添加自适应噪声并求均值计算第一阶 IMF 分量 C_1(t)？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b61",
+        "p4-b63"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 2,
+      "answer": "**结论**：公式(1)负责“第 \\(j\\) 次加噪 + EMD 分解”生成一阶 IMF 候选 \\(C_1^j(t)\\)，公式(2)负责把这 \\(N\\) 个候选做算术平均，得到最终第一阶 IMF \\(\\overline{C_1(t)}\\)；正负成对噪声在平均中相互抵消，从而抑制噪声残留 [R1][R2][E2]。\n\n**逐式拆解**\n\n1. **公式(1)：加噪后做 EMD，得到第 \\(j\\) 次的一阶 IMF**\n\\[\nE\\big(y(t)+(-1)^q\\varepsilon v^j(t)\\big)=C_1^j(t)+r^j\n\\]\n其中 \\(y(t)\\) 是原始待分解信号，\\(v^j(t)\\) 是第 \\(j\\) 组高斯白噪声，\\(\\varepsilon\\) 是噪声幅值，\\(q=1,2\\) 用来实现正负成对加噪；\\(E(\\cdot)\\) 是 EMD 分解算子。对加噪信号分解后，取出一阶模态 \\(C_1^j(t)\\)，\\(r^j\\) 是该次分解对应的残差 [R1][E2]。\n\n2. **公式(2)：对 \\(N\\) 次结果求平均，得到最终第一阶 IMF**\n\\[\n\\overline{C_1(t)}=\\frac{1}{N}\\sum_{j=1}^{N}C_1^j(t)\n\\]\n也就是对 \\(j=1,\\ldots,N\\) 次独立噪声实现得到的一阶 IMF 做总体平均，平均后的 \\(\\overline{C_1(t)}\\) 就是 CEEMDAN 的第一阶 IMF 分量；论文也明确说第一阶 IMF 由 \\(N\\) 个模态分量总体平均得到 [R2][E1]。\n\n3. **为什么这样能降噪**：每次加噪只改变噪声实现，信号主体保持一致；正负成对噪声 \\((-1)^q\\varepsilon v^j(t)\\) 在多次平均中相互抵消，CEEMDAN 借此缓解 EMD 中白噪声从高频向低频传递的问题 [E2]。",
+      "citations": {
+        "valid": [
+          "R1",
+          "R2",
+          "E2",
+          "E1"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b61",
+              "bbox": [
+                509.0,
+                387.0,
+                714.0,
+                403.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\03_2024_Neural_Networks_Grid_Fault_Cross_Modal_Attention\\images\\aac6bfaecf998256702f53a04a38a7b005d8456289926d6b94f4c3c5983a5ac2.jpg"
+        },
+        "R2": {
+          "citation_id": "R2",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b63",
+              "bbox": [
+                509.0,
+                475.0,
+                628.0,
+                506.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\03_2024_Neural_Networks_Grid_Fault_Cross_Modal_Attention\\images\\07bd971b9c75224857c27249a56edfa6e7bda577b3071fdbc2dcf9fe2ecc8085.jpg"
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b59",
+              "bbox": [
+                507.0,
+                224.0,
+                939.0,
+                320.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b60",
+              "bbox": [
+                507.0,
+                325.0,
+                939.0,
+                380.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b62",
+              "bbox": [
+                507.0,
+                413.0,
+                939.0,
+                466.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b65",
+              "bbox": [
+                507.0,
+                544.0,
+                939.0,
+                611.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b68",
+              "bbox": [
+                507.0,
+                688.0,
+                939.0,
+                728.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "在当前论文第 4 页中，CEEMDAN 的公式 (1) 和公式 (2) 如何通过添加自适应噪声并求均值来计算第一阶 IMF 分量 C_1(t)？",
+        "stop_reason": "sufficient",
+        "step_count": 2,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "CEEMDAN 公式 (1) 和公式 (2) 如何通过添加自适应噪声并求均值得到第一阶 IMF 分量 C_1(t)？",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "CEEMDAN Eq. (1) Eq. (2) adaptive noise ensemble mean first IMF C_1(t) Complete ensemble empirical mode decomposition with adaptive noise"
+            },
+            "summary": "命中 6 条证据、2 个父块、6 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "03_2024_grid_fault_cross_modal:formula:p4-b61",
+                "03_2024_grid_fault_cross_modal:formula:p4-b63"
+              ]
+            },
+            "summary": "本次返回 2 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 2/4。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 2,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 80364,
+          "llm_calls": 4,
+          "prompt_tokens": 13697,
+          "completion_tokens": 5694,
+          "total_tokens": 19391,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 4229,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2053,
+              "completion_tokens": 413,
+              "total_tokens": 2466,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 3759,
+              "completion_tokens": 504,
+              "total_tokens": 4263,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 3656,
+              "completion_tokens": 910,
+              "total_tokens": 4566,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 4229,
+              "completion_tokens": 3867,
+              "total_tokens": 8096,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p04_q04",
+      "paper_id": "04_2023_pv_forecasting_multimodal",
+      "category": "formula",
+      "query": "第 2 页公式 (1) 如何形式化基于卫星图像序列 S 与历史功率序列 P 预测未来 k 步光伏功率 y_{t+1:t+k}？",
+      "answerable": true,
+      "expected_pages": [
+        2
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p2-b34"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (1) 把该任务写成一个端到端映射：给定过去 $m$ 步的卫星图像序列和历史时序，直接回归未来 $k$ 步功率向量 [R1][E1]：\n\n$$y_{t+1:t+k} = F_{pred}\\left(S_{t-m+1:t},\\; P_{t-m+1:t-1};\\ \\theta_{pred}\\right)$$\n\n- **输入**：$S_{t-m+1:t}$ 是 $m$ 帧历史卫星图像，$P_{t-m+1:t-1}$ 是历史时序数据；时序数据包含光伏功率、晴空 GHI 和太阳天顶角 [E1]。\n- **输出与参数**：$y_{t+1:t+k}$ 是未来 $k$ 个时刻的功率预测值，$\\theta_{pred}$ 是待学习模型参数；整个 MML 模型就是优化这个 $F_{pred}(\\cdot;\\theta_{pred})$，从原始图像和时序直接得到多步预测，不经过“先预测整幅卫星图再统计”的中间步骤 [E1][E5]。\n- **索引细节**：公式 (1) 中时序项写作 $P_{t-m+1:t-1}$，比图像序列少一个时刻；正文文字描述则笼统写作 $P_{t-m+1:t}$ [R1][E1]。",
+      "citations": {
+        "valid": [
+          "R1",
+          "E1",
+          "E5"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6",
+          "R7",
+          "R8"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b34",
+              "bbox": [
+                545.0,
+                856.0,
+                883.0,
+                875.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b33",
+              "bbox": [
+                500.0,
+                803.0,
+                932.0,
+                849.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b35",
+              "bbox": [
+                500.0,
+                880.0,
+                932.0,
+                941.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E5": {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b25",
+              "bbox": [
+                516.0,
+                276.0,
+                932.0,
+                335.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b26",
+              "bbox": [
+                516.0,
+                335.0,
+                932.0,
+                411.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b27",
+              "bbox": [
+                516.0,
+                411.0,
+                932.0,
+                472.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文第 2 页的公式 (1) 是如何形式化地表达“基于卫星图像序列 S 与历史光伏功率序列 P 预测未来 k 步光伏功率 y_{t+1:t+k}”这一预测任务的？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "论文第 2 页公式 (1) 如何用卫星图像序列 S 和历史功率序列 P 形式化定义未来 k 步光伏功率 y_{t+1:t+k} 的预测问题",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "formula (1) satellite image sequence S historical PV power series P multi-step forecasting y_{t+1:t+k problem formulation"
+            },
+            "summary": "命中 6 条证据、2 个父块、8 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 44969,
+          "llm_calls": 2,
+          "prompt_tokens": 5968,
+          "completion_tokens": 956,
+          "total_tokens": 6924,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 4066,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1902,
+              "completion_tokens": 336,
+              "total_tokens": 2238,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 4066,
+              "completion_tokens": 620,
+              "total_tokens": 4686,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p05_q04",
+      "paper_id": "05_2019_acl_mult",
+      "category": "formula",
+      "query": "第 3 页跨模态注意力公式 CM_{β->α}(X_α, X_β) 和第 4 页一维卷积投影 Conv1D 公式分别完成什么计算？",
+      "answerable": true,
+      "expected_pages": [
+        3,
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p3-b31",
+        "p4-b40"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 1,
+      "answer": "**一句话结论：Conv1D 是每个模态各自的“前端预处理”——补局部上下文并把不同模态的特征维度统一到 $d$；CM 才是真正的融合算子——用目标模态当 Query 去“检索”源模态的 Key/Value，输出长度仍是目标模态的 $T_\\alpha$，但特征已经换成源模态的特征空间。**\n\n## 1. 两个公式各算什么\n\n**跨模态注意力（第 3 页，Eq. 1）**：$\\beta\\to\\alpha$ 的潜在适配定义为\n\n$$Y_\\alpha := \\mathbf{CM}_{\\beta\\to\\alpha}(X_\\alpha, X_\\beta) \\in \\mathbb{R}^{T_\\alpha \\times d_v}$$\n\n其中 $Q_\\alpha = X_\\alpha W_{Q_\\alpha}$、$K_\\beta = X_\\beta W_{K_\\beta}$、$V_\\beta = X_\\beta W_{V_\\beta}$，$W_{Q_\\alpha}\\in\\mathbb{R}^{d_\\alpha\\times d_k}$、$W_{K_\\beta}\\in\\mathbb{R}^{d_\\beta\\times d_k}$、$W_{V_\\beta}\\in\\mathbb{R}^{d_\\beta\\times d_v}$。按 [E5] 的描述，Eq. (1) 是缩放（除以 $\\sqrt{d_k}$）的 softmax 点积注意力，得到打分矩阵 $\\mathrm{softmax}(\\cdot)\\in\\mathbb{R}^{T_\\alpha\\times T_\\beta}$，其 $(i,j)$ 项表示 α 的第 $i$ 个时间步对 β 的第 $j$ 个时间步分配的注意力；$Y_\\alpha$ 的第 $i$ 行就是 $V_\\beta$ 以该行权重加权的汇总。关键点：**输出长度等于 $T_\\alpha$（Query 的长度），但表示在 $V_\\beta$ 的特征空间里**——这就是“latent adaptation”，两个序列的时间步可以完全不对齐。\n\n**一维时序卷积（第 4 页，Eq. 2）**：\n\n$$\\hat{X}_{\\{L,V,A\\}} = \\mathrm{Conv1D}(X_{\\{L,V,A\\}}, k_{\\{L,V,A\\}}) \\in \\mathbb{R}^{T_{\\{L,V,A\\}}\\times d}$$\n\n卷积核大小为 $k_{\\{L,V,A\\}}$，输出时间长度不变、特征维度统一为公共维度 $d$ [R3]。\n\n## 2. 在 MulT 里的分工\n\n- **Conv1D 解决两个前置问题**：一是让每个元素“感知”邻域，卷积后的序列带有局部结构，这对采样率不同的多模态序列尤其重要；二是把各模态特征投影到同一维度 $d$，使跨模态注意力里的点积在维度上合法 [E3]。之后才叠加位置编码 $\\hat{X} + \\mathbf{PE}(T,d)$ [R4][E9]。\n- **CM 承担全部跨模态融合**：每个模态对之间一个方向一个 transformer，3 个模态（L/V/A）共 6 个 [E1]；每个 block 里源模态的低层信号被变换成不同的 Key/Value 组去和目标模态交互，目标模态序列在每一层持续被更新 [E1]。\n- **两者都不做对齐**：Conv1D 保持 $T$ 不变，CM 输出保持 $T_\\alpha$ 不变，全程没有重采样或单调对齐约束——对齐只是跨模态注意力在单调情形下的特例 [R1]。\n\n背景补充（非本文原文）：正因为 Conv1D 只统一维度、不统一长度，MulT 才能直接吃“未对齐”的原始流；如果换成先强制对齐再拼接，就退化成 [E2] 里的 EF-Transformer 那类做法了。",
+      "citations": {
+        "valid": [
+          "E5",
+          "R3",
+          "E3",
+          "R4",
+          "E9",
+          "E1",
+          "R1",
+          "E2"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "E8",
+          "E9",
+          "E10",
+          "E11",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E5": {
+          "citation_id": "E5",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b32",
+              "bbox": [
+                509.0,
+                489.0,
+                884.0,
+                682.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R3": {
+          "citation_id": "R3",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b40",
+              "bbox": [
+                117.0,
+                715.0,
+                485.0,
+                734.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\05_2019_ACL_MulT_Unaligned_Multimodal_Sequences\\images\\16ede98adb5bb69a079f3141ede947caa593924572a93949c811a48547410f5e.jpg"
+        },
+        "E3": {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b41",
+              "bbox": [
+                112.0,
+                749.0,
+                490.0,
+                910.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b42",
+              "bbox": [
+                509.0,
+                347.0,
+                885.0,
+                413.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R4": {
+          "citation_id": "R4",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b43",
+              "bbox": [
+                534.0,
+                418.0,
+                838.0,
+                443.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E9": {
+          "citation_id": "E9",
+          "kind": "text",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b44",
+              "bbox": [
+                509.0,
+                454.0,
+                885.0,
+                555.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b45",
+              "bbox": [
+                507.0,
+                563.0,
+                885.0,
+                692.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b52",
+              "bbox": [
+                114.0,
+                360.0,
+                490.0,
+                586.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "figure",
+          "pdf_pages": [
+            5
+          ],
+          "highlights": [
+            {
+              "pdf_page": 5,
+              "source_block_id": "p5-b50",
+              "bbox": [
+                117.0,
+                71.0,
+                495.0,
+                231.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            8
+          ],
+          "highlights": [
+            {
+              "pdf_page": 8,
+              "source_block_id": "p8-b87",
+              "bbox": [
+                114.0,
+                829.0,
+                490.0,
+                910.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "论文第 3 页的跨模态注意力公式 CM_{β→α}(X_α, X_β) 与第 4 页的一维卷积投影 Conv1D 公式各自完成什么计算？二者在 MulT 架构中的作用分别是什么？",
+        "stop_reason": "sufficient",
+        "step_count": 2,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "MulT 中跨模态注意力 CM_{β→α}(X_α, X_β) 公式的计算过程与作用",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Crossmodal Attention CM_{β->α}(X_α, X_β) Query Key Value scaled dot-product attention MulT Section 3.1"
+            },
+            "summary": "命中 6 条证据、2 个父块、2 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "MulT 中一维卷积投影 Conv1D 公式的计算过程与作用",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Conv1D temporal convolution projection positional embedding MulT Section 3.2 Overall Architecture"
+            },
+            "summary": "命中 6 条证据、2 个父块、6 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "05_2019_acl_mult:formula:p4-b40"
+              ]
+            },
+            "summary": "本次返回 1 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 3/4。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "read_parent_context",
+            "args": {
+              "parent_ids": [
+                "05_2019_acl_mult:parent:8"
+              ]
+            },
+            "summary": "展开 1 个父块，缺失 0 个。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 4,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 66087,
+          "llm_calls": 4,
+          "prompt_tokens": 17731,
+          "completion_tokens": 4714,
+          "total_tokens": 22445,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 6592,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1733,
+              "completion_tokens": 329,
+              "total_tokens": 2062,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4637,
+              "completion_tokens": 980,
+              "total_tokens": 5617,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4769,
+              "completion_tokens": 1751,
+              "total_tokens": 6520,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 6592,
+              "completion_tokens": 1654,
+              "total_tokens": 8246,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p07_q04",
+      "paper_id": "07_2026_cross_attn_tf_fusion",
+      "category": "formula",
+      "query": "第 2 页公式 (1) 的通用电能质量扰动数学模型 S 如何表示乘性项与加性项的组合？",
+      "answerable": true,
+      "expected_pages": [
+        2
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p2-b38"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (1) 把扰动分成“乘性调制”和“加性叠加”两层：乘性项 $M_{ul}(\\mathbf{t})$ 作为整体包络乘在括号外，加性项 $A_{dd}(\\mathbf{t})$ 在括号内与基波正弦直接相加 [R1]：\n\n$$S = M_{ul}(\\mathbf{t})\\left[\\sin(\\omega \\mathbf{t}) + A_{dd}(\\mathbf{t})\\right]$$\n\n- **乘性项 $M_{ul}(\\mathbf{t})$**：对基波幅值做整体缩放或调制，对应电压暂升、暂降、波动这类“幅值被改变”的扰动 [E1]。\n- **加性项 $A_{dd}(\\mathbf{t})$**：在基波上叠加额外分量，对应谐波、瞬态、噪声这类“多出成分”的扰动 [E1]。\n- 因此，单一扰动只需令其中一项为常数或零即可退化得到；复合扰动则是多个单扰动按此结构叠加而成 [E2]。其中 $\\omega$ 为电压信号角频率，$t$ 为固定采样频率下的时间序列 [E1]。",
+      "citations": {
+        "valid": [
+          "R1",
+          "E1",
+          "E2"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b38",
+              "bbox": [
+                510.0,
+                455.0,
+                673.0,
+                469.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b39",
+              "bbox": [
+                507.0,
+                475.0,
+                939.0,
+                554.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b36",
+              "bbox": [
+                507.0,
+                290.0,
+                939.0,
+                422.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b37",
+              "bbox": [
+                509.0,
+                422.0,
+                937.0,
+                448.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "第 2 页公式 (1) 中，通用电能质量扰动数学模型 S 如何表示乘性项与加性项的组合？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "How does the general power quality disturbance mathematical model S in Equation (1) on page 2 combine multiplicative and additive terms?",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Equation (1) power quality disturbance mathematical model S multiplicative term additive term"
+            },
+            "summary": "命中 6 条证据、2 个父块、5 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 25542,
+          "llm_calls": 2,
+          "prompt_tokens": 5251,
+          "completion_tokens": 660,
+          "total_tokens": 5911,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 3513,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1738,
+              "completion_tokens": 237,
+              "total_tokens": 1975,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 3513,
+              "completion_tokens": 423,
+              "total_tokens": 3936,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p09a_q04",
+      "paper_id": "09_2025_deep_freq_attn_pqd",
+      "category": "formula",
+      "query": "第 3 页公式 (1) 和公式 (2) 给出的离散余弦变换（DCT）系数 f_k 与正交系数 C(k) 的数学表达式是什么？",
+      "answerable": true,
+      "expected_pages": [
+        3
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p3-b35",
+        "p3-b37"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (1) 是 DCT 正变换，公式 (2) 是正交因子 $C(k)$ 的分段定义，两者共同决定第 $k$ 个 DCT 系数 $f_k$ 的取值。\n\n- **DCT 系数（式 1）**：对长度为 $N$ 的 PQD 信号 $x_i$，有\n$$f_k=\\sqrt{\\frac{2}{N}}\\sum_{i=0}^{N-1}C(k)\\,x_i\\cos\\!\\left(\\frac{(2i+1)k\\pi}{2N}\\right),\\quad k=0,1,\\dots,N-1$$\n其中 $x_i$ 为输入信号第 $i$ 个元素 [E6][E1]。\n\n- **正交系数（式 2）**：\n$$C(k)=\\begin{cases}\\dfrac{\\sqrt{2}}{2}, & k=0\\\\[4pt] 1, & k=1,2,\\dots,N-1\\end{cases}$$\n即直流分量 $k=0$ 时取 $\\sqrt{2}/2$，其余取 1 [R1]。\n\n- **作用**：$C(k)$ 使 DCT 基函数正交归一，因此变换后系数不含虚部，可用矩阵运算实现 [E1]；式 (1) 还可写成加权和形式 $f_k=\\sum_i B_k^i x_i$，权重 $B_k^i=\\sqrt{2/N}\\,C(k)\\cos\\frac{(2i+1)k\\pi}{2N}$ [R2][R3]，这正是它能被构造成“带权均值池化层”插入网络的原因 [E2]。",
+      "citations": {
+        "valid": [
+          "E6",
+          "E1",
+          "R1",
+          "R2",
+          "R3",
+          "E2"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E6": {
+          "citation_id": "E6",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b35",
+              "bbox": [
+                148.0,
+                754.0,
+                429.0,
+                788.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b34",
+              "bbox": [
+                94.0,
+                635.0,
+                485.0,
+                750.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b36",
+              "bbox": [
+                94.0,
+                792.0,
+                485.0,
+                848.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b38",
+              "bbox": [
+                130.0,
+                907.0,
+                483.0,
+                923.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b39",
+              "bbox": [
+                511.0,
+                122.0,
+                854.0,
+                139.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b37",
+              "bbox": [
+                171.0,
+                851.0,
+                411.0,
+                902.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R2": {
+          "citation_id": "R2",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b43",
+              "bbox": [
+                581.0,
+                260.0,
+                828.0,
+                292.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R3": {
+          "citation_id": "R3",
+          "kind": "formula",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b45",
+              "bbox": [
+                656.0,
+                314.0,
+                753.0,
+                347.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E2": {
+          "citation_id": "E2",
+          "kind": "text",
+          "pdf_pages": [
+            3
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b42",
+              "bbox": [
+                509.0,
+                200.0,
+                900.0,
+                254.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b44",
+              "bbox": [
+                545.0,
+                296.0,
+                787.0,
+                311.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b46",
+              "bbox": [
+                545.0,
+                350.0,
+                785.0,
+                366.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b48",
+              "bbox": [
+                509.0,
+                405.0,
+                901.0,
+                537.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b50",
+              "bbox": [
+                509.0,
+                581.0,
+                901.0,
+                675.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b52",
+              "bbox": [
+                511.0,
+                714.0,
+                898.0,
+                750.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b53",
+              "bbox": [
+                509.0,
+                753.0,
+                901.0,
+                847.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文第3页公式(1)和公式(2)中，离散余弦变换（DCT）系数 f_k 与正交系数 C(k) 的数学表达式分别是什么？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "第3页离散余弦变换DCT原理中，DCT系数 f_k 与正交系数 C(k) 的数学表达式（公式(1)、公式(2)）",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "DCT 离散余弦变换 f_k C(k) 正交系数 公式(1) 公式(2) 2.1 DCT原理"
+            },
+            "summary": "命中 6 条证据、2 个父块、8 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 14477,
+          "llm_calls": 2,
+          "prompt_tokens": 5897,
+          "completion_tokens": 813,
+          "total_tokens": 6710,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 3805,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2092,
+              "completion_tokens": 328,
+              "total_tokens": 2420,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 3805,
+              "completion_tokens": 485,
+              "total_tokens": 4290,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p09b_q03",
+      "paper_id": "09_2026_multiscale_tf_pqd",
+      "category": "formula",
+      "query": "第 4 页公式 (1) 如何用乘性项 c_A(t)、c_F(t) 与加性项 c_D(t)、c_T(t) 表示复合电能质量扰动信号 p(t)？",
+      "answerable": true,
+      "expected_pages": [
+        4
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p4-b43",
+        "p4-b45"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "公式 (1) 把复合扰动写成“乘性调制 + 加性叠加”的嵌套结构 [E3]：\n\n$$p(t)=c_{\\mathrm{A}}(t)\\,c_{\\mathrm{F}}(t)\\big[s(t)+c_{\\mathrm{D}}(t)\\big]+c_{\\mathrm{T}}(t)+n(t)$$\n\n- **乘性项**：幅值扰动因子 $c_{\\mathrm{A}}(t)$ 与闪变因子 $c_{\\mathrm{F}}(t)$ 相乘后，整体缩放基波 $s(t)$；其中 $c_{\\mathrm{F}}(t)$ 位于括号外，因此闪变会调制包含畸变分量的整个信号 [E1]。\n- **加性项**：波形畸变因子 $c_{\\mathrm{D}}(t)$（谐波、缺口）先与基波相加，再被乘性项缩放；暂态因子 $c_{\\mathrm{T}}(t)$（脉冲、振荡）与噪声 $n(t)$ 位于最外层，直接叠加，不受幅值或闪变调制 [E1]。\n- 各因子按式 (2) 在同类中至多取一项，取 1 或 0 表示该成分不参与复合 [E4]。",
+      "citations": {
+        "valid": [
+          "E3",
+          "E1",
+          "E4"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5",
+          "R6",
+          "R7",
+          "R8"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E3": {
+          "citation_id": "E3",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b43",
+              "bbox": [
+                132.0,
+                275.0,
+                423.0,
+                294.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            3,
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b36",
+              "bbox": [
+                507.0,
+                491.0,
+                907.0,
+                545.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 3,
+              "source_block_id": "p3-b39",
+              "bbox": [
+                505.0,
+                878.0,
+                912.0,
+                932.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b41",
+              "bbox": [
+                78.0,
+                80.0,
+                478.0,
+                153.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b42",
+              "bbox": [
+                78.0,
+                156.0,
+                478.0,
+                266.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b44",
+              "bbox": [
+                80.0,
+                305.0,
+                482.0,
+                406.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E4": {
+          "citation_id": "E4",
+          "kind": "formula",
+          "pdf_pages": [
+            4
+          ],
+          "highlights": [
+            {
+              "pdf_page": 4,
+              "source_block_id": "p4-b45",
+              "bbox": [
+                168.0,
+                413.0,
+                389.0,
+                489.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文第 4 页公式 (1) 中，复合电能质量扰动信号 p(t) 是如何用乘性项 c_A(t)、c_F(t) 与加性项 c_D(t)、c_T(t) 表示的？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "论文中复合电能质量扰动信号 p(t) 的数学表达式，乘性项 c_A(t)、c_F(t) 与加性项 c_D(t)、c_T(t) 的含义与组合方式",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "公式(1) 复合电能质量扰动 p(t) 乘性项 c_A(t) c_F(t) 加性项 c_D(t) c_T(t) 扰动信号建模"
+            },
+            "summary": "命中 6 条证据、2 个父块、10 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 19161,
+          "llm_calls": 2,
+          "prompt_tokens": 7642,
+          "completion_tokens": 765,
+          "total_tokens": 8407,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 5537,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 2105,
+              "completion_tokens": 338,
+              "total_tokens": 2443,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 5537,
+              "completion_tokens": 427,
+              "total_tokens": 5964,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "p10_q04",
+      "paper_id": "10_2025_multitask_security_eval",
+      "category": "formula",
+      "query": "第 2 页公式 (1) 暂态稳定指标 TSI 如何依据最大功角差 Δδ_max 计算？",
+      "answerable": true,
+      "expected_pages": [
+        2
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p2-b40"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "TSI 是一个把最大功角差映射到 0–100 的归一化指标：角差越大，指标越小，越接近失稳。\n\n$$TSI=\\frac{360-\\nabla\\delta_{max}}{360+\\nabla\\delta_{max}}\\times 100 \\tag{1}$$\n\n- 式中 $\\nabla\\delta_{max}$ 为系统中任意两台发电机转子角之间的最大角差（单位：度），该式基于 TSAT 的功角摆动算法 [R1][E1]。\n- 判据：对每个具体故障（contingency），若 $TSI<10\\%$，即判定该系统暂态不安全 [E1]。\n- 直观理解：$\\nabla\\delta_{max}=0$ 时 $TSI=100$（完全同步）；角差增大则 TSI 单调下降，趋近 0 表示功角大幅拉开、濒临失步。",
+      "citations": {
+        "valid": [
+          "R1",
+          "E1"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b40",
+              "bbox": [
+                542.0,
+                769.0,
+                702.0,
+                796.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            2
+          ],
+          "highlights": [
+            {
+              "pdf_page": 2,
+              "source_block_id": "p2-b39",
+              "bbox": [
+                532.0,
+                660.0,
+                939.0,
+                765.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "论文第 2 页的公式 (1) 中，暂态稳定指标 TSI 是如何依据最大功角差 Δδ_max 计算得到的？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "How is the transient stability index TSI computed from the maximum angle difference Δδ_max in Eq. (1) on page 2?",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "Eq. (1) transient stability index TSI maximum angle difference Δδ_max formula power system security assessment"
+            },
+            "summary": "命中 6 条证据、2 个父块、2 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 22614,
+          "llm_calls": 2,
+          "prompt_tokens": 4960,
+          "completion_tokens": 533,
+          "total_tokens": 5493,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 3080,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1880,
+              "completion_tokens": 252,
+              "total_tokens": 2132,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 3080,
+              "completion_tokens": 281,
+              "total_tokens": 3361,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "s01_q04",
+      "paper_id": "s01_gbt19963_1_2021_wind",
+      "category": "formula",
+      "query": "第 13 页风电场惯量响应功率计算公式 ΔP_t 与触发条件 Δf × df/dt > 0 如何表达？",
+      "answerable": true,
+      "expected_pages": [
+        13
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p13-b182",
+        "p13-b183"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "惯量响应由“频率偏差与频率变化率同号”触发，功率增量按等效惯性时间常数折算，本质是让风电场在频率快速偏离时按 $\\mathrm{d}f/\\mathrm{d}t$ 反向出力“顶住”。\n\n- **触发条件**（式(1)）：$\\Delta f \\times \\dfrac{\\mathrm{d}f}{\\mathrm{d}t} > 0$，即频率偏差与变化率同向（频率正持续偏离额定值）；同时要求 $|\\Delta f|$ 超出死区（宜取 $\\pm(0.03\\sim0.1)\\,\\mathrm{Hz}$），且风电场有功功率大于 $20\\%P_{\\mathrm{N}}$ [E1][R1]。\n- **功率公式**（式(2)）：$$\\Delta P_{\\mathrm{t}} = -\\frac{T_{J}}{f_{\\mathrm{N}}} \\times \\frac{\\mathrm{d}f}{\\mathrm{d}t} \\times P_{\\mathrm{t}}$$ 其中 $T_{J}$ 为风电场等效惯性时间常数，一般取 8 s～12 s，$f_{\\mathrm{N}}$ 为额定频率，$P_{\\mathrm{t}}$ 为风电场有功功率 [E1][R2]。\n- **配套指标**：$\\mathrm{d}f/\\mathrm{d}t$ 的计算时间窗口宜为 100 ms～200 ms；有功功率变化量上升时间不大于 1 s，允许偏差不大于 $\\pm1\\%P_{\\mathrm{N}}$ [E1]。",
+      "citations": {
+        "valid": [
+          "E1",
+          "R1",
+          "R2"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "R1",
+          "R2",
+          "R3"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            12,
+            13
+          ],
+          "highlights": [
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b179",
+              "bbox": [
+                99.0,
+                862.0,
+                882.0,
+                915.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b184",
+              "bbox": [
+                149.0,
+                187.0,
+                200.0,
+                200.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b185",
+              "bbox": [
+                147.0,
+                205.0,
+                510.0,
+                219.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b186",
+              "bbox": [
+                147.0,
+                224.0,
+                510.0,
+                239.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b187",
+              "bbox": [
+                147.0,
+                243.0,
+                371.0,
+                256.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b188",
+              "bbox": [
+                147.0,
+                262.0,
+                554.0,
+                277.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b189",
+              "bbox": [
+                149.0,
+                282.0,
+                531.0,
+                297.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b190",
+              "bbox": [
+                147.0,
+                302.0,
+                510.0,
+                317.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b191",
+              "bbox": [
+                147.0,
+                321.0,
+                502.0,
+                336.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b192",
+              "bbox": [
+                112.0,
+                341.0,
+                850.0,
+                356.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b193",
+              "bbox": [
+                112.0,
+                359.0,
+                806.0,
+                375.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b194",
+              "bbox": [
+                112.0,
+                379.0,
+                709.0,
+                394.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            13
+          ],
+          "highlights": [
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b182",
+              "bbox": [
+                448.0,
+                115.0,
+                559.0,
+                145.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R2": {
+          "citation_id": "R2",
+          "kind": "formula",
+          "pdf_pages": [
+            13
+          ],
+          "highlights": [
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b183",
+              "bbox": [
+                410.0,
+                151.0,
+                594.0,
+                181.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "simple",
+        "resolved_question": "GB/T 19963.1—2021 中关于风电场惯量响应的功率计算公式 ΔP_t 以及触发条件 Δf × df/dt > 0 是如何表述的？",
+        "stop_reason": "sufficient",
+        "step_count": 1,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "风电场惯量响应功率计算公式 ΔP_t 与触发条件 Δf×df/dt>0 的表述",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "惯量响应 有功功率 ΔP_t 频率偏差 df/dt 触发条件 公式 风电场"
+            },
+            "summary": "命中 6 条证据、2 个父块、3 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 1,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 17308,
+          "llm_calls": 2,
+          "prompt_tokens": 4938,
+          "completion_tokens": 978,
+          "total_tokens": 5916,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 3215,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1723,
+              "completion_tokens": 400,
+              "total_tokens": 2123,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 3215,
+              "completion_tokens": 578,
+              "total_tokens": 3793,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "s02_q04",
+      "paper_id": "s02_gbt19964_2024_pv",
+      "category": "formula",
+      "query": "第 10 页一次调频有功变化量 ΔP_t 公式以及第 12 页低电压穿越动态无功电流增量 ΔI_t 公式分别如何定义？",
+      "answerable": true,
+      "expected_pages": [
+        10,
+        12
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p10-b138",
+        "p12-b188"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 1,
+      "answer": "两个公式本质都是“下垂/比例调节”：一次调频是**有功随频率偏差反向调节**，低穿动态无功是**无功电流随电压跌落深度正向补偿**。\n\n**① 第10页 一次调频有功变化量（式(1)，[E6]）**\n\n$$\\Delta P_\\mathrm{t} = -K_\\mathrm{f}\\times\\frac{f_\\mathrm{t}-f_\\mathrm{N}}{f_\\mathrm{N}}\\times P_\\mathrm{N}$$\n\n- 符号：$\\Delta P_\\mathrm{t}$ 为有功功率变化量（MW）；$K_\\mathrm{f}$ 为有功调频系数；$f_\\mathrm{t}$ 为系统频率（Hz）；$f_\\mathrm{N}$ 为额定频率（Hz）；$P_\\mathrm{N}$ 为光伏站额定有功功率（MW）[E1]。\n- 触发条件：频率偏差超出一次调频死区后才按此式调整有功输出，$K_\\mathrm{f}$ 与死区由调度机构按接入系统频率特性确定[E1]。\n- 负号是关键：$f_\\mathrm{t}<f_\\mathrm{N}$ 时 $\\Delta P_\\mathrm{t}>0$（增发），$f_\\mathrm{t}>f_\\mathrm{N}$ 时 $\\Delta P_\\mathrm{t}<0$（减发），即频率高则降功率、频率低则升功率，且增量与相对频偏 $(f_\\mathrm{t}-f_\\mathrm{N})/f_\\mathrm{N}$ 成正比、按 $P_\\mathrm{N}$ 标度。\n\n**② 第12页 低电压穿越动态无功电流增量（式(2)，[R1]）**\n\n$$\\Delta I_\\mathrm{t} = K_1\\times(0.9-U_\\mathrm{t})\\times I_\\mathrm{N},\\quad 0\\le U_\\mathrm{t}\\le 0.9$$\n\n- 符号：$\\Delta I_\\mathrm{t}$ 为注入的动态无功电流增量（A）；$K_1$ 为动态无功电流比例系数（按系统实际确定，原文给出取值范围）；$U_\\mathrm{t}$ 为并网点电压标幺值；$I_\\mathrm{N}$ 为额定电流（A）[E9]。\n- 定义口径：它是低穿期间注入的无功电流相对电压跌落前正常运行值 $I_0$ 的**变化量**，实际注入电流为 $I_0+\\Delta I_\\mathrm{t}$，且无功电流指容性无功电流[E9][E10]。\n- 结构含义：以 0.9 p.u. 为基准，电压跌得越深 $(0.9-U_\\mathrm{t})$ 越大，增量越大，线性正比；增量上升时间按“达到目标值 90%”计时[E11]，电压恢复至 0.9 以上后 30 ms 内退出该增量[E9]。\n\n**一句话对比**：式(1) 用频率偏差驱动有功、带负号（反向支撑）；式(2) 用电压跌落深度驱动无功电流、无负号（正向补偿），两者都是“偏差量 × 比例系数 × 额定值”的线性下垂结构。",
+      "citations": {
+        "valid": [
+          "E6",
+          "E1",
+          "R1",
+          "E9",
+          "E10",
+          "E11"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "E8",
+          "E9",
+          "E10",
+          "E11",
+          "E12",
+          "E13",
+          "R1"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E6": {
+          "citation_id": "E6",
+          "kind": "formula",
+          "pdf_pages": [
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b138",
+              "bbox": [
+                376.0,
+                115.0,
+                606.0,
+                146.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": "C:\\Users\\14426\\Documents\\ChatGPT\\my-agent\\deepagents_lab\\output\\corpus\\S02_GBT19964_2024_光伏发电站接入电力系统技术规定\\images\\38b58e606315af366ce82804af72c69f717bfec6b2f714f7d464a10b31c454b5.jpg"
+        },
+        "E1": {
+          "citation_id": "E1",
+          "kind": "text",
+          "pdf_pages": [
+            9,
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b134",
+              "bbox": [
+                112.0,
+                861.0,
+                894.0,
+                895.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b135",
+              "bbox": [
+                112.0,
+                899.0,
+                889.0,
+                914.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b139",
+              "bbox": [
+                136.0,
+                150.0,
+                186.0,
+                163.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b140",
+              "bbox": [
+                134.0,
+                169.0,
+                581.0,
+                184.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b141",
+              "bbox": [
+                136.0,
+                188.0,
+                327.0,
+                201.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b142",
+              "bbox": [
+                134.0,
+                206.0,
+                465.0,
+                220.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b143",
+              "bbox": [
+                134.0,
+                225.0,
+                500.0,
+                239.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b144",
+              "bbox": [
+                134.0,
+                244.0,
+                564.0,
+                258.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b145",
+              "bbox": [
+                99.0,
+                262.0,
+                882.0,
+                296.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b146",
+              "bbox": [
+                99.0,
+                300.0,
+                882.0,
+                333.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b147",
+              "bbox": [
+                99.0,
+                336.0,
+                882.0,
+                370.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b148",
+              "bbox": [
+                99.0,
+                374.0,
+                882.0,
+                408.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b149",
+              "bbox": [
+                99.0,
+                412.0,
+                882.0,
+                446.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            12
+          ],
+          "highlights": [
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b188",
+              "bbox": [
+                349.0,
+                712.0,
+                700.0,
+                726.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E9": {
+          "citation_id": "E9",
+          "kind": "text",
+          "pdf_pages": [
+            12,
+            13
+          ],
+          "highlights": [
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b186",
+              "bbox": [
+                100.0,
+                618.0,
+                882.0,
+                652.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b187",
+              "bbox": [
+                134.0,
+                656.0,
+                882.0,
+                707.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b189",
+              "bbox": [
+                171.0,
+                731.0,
+                220.0,
+                745.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b190",
+              "bbox": [
+                169.0,
+                749.0,
+                643.0,
+                764.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b191",
+              "bbox": [
+                169.0,
+                768.0,
+                517.0,
+                783.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b192",
+              "bbox": [
+                169.0,
+                787.0,
+                482.0,
+                801.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b193",
+              "bbox": [
+                169.0,
+                806.0,
+                519.0,
+                820.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b194",
+              "bbox": [
+                134.0,
+                825.0,
+                875.0,
+                840.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b195",
+              "bbox": [
+                134.0,
+                843.0,
+                569.0,
+                858.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b196",
+              "bbox": [
+                134.0,
+                862.0,
+                882.0,
+                895.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 12,
+              "source_block_id": "p12-b197",
+              "bbox": [
+                134.0,
+                899.0,
+                882.0,
+                914.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 13,
+              "source_block_id": "p13-b200",
+              "bbox": [
+                184.0,
+                115.0,
+                253.0,
+                130.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E10": {
+          "citation_id": "E10",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "highlights": [
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b111",
+              "bbox": [
+                149.0,
+                135.0,
+                816.0,
+                150.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b112",
+              "bbox": [
+                112.0,
+                153.0,
+                892.0,
+                188.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b113",
+              "bbox": [
+                144.0,
+                192.0,
+                352.0,
+                205.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E11": {
+          "citation_id": "E11",
+          "kind": "text",
+          "pdf_pages": [
+            9
+          ],
+          "highlights": [
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b115",
+              "bbox": [
+                147.0,
+                229.0,
+                863.0,
+                244.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b116",
+              "bbox": [
+                112.0,
+                248.0,
+                895.0,
+                282.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "在 GB/T 19964—2024 中，第10页的一次调频有功变化量 ΔP_t 公式和第12页的低电压穿越动态无功电流增量 ΔI_t 公式分别如何定义？",
+        "stop_reason": "budget_reached",
+        "step_count": 3,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "第10页 一次调频 有功变化量 ΔP_t 公式 定义",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "一次调频 有功功率变化量 ΔP_t 公式 第10页 GB/T 19964"
+            },
+            "summary": "命中 6 条证据、2 个父块、1 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "第12页 低电压穿越 动态无功电流增量 ΔI_t 公式 定义",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "低电压穿越 动态无功电流增量 ΔI_t 公式 第12页 GB/T 19964"
+            },
+            "summary": "命中 6 条证据、2 个父块、2 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "inspect_visual",
+            "args": {
+              "object_ids": [
+                "s02_gbt19964_2024_pv:formula:p10-b138"
+              ]
+            },
+            "summary": "本次返回 1 个对象（复用 0 个，超预算跳过 0 个，缺失 0 个），剩余读图预算 3/4。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "read_parent_context",
+            "args": {
+              "parent_ids": [
+                "s02_gbt19964_2024_pv:parent:30"
+              ]
+            },
+            "summary": "展开 1 个父块，缺失 0 个。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "GB/T 19964—2024 第12页 6.1.3 对称故障 低电压穿越 动态无功电流增量 ΔI_t 公式 K1 U_t I_N",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "GB/T 19964 6.1.3 对称故障 动态无功电流增量 ΔI_t K1 U_t I_N 第12页"
+            },
+            "summary": "命中 6 条证据、2 个父块、3 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 5,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 66868,
+          "llm_calls": 4,
+          "prompt_tokens": 17532,
+          "completion_tokens": 4226,
+          "total_tokens": 21758,
+          "cached_tokens": 768,
+          "cache_hit_rate": 4.4,
+          "answer_prompt_tokens": 4998,
+          "answer_cache_hit_rate": 15.4,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1662,
+              "completion_tokens": 475,
+              "total_tokens": 2137,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 5315,
+              "completion_tokens": 1003,
+              "total_tokens": 6318,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 5557,
+              "completion_tokens": 1502,
+              "total_tokens": 7059,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 4998,
+              "completion_tokens": 1246,
+              "total_tokens": 6244,
+              "cached_tokens": 768,
+              "cache_hit_rate": 15.4
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    },
+    {
+      "id": "s03_q04",
+      "paper_id": "s03_gbt36547_2024_ess",
+      "category": "formula",
+      "query": "第 9 页一次调频有功功率增量 ΔP_t 计算公式和第 10 页惯量响应触发判据公式是什么？",
+      "answerable": true,
+      "expected_pages": [
+        9,
+        10
+      ],
+      "expected_object_kinds": [
+        "formula"
+      ],
+      "expected_block_ids": [
+        "p10-b153",
+        "p9-b134"
+      ],
+      "page_hit": null,
+      "reciprocal_rank": null,
+      "is_object_question": true,
+      "direct_object_hit": false,
+      "related_object_hit": false,
+      "object_hit": null,
+      "sent_image_count": 0,
+      "answer": "**结论先说**：第 9 页一次调频的有功功率增量用公式 (1) 计算，即 $\\Delta P_t = -\\frac{1}{\\delta}\\cdot\\frac{\\Delta f}{f_N}\\cdot P_N$；第 10 页惯量响应的触发判据是公式 (2)，即 $\\Delta f \\times \\frac{df}{dt} > 0$，也就是频率偏差与频率变化率同号，频率正在持续偏离额定值。\n\n---\n\n### 1. 一次调频有功功率增量（第 9 页，式 (1)）\n\n$$\\Delta P_t = -\\frac{1}{\\delta}\\times\\frac{\\Delta f}{f_N}\\times P_N \\tag{1}$$\n\n符号含义（依 6.3 条正文）[E3][R1]：\n\n| 符号 | 含义 | 单位 |\n|---|---|---|\n| $\\Delta P_t$ | 储能电站有功功率变化量 | kW 或 MW |\n| $\\delta$ | 一次调频调差率 | — |\n| $\\Delta f$ | 并网点频率偏差 | Hz |\n| $f_N$ | 电力系统额定频率 | Hz |\n| $P_N$ | 储能电站额定有功功率 | kW 或 MW |\n\n**怎么读这个式子**：负号决定了调节方向——频率下降（$\\Delta f<0$）时 $\\Delta P_t>0$，电站增发（增大放电或减小充电）；频率上升（$\\Delta f>0$）时 $\\Delta P_t<0$，电站减发（减小放电或增大充电）。这与 6.4、6.5 条的文字规定完全对应 [E3]。该式仅在频率偏差超出一次调频死区后才启用，死区“宜设定为……”的具体数值在解析文本中被截断，无法确认 [E3]。\n\n### 2. 惯量响应触发判据（第 10 页，式 (2)）\n\n$$\\Delta f \\times \\frac{df}{dt} > 0 \\tag{2}$$\n\n符号含义（依 7.3 条正文）[E7][R2]：$\\Delta f$ 为并网点频率偏差（Hz），$f$ 为并网点频率（Hz），$t$ 为时间（s）。\n\n**判据的物理含义**：$\\Delta f$ 与 $df/dt$ 同号，意味着频率“偏离了额定值、而且还在继续往同一方向偏”——频率低于额定且仍在下降，或高于额定且仍在上升。只有在这种持续恶化的情况下，才要求电站按频率变化率 $df/dt$ 提供惯量响应。触发还须同时满足频率变化大于死区范围这一前提，死区“宜设定为 $\\pm(0.03\\sim$……”及计算时间窗口的数值在解析文本中被截断，无法确认 [E7]。\n\n**配套的功率输出式**（式 (3)，同一节）为 $\\Delta P_I = -\\frac{T_J}{f_N}\\frac{df}{dt}P_N$，其中 $T_J$ 为等效惯量时间常数，宜设置为 $4\\ \\mathrm{s}\\sim14\\ \\mathrm{s}$ [E7][R3]。",
+      "citations": {
+        "valid": [
+          "E3",
+          "R1",
+          "E7",
+          "R2",
+          "R3"
+        ],
+        "invalid": [],
+        "allowed": [
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "E8",
+          "E9",
+          "E10",
+          "E11",
+          "R1",
+          "R2",
+          "R3"
+        ],
+        "ok": true
+      },
+      "citation_targets": {
+        "E3": {
+          "citation_id": "E3",
+          "kind": "text",
+          "pdf_pages": [
+            9,
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b131",
+              "bbox": [
+                112.0,
+                661.0,
+                895.0,
+                695.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b132",
+              "bbox": [
+                112.0,
+                699.0,
+                759.0,
+                714.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b133",
+              "bbox": [
+                112.0,
+                717.0,
+                895.0,
+                751.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b135",
+              "bbox": [
+                149.0,
+                788.0,
+                200.0,
+                802.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b136",
+              "bbox": [
+                147.0,
+                807.0,
+                724.0,
+                821.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b137",
+              "bbox": [
+                149.0,
+                826.0,
+                359.0,
+                839.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b138",
+              "bbox": [
+                149.0,
+                844.0,
+                618.0,
+                858.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b139",
+              "bbox": [
+                149.0,
+                863.0,
+                512.0,
+                877.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b140",
+              "bbox": [
+                149.0,
+                881.0,
+                709.0,
+                896.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b141",
+              "bbox": [
+                112.0,
+                899.0,
+                895.0,
+                914.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b144",
+              "bbox": [
+                100.0,
+                115.0,
+                275.0,
+                129.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b145",
+              "bbox": [
+                99.0,
+                134.0,
+                880.0,
+                167.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b146",
+              "bbox": [
+                99.0,
+                171.0,
+                855.0,
+                187.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b147",
+              "bbox": [
+                99.0,
+                190.0,
+                529.0,
+                205.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b148",
+              "bbox": [
+                99.0,
+                207.0,
+                882.0,
+                243.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R1": {
+          "citation_id": "R1",
+          "kind": "formula",
+          "pdf_pages": [
+            9
+          ],
+          "highlights": [
+            {
+              "pdf_page": 9,
+              "source_block_id": "p9-b134",
+              "bbox": [
+                411.0,
+                755.0,
+                598.0,
+                785.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "E7": {
+          "citation_id": "E7",
+          "kind": "text",
+          "pdf_pages": [
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b150",
+              "bbox": [
+                97.0,
+                302.0,
+                882.0,
+                334.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b151",
+              "bbox": [
+                99.0,
+                339.0,
+                747.0,
+                353.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b152",
+              "bbox": [
+                99.0,
+                358.0,
+                882.0,
+                410.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b154",
+              "bbox": [
+                134.0,
+                448.0,
+                186.0,
+                461.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b155",
+              "bbox": [
+                134.0,
+                467.0,
+                598.0,
+                482.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b156",
+              "bbox": [
+                134.0,
+                486.0,
+                561.0,
+                500.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b157",
+              "bbox": [
+                134.0,
+                504.0,
+                352.0,
+                517.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b158",
+              "bbox": [
+                99.0,
+                523.0,
+                667.0,
+                538.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b160",
+              "bbox": [
+                136.0,
+                576.0,
+                186.0,
+                590.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b161",
+              "bbox": [
+                134.0,
+                595.0,
+                712.0,
+                610.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b162",
+              "bbox": [
+                136.0,
+                612.0,
+                744.0,
+                628.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b163",
+              "bbox": [
+                136.0,
+                631.0,
+                500.0,
+                647.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b164",
+              "bbox": [
+                134.0,
+                650.0,
+                695.0,
+                666.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            },
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b165",
+              "bbox": [
+                99.0,
+                669.0,
+                850.0,
+                685.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R2": {
+          "citation_id": "R2",
+          "kind": "formula",
+          "pdf_pages": [
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b153",
+              "bbox": [
+                436.0,
+                414.0,
+                549.0,
+                444.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        },
+        "R3": {
+          "citation_id": "R3",
+          "kind": "formula",
+          "pdf_pages": [
+            10
+          ],
+          "highlights": [
+            {
+              "pdf_page": 10,
+              "source_block_id": "p10-b159",
+              "bbox": [
+                416.0,
+                542.0,
+                566.0,
+                573.0
+              ],
+              "coord_space": "norm_1000_top_left"
+            }
+          ],
+          "image_path": null
+        }
+      },
+      "agent": {
+        "route": "paper_qa",
+        "complexity": "complex",
+        "resolved_question": "当前论文第9页中一次调频有功功率增量 ΔP_t 的计算公式，以及第10页中惯量响应的触发判据公式分别是什么？",
+        "stop_reason": "budget_reached",
+        "step_count": 3,
+        "tool_traces": [
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "第9页一次调频有功功率增量 ΔP_t 的计算公式是什么？",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "一次调频 有功功率增量 ΔP_t 计算公式 第9页 PFC"
+            },
+            "summary": "命中 6 条证据、2 个父块、0 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "第10页惯量响应的触发判据公式是什么？",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "惯量响应 触发判据 公式 第10页 inertia response"
+            },
+            "summary": "命中 6 条证据、2 个父块、0 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "read_parent_context",
+            "args": {
+              "parent_ids": [
+                "s03_gbt36547_2024_ess:parent:17",
+                "s03_gbt36547_2024_ess:parent:18"
+              ]
+            },
+            "summary": "展开 2 个父块，缺失 0 个。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "一次调频有功功率变化量 ΔP 与频率偏差、调差率、额定频率、额定有功功率的关系式（公式(1)）",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "一次调频 有功功率变化量 ΔP 调差率 δ 频率偏差 Δf 额定频率 f_N 额定有功功率 P_N 公式(1)"
+            },
+            "summary": "命中 6 条证据、2 个父块、3 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          },
+          {
+            "tool_name": "search_paper",
+            "args": {
+              "query": "惯量响应触发判据：频率变化率超过死区并在时间窗口内满足的公式（公式(2)）及有功功率变化量 ΔP_I 要求",
+              "k": 10,
+              "top_k": 6,
+              "bm25_query": "惯量响应 触发判据 频率变化率 df/dt 死区 时间窗口 公式(2) 有功功率变化量 ΔP_I"
+            },
+            "summary": "命中 6 条证据、2 个父块、2 个可按需查看的对象（未加载裁图）。",
+            "ok": true,
+            "error": null
+          }
+        ],
+        "tool_calls_ok": 5,
+        "tool_calls_failed": 0,
+        "citation_page_hit": true,
+        "usage": {
+          "duration_ms": 60981,
+          "llm_calls": 4,
+          "prompt_tokens": 14817,
+          "completion_tokens": 4289,
+          "total_tokens": 19106,
+          "cached_tokens": 0,
+          "cache_hit_rate": 0.0,
+          "answer_prompt_tokens": 4408,
+          "answer_cache_hit_rate": 0.0,
+          "calls": [
+            {
+              "stage": "planner",
+              "prompt_tokens": 1691,
+              "completion_tokens": 379,
+              "total_tokens": 2070,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4049,
+              "completion_tokens": 646,
+              "total_tokens": 4695,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "reflector",
+              "prompt_tokens": 4669,
+              "completion_tokens": 1826,
+              "total_tokens": 6495,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            },
+            {
+              "stage": "answerer",
+              "prompt_tokens": 4408,
+              "completion_tokens": 1438,
+              "total_tokens": 5846,
+              "cached_tokens": 0,
+              "cache_hit_rate": 0.0
+            }
+          ]
+        },
+        "budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        },
+        "configured_budget": {
+          "max_steps": 3,
+          "max_images": 4,
+          "max_parents": 2,
+          "max_tool_calls": 6
+        }
+      }
+    }
+  ]
+}

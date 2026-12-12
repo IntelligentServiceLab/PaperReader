@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Literal, TypedDict
 
+from ..answer_schema import CitationCheck, ContextItem, ParentContext
+
 # 全链路统一采用 MinerU v2 标准化坐标空间：左上原点，x/y 归一化到 [0, 1000]。
 COORD_SPACE = "norm_1000_top_left"
 
@@ -62,6 +64,7 @@ class Region:
     coord_space: str = COORD_SPACE
 
     def __post_init__(self) -> None:
+        
         """初始化后校验页码、坐标框和坐标系标识。"""
         self.pdf_page = validate_pdf_page(self.pdf_page)
         self.bbox = validate_bbox(self.bbox)
@@ -92,14 +95,120 @@ class Region:
 
 
 @dataclass
+class MatchedText:
+    """选区内命中的一条正文块定位记录。"""
+
+    source_block_id: str
+    pdf_page: int
+    text: str = ""
+    bbox: tuple[float, float, float, float] | None = None
+    coord_space: str = COORD_SPACE
+    overlap_ratio: float = 0.0
+
+    def __post_init__(self) -> None:
+        """初始化后校验来源块 ID 与 1-based 页码。"""
+        if not self.source_block_id.strip():
+            raise ValueError("MatchedText 的 source_block_id 必须为非空字符串。")
+        self.pdf_page = validate_pdf_page(self.pdf_page)
+
+    def to_dict(self) -> dict[str, Any]:
+        """序列化为前端与模型可直接消费的字典。"""
+        return {
+            "source_block_id": self.source_block_id,
+            "pdf_page": self.pdf_page,
+            "bbox": list(self.bbox) if self.bbox is not None else None,
+            "coord_space": self.coord_space,
+            "text": self.text,
+            "overlap_ratio": self.overlap_ratio,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "MatchedText":
+        """从字典反序列化构造命中正文块记录。
+
+        参数：
+            data：包含 `source_block_id`、`pdf_page`，可选 `text`、`bbox`、
+                `coord_space`、`overlap_ratio` 的字典。
+        """
+        raw_bbox = data.get("bbox")
+        return cls(
+            source_block_id=str(data["source_block_id"]),
+            pdf_page=int(data["pdf_page"]),
+            text=str(data.get("text") or ""),
+            bbox=validate_bbox(raw_bbox) if raw_bbox else None,
+            coord_space=str(data.get("coord_space") or COORD_SPACE),
+            overlap_ratio=float(data.get("overlap_ratio") or 0.0),
+        )
+
+
+@dataclass
+class MatchedObject:
+    """选区内命中的一条图/表/公式对象定位记录，含官方便捷裁图路径。"""
+
+    object_id: str
+    source_block_id: str
+    kind: str
+    pdf_page: int
+    caption_text: str = ""
+    latex: str = ""
+    image_path: str | None = None
+    bbox: tuple[float, float, float, float] | None = None
+    coord_space: str = COORD_SPACE
+    overlap_ratio: float = 0.0
+
+    def __post_init__(self) -> None:
+        """初始化后校验对象 ID、类型与 1-based 页码。"""
+        if not self.object_id.strip() or not self.kind.strip():
+            raise ValueError("MatchedObject 的 object_id 与 kind 均必须为非空字符串。")
+        self.pdf_page = validate_pdf_page(self.pdf_page)
+
+    def to_dict(self) -> dict[str, Any]:
+        """序列化为前端与模型可直接消费的字典。"""
+        return {
+            "object_id": self.object_id,
+            "source_block_id": self.source_block_id,
+            "kind": self.kind,
+            "pdf_page": self.pdf_page,
+            "bbox": list(self.bbox) if self.bbox is not None else None,
+            "coord_space": self.coord_space,
+            "caption_text": self.caption_text,
+            "latex": self.latex,
+            "image_path": self.image_path,
+            "overlap_ratio": self.overlap_ratio,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "MatchedObject":
+        """从字典反序列化构造命中对象记录。
+
+        参数：
+            data：包含 `object_id`、`source_block_id`、`kind`、`pdf_page`，可选
+                `caption_text`、`latex`、`image_path`、`bbox`、`coord_space`、`overlap_ratio` 的字典。
+        """
+        raw_bbox = data.get("bbox")
+        return cls(
+            object_id=str(data["object_id"]),
+            source_block_id=str(data["source_block_id"]),
+            kind=str(data["kind"]),
+            pdf_page=int(data["pdf_page"]),
+            caption_text=str(data.get("caption_text") or ""),
+            latex=str(data.get("latex") or ""),
+            image_path=data.get("image_path"),
+            bbox=validate_bbox(raw_bbox) if raw_bbox else None,
+            coord_space=str(data.get("coord_space") or COORD_SPACE),
+            overlap_ratio=float(data.get("overlap_ratio") or 0.0),
+        )
+
+
+@dataclass
 class SelectionAnchor:
     """用户选区经同页空间重叠解析后的锚点上下文，用于消解指代而不锁死全篇检索。"""
 
     region: Region
     selected_text: str = ""
     anchor_block_ids: list[str] = field(default_factory=list)
-    matched_texts: list[dict[str, Any]] = field(default_factory=list)
-    matched_objects: list[dict[str, Any]] = field(default_factory=list)
+    matched_texts: list[MatchedText] = field(default_factory=list)
+    matched_objects: list[MatchedObject] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """将选区锚点序列化为纯字典结构。"""
@@ -107,8 +216,8 @@ class SelectionAnchor:
             "region": self.region.to_dict(),
             "selected_text": self.selected_text,
             "anchor_block_ids": list(self.anchor_block_ids),
-            "matched_texts": [item.copy() for item in self.matched_texts],
-            "matched_objects": [item.copy() for item in self.matched_objects],
+            "matched_texts": [item.to_dict() for item in self.matched_texts],
+            "matched_objects": [item.to_dict() for item in self.matched_objects],
         }
 
     @classmethod
@@ -123,8 +232,8 @@ class SelectionAnchor:
             region=Region.from_dict(data["region"]),
             selected_text=data.get("selected_text", ""),
             anchor_block_ids=list(data.get("anchor_block_ids", [])),
-            matched_texts=[dict(item) for item in data.get("matched_texts", [])],
-            matched_objects=[dict(item) for item in data.get("matched_objects", [])],
+            matched_texts=[MatchedText.from_dict(item) for item in data.get("matched_texts", [])],
+            matched_objects=[MatchedObject.from_dict(item) for item in data.get("matched_objects", [])],
         )
 
 
@@ -228,36 +337,53 @@ class RunBudget:
     max_images: int = 4
     max_parents: int = 2
     max_tool_calls: int = 6
+    # 复杂问题（planner 判定 complexity=complex）的步数与工具上限；0 表示不启用。
+    complex_steps: int = 0
+    complex_tool_calls: int = 0
 
     def __post_init__(self) -> None:
         """初始化后校验各项预算上限均为非负整数。"""
-        for field_name in ("max_steps", "max_images", "max_parents", "max_tool_calls"):
+        for field_name in (
+            "max_steps",
+            "max_images",
+            "max_parents",
+            "max_tool_calls",
+            "complex_steps",
+            "complex_tool_calls",
+        ):
             value = getattr(self, field_name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{field_name} 必须为非负整数：{value!r}")
 
     def to_dict(self) -> dict[str, int]:
         """将预算配置序列化为纯字典。"""
-        return {
+        payload = {
             "max_steps": self.max_steps,
             "max_images": self.max_images,
             "max_parents": self.max_parents,
             "max_tool_calls": self.max_tool_calls,
         }
+        if self.complex_steps:
+            payload["complex_steps"] = self.complex_steps
+        if self.complex_tool_calls:
+            payload["complex_tool_calls"] = self.complex_tool_calls
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "RunBudget":
         """从字典反序列化构造 RunBudget。
 
         参数：
-            data：可选包含 `max_steps`、`max_images`、`max_parents`、`max_tool_calls` 的字典，
-                缺失项使用默认值。
+            data：可选包含 `max_steps`、`max_images`、`max_parents`、`max_tool_calls`、
+                `complex_steps` 与 `complex_tool_calls` 的字典，缺失项使用默认值。
         """
         return cls(
             max_steps=data.get("max_steps", 2),
             max_images=data.get("max_images", 4),
             max_parents=data.get("max_parents", 2),
             max_tool_calls=data.get("max_tool_calls", 6),
+            complex_steps=data.get("complex_steps", 0),
+            complex_tool_calls=data.get("complex_tool_calls", 0),
         )
 
 
@@ -309,13 +435,13 @@ class AgentState(TypedDict, total=False):
     history: list[dict[str, Any]]
     route: str
     sub_queries: list[str]
-    evidence: list[dict[str, Any]]
-    parent_contexts: list[dict[str, Any]]
-    inspected_images: list[dict[str, Any]]
-    tool_traces: list[dict[str, Any]]
+    evidence: list[ContextItem]
+    parent_contexts: list[ParentContext]
+    inspected_images: list[ContextItem]
+    tool_traces: list[ToolTrace]
     step_count: int
     budget: dict[str, Any]
     answer: str
-    citations: dict[str, Any]
+    citations: CitationCheck
     citation_targets: dict[str, dict[str, Any]]
     stop_reason: str
