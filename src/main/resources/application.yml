@@ -17,12 +17,12 @@ spring:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:paper_workbench}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
     username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:qwe123}
+    password: ${DB_PASSWORD}
   mail:
-    host: ${MAIL_HOST:smtp.qq.com}
+    host: ${MAIL_HOST:}
     port: ${MAIL_PORT:465}
-    username: ${MAIL_USERNAME:2215093517@qq.com}
-    password: ${MAIL_PASSWORD:gjdgefnajetbdhgg}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
     default-encoding: UTF-8
     properties:
       mail:
@@ -41,8 +41,8 @@ mybatis-plus:
       id-type: auto
 
 jwt:
-  # 生产环境务必通过环境变量 JWT_SECRET 注入高强度随机密钥（至少 32 字节）
-  secret: ${JWT_SECRET:local-dev-placeholder-secret-override-via-env-var-32bytes}
+  # 必须通过环境变量 JWT_SECRET 注入高强度随机密钥（至少 32 字节），缺失即拒绝启动
+  secret: ${JWT_SECRET}
   # 短效 Access Token 默认 30 分钟
   expiration-ms: ${JWT_EXPIRATION_MS:1800000}
 
@@ -67,7 +67,8 @@ ai:
   sse-timeout-ms: ${AI_SSE_TIMEOUT_MS:600000}
   connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:10000}
   response-timeout-ms: ${AI_RESPONSE_TIMEOUT_MS:600000}
-  key-encryption-secret: ${AI_KEY_ENCRYPTION_SECRET:local-dev-ai-key-encryption-secret-override-in-prod}
+  # 必须通过环境变量 AI_KEY_ENCRYPTION_SECRET 注入高强度随机密钥，缺失即拒绝启动
+  key-encryption-secret: ${AI_KEY_ENCRYPTION_SECRET}
   platform-mineru-free-limit: ${AI_PLATFORM_MINERU_FREE_LIMIT:3}
 
 cors:

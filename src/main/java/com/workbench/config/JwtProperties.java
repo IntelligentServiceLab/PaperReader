@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "jwt")
 public class JwtProperties {
 
-    private String secret = "local-dev-placeholder-secret-override-via-env-var-32bytes";
+    private String secret;
 
     private long expirationMs = 1800000L;
 }

@@ -20,7 +20,7 @@ public class AiProperties {
 
     private long responseTimeoutMs = 600000L;
 
-    private String keyEncryptionSecret = "local-dev-ai-key-encryption-secret-override-in-prod";
+    private String keyEncryptionSecret;
 
     private int platformMineruFreeLimit = 3;
 }
