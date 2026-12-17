@@ -20,8 +20,8 @@ from openai import OpenAI
 import uvicorn
 
 from ..agent.graph import PlannerCaller, ReflectorCaller, create_default_callers_from_env
-from ..agent.ppt_evolution import ConsolidatorCaller, ExtractorCaller, ReconcilerCaller
-from ..agent.ppt_graph import SlidePlannerCaller, SlideRefinerCaller
+from ..agent.ppt.evolution import ConsolidatorCaller, ExtractorCaller, ReconcilerCaller
+from ..agent.ppt.graph import SlidePlannerCaller, SlideRefinerCaller
 from ..agent.store import AgentStore
 from ..mineru import MinerUDocument, unpack_result
 from ..rag_answer import AnswerCaller

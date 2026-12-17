@@ -11,12 +11,12 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from openai import OpenAI
 
-from ..llm_compat import create_chat_completion_compat
-from ..mineru import MinerUDocument
-from ..object_extract import iter_objects
-from .graph import _parse_json_object
-from .ppt_builder import DeckSpec, SlideSpec, build_pptx_and_script, inspect_deck_static
-from .ppt_evolution import (
+from ...llm_compat import create_chat_completion_compat
+from ...mineru import MinerUDocument
+from ...object_extract import iter_objects
+from ..graph import _parse_json_object
+from .builder import DeckSpec, SlideSpec, build_pptx_and_script, inspect_deck_static
+from .evolution import (
     EvolutionConfig,
     ExtractorCaller,
     ReconcilerCaller,
@@ -24,7 +24,7 @@ from .ppt_evolution import (
     record_static_check_outcome,
     start_ppt_generation,
 )
-from .store import AgentStore
+from ..store import AgentStore
 
 SlidePlannerCaller = Callable[[dict[str, Any]], dict[str, Any]]
 SlideRefinerCaller = Callable[[dict[str, Any]], dict[str, Any]]

@@ -563,6 +563,108 @@ class TranslationTests(unittest.TestCase):
                 self.assertIn(r"$G = (V, I, \mathcal{E})$", blocks[0]["translated_text"])
                 self.assertIn("异常/损坏公式", captured[0][0]["content"])
 
+    def test_algorithm_and_code_blocks_preserved_verbatim_without_llm(self) -> None:
+        """验证 MinerU algorithm 与 code 块完整提取原文且原样保留不送 LLM 翻译。"""
+        with TempDir(prefix="translation-algo-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "algorithm",
+                        "bbox": [60, 80, 940, 520],
+                        "content": {
+                            "algorithm_caption": [{"type": "text", "content": "Table 1 Pseudocode of Algorithm"}],
+                            "algorithm_content": [
+                                {"type": "text", "content": "1. Obtain raw grid data "},
+                                {"type": "equation_inline", "content": "\\mathbf{D}"},
+                                {"type": "text", "content": "\n\n2. FOR t = 1 TO T DO\nTrain weak learner\nEND FOR"},
+                            ],
+                            "image_source": {"path": "images/algo1.jpg"},
+                        },
+                    },
+                    {
+                        "type": "code",
+                        "bbox": [60, 540, 940, 720],
+                        "content": {
+                            "code_caption": [{"type": "text", "content": "Listing 1 Helper"}],
+                            "code_content": "def run_step(x):\n    # normalize input\n    return x / 2",
+                        },
+                    },
+                ]
+            ]
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(doc.blocks[0]["type"], "algorithm")
+            self.assertIn("Table 1 Pseudocode of Algorithm", doc.blocks[0]["text"])
+            self.assertIn("1. Obtain raw grid data", doc.blocks[0]["text"])
+            self.assertIn("$\\mathbf{D}$", doc.blocks[0]["text"])
+            self.assertEqual(doc.blocks[0]["img_path"], "images/algo1.jpg")
+            self.assertEqual(doc.blocks[1]["type"], "code")
+            self.assertIn("Listing 1 Helper", doc.blocks[1]["text"])
+            self.assertIn("def run_step(x):", doc.blocks[1]["text"])
+
+            def fail_if_called(_messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
+                raise AssertionError("algorithm/code 块不应调用 LLM 翻译")
+
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                p1_init = store.get_page_blocks("zh-CN", 1)
+                self.assertEqual([b["status"] for b in p1_init], ["skipped", "skipped"])
+                self.assertEqual(p1_init[0]["translated_text"], p1_init[0]["source_text"])
+                self.assertEqual(p1_init[1]["translated_text"], p1_init[1]["source_text"])
+                self.assertEqual(store.get_page_status("zh-CN", 1), "done")
+
+                retried, usage = retry_single_block(store, p1_init[0]["block_id"], "zh-CN", fail_if_called)
+                self.assertEqual(retried["translated_text"], p1_init[0]["source_text"])
+                self.assertEqual(usage["total_tokens"], 0)
+
+    def test_legacy_cache_backfills_empty_skipped_algorithm_block(self) -> None:
+        """验证旧缓存中空 skipped 或 pending 的 algorithm 块在重读时自动补写原文并原样保留。"""
+        with TempDir(prefix="translation-backfill-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "algorithm",
+                        "bbox": [60, 80, 940, 520],
+                        "content": {
+                            "algorithm_caption": [],
+                            "algorithm_content": [
+                                {"type": "text", "content": "1. Obtain raw grid voltage and current data."},
+                            ],
+                        },
+                    }
+                ]
+            ]
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            db_path = paper_dir / "translation" / "cache.sqlite3"
+            with TranslationStore(db_path) as store:
+                store.ensure_initialized(doc, "zh-CN")
+                bid = doc.block_id(0)
+                # 模拟旧版缓存状态：source_text 为空、translated_text 为空、status='skipped'
+                with store._conn:  # noqa: SLF001
+                    store._conn.execute(  # noqa: SLF001
+                        "UPDATE translation_blocks SET source_text = '', translated_text = '', status = 'skipped' WHERE block_id = ?",
+                        (bid,),
+                    )
+                    store._conn.execute(  # noqa: SLF001
+                        "UPDATE translation_pages SET status = 'idle' WHERE pdf_page = 1"
+                    )
+
+                store.ensure_initialized(doc, "zh-CN")
+                blocks = store.get_page_blocks("zh-CN", 1)
+                self.assertEqual(blocks[0]["status"], "skipped")
+                self.assertIn("Obtain raw grid voltage and current data", blocks[0]["source_text"])
+                self.assertEqual(blocks[0]["translated_text"], blocks[0]["source_text"])
+                self.assertEqual(store.get_page_status("zh-CN", 1), "done")
+
 
 if __name__ == "__main__":
     unittest.main()

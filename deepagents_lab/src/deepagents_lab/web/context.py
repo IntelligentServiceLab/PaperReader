@@ -13,8 +13,8 @@ from fastapi import HTTPException, Request
 from langchain_core.embeddings import Embeddings
 
 from ..agent.graph import PlannerCaller, ReflectorCaller
-from ..agent.ppt_evolution import ConsolidatorCaller, ExtractorCaller, ReconcilerCaller
-from ..agent.ppt_graph import SlidePlannerCaller, SlideRefinerCaller
+from ..agent.ppt.evolution import ConsolidatorCaller, ExtractorCaller, ReconcilerCaller
+from ..agent.ppt.graph import SlidePlannerCaller, SlideRefinerCaller
 from ..agent.runner import PaperAgentService
 from ..agent.store import AgentStore
 from ..mineru import MinerUDocument

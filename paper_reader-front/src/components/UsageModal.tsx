@@ -55,10 +55,10 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
       onClick={onClose}
     >
       <div
-        className="ios-modal-enter w-full max-w-[460px] bg-white border border-black/10 rounded-[22px] shadow-2xl overflow-hidden"
+        className="ios-modal-enter w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col bg-white border border-black/10 rounded-[22px] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[#ECEAE4] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-[#ECEAE4] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-[10px] bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309]">
               <Activity className="w-4 h-4" />
@@ -86,7 +86,7 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
           </div>
         </div>
 
-        <div className="p-5">
+        <div className="p-5 overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="mb-3 px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[12.5px]">
               {error}

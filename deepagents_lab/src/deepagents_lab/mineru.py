@@ -109,6 +109,43 @@ def _normalize_v2_block(page_idx: int, raw: dict) -> dict:
             "img_path": img_path,
         }
 
+    if raw_type == "algorithm":
+        img_path = (content.get("image_source") or {}).get("path")
+        caption = _flatten_spans(content.get("algorithm_caption"))
+        body = _flatten_spans(content.get("algorithm_content"))
+        text = "\n\n".join(part for part in (caption, body) if part)
+        return {
+            **base,
+            "type": "algorithm",
+            "text": text,
+            **({"img_path": img_path} if img_path else {}),
+            **({"algorithm_caption": [caption]} if caption else {}),
+        }
+
+    if raw_type == "code":
+        img_path = (content.get("image_source") or {}).get("path")
+        caption = _flatten_spans(content.get("code_caption"))
+        raw_code = content.get("code_content")
+        if isinstance(raw_code, list):
+            body = _flatten_spans(raw_code)
+        elif isinstance(raw_code, str):
+            body = raw_code.strip()
+        else:
+            raw_fallback = content.get("content")
+            body = (
+                _flatten_spans(raw_fallback)
+                if isinstance(raw_fallback, list)
+                else str(raw_fallback or "").strip()
+            )
+        text = "\n\n".join(part for part in (caption, body) if part)
+        return {
+            **base,
+            "type": "code",
+            "text": text,
+            **({"img_path": img_path} if img_path else {}),
+            **({"code_caption": [caption]} if caption else {}),
+        }
+
     return {**base, "type": raw_type}
 
 

@@ -42,11 +42,12 @@ const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] as const;
 const TRANSLATION_VIEW_OPTIONS: ReadonlyArray<{
   key: TranslationViewMode;
   label: string;
+  compactLabel: string;
   hint: string;
 }> = [
-  { key: 'off', label: '原文', hint: '仅显示 PDF 原文' },
-  { key: 'split', label: '中英对照', hint: '左侧原文 + 右侧逐块中文翻译' },
-  { key: 'only', label: '纯译文', hint: '仅阅读中文全文译文' },
+  { key: 'off', label: '原文', compactLabel: '原文', hint: '仅显示 PDF 原文' },
+  { key: 'split', label: '中英对照', compactLabel: '对照', hint: '左侧原文 + 右侧逐块中文翻译' },
+  { key: 'only', label: '纯译文', compactLabel: '译文', hint: '仅阅读中文全文译文' },
 ];
 
 interface TopToolbarProps {
@@ -67,6 +68,7 @@ interface TopToolbarProps {
   totalPages: number;
   onJumpToPage: (page: number) => void;
   scale: number;
+  isFitWidth?: boolean;
   onZoomOut: () => void;
   onZoomIn: () => void;
   onSetScale: (nextScale: number) => void;
@@ -117,6 +119,7 @@ export function TopToolbar({
   totalPages,
   onJumpToPage,
   scale,
+  isFitWidth = false,
   onZoomOut,
   onZoomIn,
   onSetScale,
@@ -207,9 +210,9 @@ export function TopToolbar({
   const themeMeta = THEME_META[theme];
 
   return (
-    <header className="ios-glass-bar h-12 px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20">
+    <header className="ios-glass-bar h-12 px-2.5 xl:px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20 max-lg:overflow-x-auto no-scrollbar">
       {/* Left: Collapse + Brand + Paper switcher + Completed toggle + Remove */}
-      <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onToggleLeft}
@@ -227,13 +230,13 @@ export function TopToolbar({
           type="button"
           onClick={onBackToLibrary}
           title="返回我的论文书架"
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#57606A] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 px-2 xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#57606A] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">书架</span>
+          <span className="hidden xl:inline">书架</span>
         </button>
 
-        <div className="hidden 2xl:flex items-center gap-2 pr-2 border-r border-[#E6E4DD] shrink-0">
+        <div className="hidden min-[1880px]:flex items-center gap-2 pr-2 border-r border-[#E6E4DD] shrink-0">
           <div className="w-6.5 h-6.5 rounded-lg bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309]">
             <BookOpen className="w-3.5 h-3.5" />
           </div>
@@ -249,7 +252,7 @@ export function TopToolbar({
           }}
           disabled={!papers.length}
           aria-label="选择论文"
-          className="ios-input h-8 w-full max-w-[200px] min-w-[72px] shrink px-2.5 text-[12.5px] rounded-xl text-[#1F2328] truncate"
+          className="ios-input h-8 w-[88px] sm:w-[96px] xl:w-[148px] 2xl:w-[180px] shrink-0 px-2.5 text-[12.5px] rounded-xl text-[#1F2328] truncate"
         >
           {!papers.length ? (
             <option value="">暂无论文</option>
@@ -272,7 +275,7 @@ export function TopToolbar({
             disabled={togglingCompleted}
             onClick={onTogglePaperCompleted}
             title={activePaperCompleted ? '点击取消“已读完”标记' : '手动标记为已读完'}
-            className={`ios-press h-8 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition-all disabled:opacity-50 ${
+            className={`ios-press h-8 px-2 2xl:px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition-all disabled:opacity-50 ${
               activePaperCompleted
                 ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
                 : 'bg-[#FAF9F6] border-[#E6E4DD] text-[#57606A] hover:border-[#2E9E5B]/50 hover:text-[#2E9E5B]'
@@ -283,7 +286,7 @@ export function TopToolbar({
             ) : (
               <Circle className="w-3.5 h-3.5" />
             )}
-            <span className="hidden lg:inline">{activePaperCompleted ? '已读完' : '标已读'}</span>
+            <span className="hidden 2xl:inline">{activePaperCompleted ? '已读完' : '标已读'}</span>
           </button>
         )}
 
@@ -421,10 +424,17 @@ export function TopToolbar({
                     setZoomMenuOpen(false);
                     onFitWidth();
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left text-[#1F2328] hover:bg-[#F5F3EE] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between cursor-pointer transition-colors ${
+                    isFitWidth
+                      ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
+                      : 'text-[#1F2328] hover:bg-[#F5F3EE]'
+                  }`}
                 >
-                  <Maximize2 className="w-3 h-3 text-[#D97706]" />
-                  <span>适配宽度</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Maximize2 className="w-3 h-3 text-[#D97706]" />
+                    <span>自动适配宽度</span>
+                  </span>
+                  {isFitWidth && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
                 </button>
               </div>
             )}
@@ -445,11 +455,21 @@ export function TopToolbar({
           <button
             type="button"
             onClick={onFitWidth}
-            title="适配画布宽度"
-            className="h-6.5 px-2 rounded-lg hover:bg-white text-[12px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            title={
+              isFitWidth
+                ? '当前已开启自动适配宽度（窗口或侧栏变化时自动贴合）'
+                : '点击开启自动适配画布宽度 (Ctrl+0)'
+            }
+            className={`h-6.5 px-1.5 2xl:px-2 rounded-lg text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+              isFitWidth
+                ? 'ios-segment-active text-[#B45309] font-semibold'
+                : 'hover:bg-white text-[#1F2328]'
+            }`}
           >
-            <Maximize2 className="w-3 h-3 text-[#57606A]" />
-            <span>适配</span>
+            <Maximize2
+              className={`w-3 h-3 ${isFitWidth ? 'text-[#D97706]' : 'text-[#57606A]'}`}
+            />
+            <span className="hidden 2xl:inline">适配</span>
           </button>
         </div>
 
@@ -457,7 +477,7 @@ export function TopToolbar({
           type="button"
           onClick={onToggleSelectMode}
           title="开启后可在 PDF 页面上拖拽框选图表、公式或段落进行提问"
-          className={`ios-press h-8 px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+          className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer transition-all ${
             selectMode
               ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
               : 'bg-white border-[#D1D5DB] text-[#1F2328] hover:bg-[#F5F3EE]'
@@ -468,7 +488,7 @@ export function TopToolbar({
           ) : (
             <SquareDashedMousePointer className="w-3.5 h-3.5" />
           )}
-          <span>{selectMode ? '框选提问中' : '框选提问'}</span>
+          <span className="hidden xl:inline">{selectMode ? '框选提问中' : '框选提问'}</span>
         </button>
 
         <button
@@ -476,14 +496,14 @@ export function TopToolbar({
           disabled={!activePaperId}
           onClick={onToggleTextBoxMode}
           title="开启后点击 PDF 页面任意空白处即可添加自由文字框批注 (Esc 退出)"
-          className={`ios-press h-8 px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-all ${
+          className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-all ${
             textBoxMode
               ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
               : 'bg-white border-[#D1D5DB] text-[#1F2328] hover:bg-[#F5F3EE]'
           }`}
         >
           <Type className="w-3.5 h-3.5" />
-          <span>{textBoxMode ? '添加文字中' : '添加文字'}</span>
+          <span className="hidden xl:inline">{textBoxMode ? '添加文字中' : '添加文字'}</span>
         </button>
 
         <button
@@ -517,7 +537,7 @@ export function TopToolbar({
         >
           <span
             title="全文翻译视图"
-            className="hidden xl:inline-flex items-center pl-1.5 pr-0.5 text-[#D97706]"
+            className="hidden 2xl:inline-flex items-center pl-1.5 pr-0.5 text-[#D97706]"
           >
             <Languages className="w-3.5 h-3.5" />
           </span>
@@ -530,26 +550,27 @@ export function TopToolbar({
                 disabled={!activePaperId}
                 onClick={() => onChangeTranslationViewMode(opt.key)}
                 title={opt.hint}
-                className={`h-6.5 px-2 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all ${
+                className={`h-6.5 px-1.5 2xl:px-2 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all ${
                   active
                     ? 'ios-segment-active text-[#B45309] font-semibold'
                     : 'text-[#57606A] hover:text-[#1F2328]'
                 }`}
               >
-                {opt.label}
+                <span className="2xl:hidden">{opt.compactLabel}</span>
+                <span className="hidden 2xl:inline">{opt.label}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Right: Theme + Usage + Security + User + Logout + AI Panel Toggle */}
-      <div className="flex-1 min-w-0 flex items-center justify-end gap-1.5">
+      {/* Right: Theme + AI + Usage + Security + User + Logout + AI Panel Toggle */}
+      <div className="flex items-center justify-end gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onCycleTheme}
           title={themeMeta.nextHint}
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           {theme === 'paper' ? (
             <Sun className="w-3.5 h-3.5 text-[#D97706]" />
@@ -558,14 +579,14 @@ export function TopToolbar({
           ) : (
             <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
           )}
-          <span className="hidden xl:inline">{themeMeta.label}</span>
+          <span className="hidden min-[1720px]:inline">{themeMeta.label}</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenAiSettings}
           title="配置个人 LLM API Key 与 MinerU Token"
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 px-2 xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
         >
           <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
           <span className="hidden xl:inline">AI 配置</span>
@@ -582,10 +603,10 @@ export function TopToolbar({
             onClick={onOpenPpt}
             disabled={!activePaperId}
             title="基于当前论文生成汇报 PPT，并管理自进化规则库"
-            className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            className="ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
           >
             <Presentation className="w-3.5 h-3.5 text-[#D97706]" />
-            <span className="hidden xl:inline">PPT</span>
+            <span className="hidden 2xl:inline">PPT</span>
           </button>
         )}
 
@@ -594,10 +615,10 @@ export function TopToolbar({
             type="button"
             onClick={onOpenGuide}
             title="查看使用文档与用户反馈 QQ 群"
-            className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
           >
             <BookOpenText className="w-3.5 h-3.5 text-[#D97706]" />
-            <span className="hidden xl:inline">文档</span>
+            <span className="hidden min-[1720px]:inline">文档</span>
           </button>
         )}
 
@@ -605,24 +626,24 @@ export function TopToolbar({
           type="button"
           onClick={onOpenUsage}
           title="查看个人 AI 用量与 KV-Cache 命中率统计"
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <BarChart3 className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="hidden xl:inline">用量</span>
+          <span className="hidden min-[1720px]:inline">用量</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenSecurity}
           title="修改密码与退出全部设备"
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <Shield className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="hidden xl:inline">安全</span>
+          <span className="hidden min-[1720px]:inline">安全</span>
         </button>
 
         {user?.username && (
-          <div className="hidden 2xl:inline-flex h-8 pl-1 pr-2.5 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] items-center gap-1.5 max-w-[115px] shrink-0">
+          <div className="hidden min-[1880px]:inline-flex h-8 pl-1 pr-2.5 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] items-center gap-1.5 max-w-[115px] shrink-0">
             <span className="w-5.5 h-5.5 rounded-full bg-[#D97706] text-white text-[10.5px] font-semibold flex items-center justify-center shrink-0">
               {userInitial}
             </span>
@@ -635,10 +656,10 @@ export function TopToolbar({
           onClick={onLogout}
           disabled={loggingOut}
           title="退出登录"
-          className="ios-press h-8 px-2.5 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-50 text-[12px] text-[#57606A] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-50 text-[12px] text-[#57606A] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <LogOut className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">{loggingOut ? '退出中' : '退出'}</span>
+          <span className="hidden min-[1720px]:inline">{loggingOut ? '退出中' : '退出'}</span>
         </button>
 
         <button

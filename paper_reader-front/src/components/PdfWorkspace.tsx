@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -24,6 +25,7 @@ import type {
 } from '../types/workbench';
 import { getHighlightColorMeta, mergeBBoxes } from '../utils/highlights';
 import { bindTextLayerSelection } from '../utils/pdfTextSelection';
+import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import { HighlightEditPopover } from './HighlightEditPopover';
 import { PageTextBoxLayer, type DraftTextBoxState } from './PageTextBoxLayer';
 import { PdfSearchBar } from './PdfSearchBar';
@@ -46,7 +48,11 @@ interface PdfWorkspaceProps {
   theme: ReaderTheme;
   onOpenUpload: () => void;
   initialPage?: number;
+  currentPage?: number;
   scale: number;
+  fitWidthMode?: boolean;
+  isResizingLayout?: boolean;
+  onAutoFitScale?: (nextScale: number) => void;
   selectMode: boolean;
   textBoxMode: boolean;
   showAnnotations: boolean;
@@ -142,6 +148,9 @@ interface PageBoxProps {
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
+  renderScale: number;
+  devicePixelRatio: number;
+  isCurrentPage: boolean;
   theme: ReaderTheme;
   isVisible: boolean;
   defaultBaseSize: PageSize;
@@ -337,10 +346,13 @@ function applySearchHighlightsToTextLayer(
   }
 }
 
-function PdfPageView({
+const PdfPageView = memo(function PdfPageView({
   pdfDoc,
   pageNum,
   scale,
+  renderScale,
+  devicePixelRatio,
+  isCurrentPage,
   theme,
   isVisible,
   defaultBaseSize,
@@ -377,26 +389,123 @@ function PdfPageView({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const isCurrentPageRef = useRef(isCurrentPage);
+  const renderedKeyRef = useRef<string | null>(null);
+  isCurrentPageRef.current = isCurrentPage;
   const [baseSize, setBaseSize] = useState<PageSize>(defaultBaseSize);
   const [textLayerReady, setTextLayerReady] = useState(0);
   const [dragRect, setDragRect] = useState<DragRect | null>(null);
 
-  const width = Math.floor(baseSize.width * scale);
-  const height = Math.floor(baseSize.height * scale);
+  const width = Math.round(baseSize.width * scale);
+  const height = Math.round(baseSize.height * scale);
 
   useEffect(() => {
     setBaseSize(defaultBaseSize);
   }, [defaultBaseSize]);
 
+  // 1. Double-buffered canvas rasterization (driven by debounced renderScale & dpr, zero white flash)
   useEffect(() => {
     const canvas = canvasRef.current;
-    const textLayerEl = textLayerRef.current;
 
     if (!isVisible) {
+      renderedKeyRef.current = null;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
       }
+      return;
+    }
+
+    const targetKey = `${pageNum}@${renderScale.toFixed(3)}@${devicePixelRatio.toFixed(3)}`;
+    if (renderedKeyRef.current === targetKey && canvas && canvas.width > 0) {
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+    let staggerTimer: number | null = null;
+
+    const startRender = () => {
+      pdfDoc
+        .getPage(pageNum)
+        .then(async (page) => {
+          if (cancelled) return;
+          const baseVp = page.getViewport({ scale: 1.0 });
+          setBaseSize((prev) =>
+            Math.abs(prev.width - baseVp.width) > 0.5 ||
+            Math.abs(prev.height - baseVp.height) > 0.5
+              ? { width: baseVp.width, height: baseVp.height }
+              : prev
+          );
+
+          const viewport = page.getViewport({ scale: renderScale });
+          const MAX_CANVAS_PIXELS = 16_000_000;
+          // At least 2x supersampling so small 2-column academic fonts stay crisp even in split mode or 1x displays
+          const rawDpr = Math.min(Math.max(devicePixelRatio || 1, 2), 3);
+          const pixelCap = Math.sqrt(
+            MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
+          );
+          const outputScale = Math.max(1, Math.min(rawDpr, pixelCap));
+          const backingW = Math.max(1, Math.round(viewport.width * outputScale));
+          const backingH = Math.max(1, Math.round(viewport.height * outputScale));
+
+          // Render to offscreen canvas first so visible canvas never flashes blank white
+          const offscreen = document.createElement('canvas');
+          offscreen.width = backingW;
+          offscreen.height = backingH;
+          const offCtx = offscreen.getContext('2d');
+          if (!offCtx) return;
+
+          const scaleX = backingW / Math.max(1, viewport.width);
+          const scaleY = backingH / Math.max(1, viewport.height);
+          offCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+          renderTask = page.render({ canvas: offscreen, canvasContext: offCtx, viewport });
+          await renderTask.promise;
+
+          if (cancelled) {
+            offscreen.width = 0;
+            offscreen.height = 0;
+            return;
+          }
+
+          const targetCanvas = canvasRef.current;
+          if (targetCanvas) {
+            targetCanvas.width = backingW;
+            targetCanvas.height = backingH;
+            const targetCtx = targetCanvas.getContext('2d');
+            if (targetCtx) {
+              targetCtx.imageSmoothingEnabled = false;
+              targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+              targetCtx.drawImage(offscreen, 0, 0);
+            }
+            renderedKeyRef.current = targetKey;
+          }
+          offscreen.width = 0;
+          offscreen.height = 0;
+        })
+        .catch(() => {
+          // Cancelled or failed render
+        });
+    };
+
+    // Prioritize current reading page; stagger off-viewport buffer pages without re-triggering on scroll
+    if (isCurrentPageRef.current) {
+      startRender();
+    } else {
+      staggerTimer = window.setTimeout(startRender, 100);
+    }
+
+    return () => {
+      cancelled = true;
+      if (staggerTimer !== null) window.clearTimeout(staggerTimer);
+      renderTask?.cancel();
+    };
+  }, [pdfDoc, pageNum, renderScale, devicePixelRatio, isVisible]);
+
+  // 2. TextLayer built once per visible page (CSS --total-scale-factor handles zoom with zero DOM rebuild)
+  useEffect(() => {
+    const textLayerEl = textLayerRef.current;
+    if (!isVisible) {
       if (textLayerEl) {
         textLayerEl.innerHTML = '';
       }
@@ -404,76 +513,37 @@ function PdfPageView({
     }
 
     let cancelled = false;
-    let renderTask: RenderTask | null = null;
     let textLayerInstance: pdfjsLib.TextLayer | null = null;
     let cleanupSelection: (() => void) | null = null;
 
-    pdfDoc
-      .getPage(pageNum)
-      .then(async (page) => {
-        if (cancelled) return;
-        const baseVp = page.getViewport({ scale: 1.0 });
-        setBaseSize((prev) =>
-          Math.abs(prev.width - baseVp.width) > 0.5 ||
-          Math.abs(prev.height - baseVp.height) > 0.5
-            ? { width: baseVp.width, height: baseVp.height }
-            : prev
-        );
-
-        const viewport = page.getViewport({ scale });
-        const pageW = Math.floor(viewport.width);
-        const pageH = Math.floor(viewport.height);
-
-        const targetCanvas = canvasRef.current;
-        if (!targetCanvas) return;
-        const MAX_CANVAS_PIXELS = 12_000_000;
-        const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
-        const pixelCap = Math.sqrt(
-          MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
-        );
-        const outputScale = Math.max(1, Math.min(rawDpr, pixelCap));
-        targetCanvas.width = Math.floor(viewport.width * outputScale);
-        targetCanvas.height = Math.floor(viewport.height * outputScale);
-        targetCanvas.style.width = `${pageW}px`;
-        targetCanvas.style.height = `${pageH}px`;
-
-        const ctx = targetCanvas.getContext('2d');
-        if (!ctx) return;
-        ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
-        renderTask = page.render({ canvas: targetCanvas, canvasContext: ctx, viewport });
-
-        const [tc] = await Promise.all([
-          getCachedTextContent(pageNum),
-          renderTask.promise,
-        ]);
-
+    Promise.all([pdfDoc.getPage(pageNum), getCachedTextContent(pageNum)])
+      .then(async ([page, tc]) => {
         if (cancelled) return;
         const targetTextEl = textLayerRef.current;
-        if (targetTextEl) {
-          targetTextEl.innerHTML = '';
-          textLayerInstance = new pdfjsLib.TextLayer({
-            textContentSource: tc,
-            container: targetTextEl,
-            viewport,
-          });
-          await textLayerInstance.render();
-          if (!cancelled) {
-            cleanupSelection = bindTextLayerSelection(targetTextEl);
-            setTextLayerReady((v) => v + 1);
-          }
+        if (!targetTextEl) return;
+        const baseVp = page.getViewport({ scale: 1.0 });
+        targetTextEl.innerHTML = '';
+        textLayerInstance = new pdfjsLib.TextLayer({
+          textContentSource: tc,
+          container: targetTextEl,
+          viewport: baseVp,
+        });
+        await textLayerInstance.render();
+        if (!cancelled) {
+          cleanupSelection = bindTextLayerSelection(targetTextEl);
+          setTextLayerReady((v) => v + 1);
         }
       })
       .catch(() => {
-        // Cancelled or failed render
+        // Cancelled or failed text layer render
       });
 
     return () => {
       cancelled = true;
       cleanupSelection?.();
-      renderTask?.cancel();
       textLayerInstance?.cancel();
     };
-  }, [pdfDoc, pageNum, scale, isVisible, getCachedTextContent]);
+  }, [pdfDoc, pageNum, isVisible, getCachedTextContent]);
 
   useEffect(() => {
     const textLayerEl = textLayerRef.current;
@@ -585,7 +655,7 @@ function PdfPageView({
       style={{ width, height, backgroundColor: 'var(--pdf-page-bg)' }}
       className="relative border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
     >
-      <canvas ref={canvasRef} className="block pdf-page-canvas" />
+      <canvas ref={canvasRef} className="block w-full h-full pdf-page-canvas" />
 
       {/* 0. Zotero-style 5-color highlights (stacked above canvas without isolation) */}
       <div className="absolute inset-0 pointer-events-none">
@@ -744,7 +814,7 @@ function PdfPageView({
       </span>
     </div>
   );
-}
+});
 
 function PdfLoadingSkeleton() {
   return (
@@ -780,7 +850,11 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     theme,
     onOpenUpload,
     initialPage = 1,
+    currentPage = 1,
     scale,
+    fitWidthMode = false,
+    isResizingLayout = false,
+    onAutoFitScale,
     selectMode,
     textBoxMode,
     showAnnotations,
@@ -826,12 +900,34 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const textContentInflightRef = useRef<Map<number, Promise<TextContent>>>(new Map());
   const observerRef = useRef<IntersectionObserver | null>(null);
   const progressTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const lastReportedPageRef = useRef<number>(initialPage);
   const restoredForPaperRef = useRef<string | null>(null);
   const lastSavedPageRef = useRef<number>(initialPage);
   const onZoomInRef = useRef(onZoomIn);
   const onZoomOutRef = useRef(onZoomOut);
+  const onAutoFitScaleRef = useRef(onAutoFitScale);
+  const scaleRef = useRef(scale);
+  const prevScaleRef = useRef(scale);
+  const lastWheelZoomAtRef = useRef(0);
+  const lastContainerWidthRef = useRef(0);
   onZoomInRef.current = onZoomIn;
   onZoomOutRef.current = onZoomOut;
+  onAutoFitScaleRef.current = onAutoFitScale;
+  scaleRef.current = scale;
+
+  const devicePixelRatio = useDevicePixelRatio(260);
+  const [renderScale, setRenderScale] = useState(scale);
+
+  // Two-phase zoom: pause rasterization during layout drag, debounce commit after scale settles
+  useEffect(() => {
+    if (isResizingLayout) return;
+    if (Math.abs(scale - renderScale) < 0.005) return;
+    const timer = window.setTimeout(() => {
+      setRenderScale(scale);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [scale, renderScale, isResizingLayout]);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [defaultBaseSize, setDefaultBaseSize] = useState<PageSize>({ width: 595, height: 842 });
@@ -926,21 +1022,95 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     });
   }, []);
 
+  const computeFitWidthScale = useCallback(
+    async (maxAutoScale = 2.2): Promise<number | null> => {
+      if (!pdfDoc || !scrollRef.current) return null;
+      const clientW = scrollRef.current.clientWidth;
+      if (clientW <= 0) return null;
+      const page = await pdfDoc.getPage(1);
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const horizontalPad = clientW < 640 ? 28 : 56;
+      const avail = Math.max(240, clientW - horizontalPad);
+      return Math.max(
+        0.5,
+        Math.min(maxAutoScale, Number((avail / baseVp.width).toFixed(2)))
+      );
+    },
+    [pdfDoc]
+  );
+
   useImperativeHandle(
     ref,
     () => ({
       scrollToPage,
       scrollToHighlight,
-      computeFitWidthScale: async () => {
-        if (!pdfDoc || !scrollRef.current) return null;
-        const page = await pdfDoc.getPage(1);
-        const baseVp = page.getViewport({ scale: 1.0 });
-        const avail = Math.max(360, scrollRef.current.clientWidth - 64);
-        return Math.max(0.5, Math.min(4.0, Number((avail / baseVp.width).toFixed(2))));
-      },
+      computeFitWidthScale: () => computeFitWidthScale(2.2),
     }),
-    [pdfDoc, scrollToPage, scrollToHighlight]
+    [computeFitWidthScale, scrollToPage, scrollToHighlight]
   );
+
+  // Auto-fit PDF width when container resizes (paused during active drag, committed once settled)
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !pdfDoc || !fitWidthMode || isResizingLayout) return;
+
+    let timer: number | null = null;
+    let cancelled = false;
+
+    const scheduleFit = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        void computeFitWidthScale(2.2).then((nextScale) => {
+          if (cancelled || nextScale === null) return;
+          if (Math.abs(nextScale - scaleRef.current) >= 0.02) {
+            onAutoFitScaleRef.current?.(nextScale);
+          }
+        });
+      }, 180);
+    };
+
+    lastContainerWidthRef.current = el.clientWidth;
+    scheduleFit();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        cancelled = true;
+        if (timer !== null) window.clearTimeout(timer);
+      };
+    }
+
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      if (width <= 0) return;
+      if (Math.abs(width - lastContainerWidthRef.current) < 2) return;
+      lastContainerWidthRef.current = width;
+      scheduleFit();
+    });
+    ro.observe(el);
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [pdfDoc, fitWidthMode, isResizingLayout, computeFitWidthScale]);
+
+  // Preserve vertical reading anchor when PDF scale changes
+  useEffect(() => {
+    const prev = prevScaleRef.current;
+    prevScaleRef.current = scale;
+    if (Math.abs(prev - scale) < 0.005) return;
+    const container = scrollRef.current;
+    if (!container || container.scrollHeight <= 0) return;
+    const ratio = scale / Math.max(0.1, prev);
+    const centerY = container.scrollTop + container.clientHeight * 0.5;
+    const nextTop = Math.max(0, centerY * ratio - container.clientHeight * 0.5);
+    const raf = window.requestAnimationFrame(() => {
+      container.scrollTop = nextTop;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [scale]);
 
   // IntersectionObserver for viewport lazy rendering (+/- ~2 pages via 900px rootMargin)
   useEffect(() => {
@@ -983,13 +1153,16 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     };
   }, [pdfDoc]);
 
-  // Ctrl/Cmd + Wheel smooth zoom inside PDF canvas
+  // Ctrl/Cmd + Wheel smooth zoom inside PDF canvas (throttled for trackpad pinch)
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (ev: WheelEvent) => {
       if (!(ev.ctrlKey || ev.metaKey)) return;
       ev.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelZoomAtRef.current < 100) return;
+      lastWheelZoomAtRef.current = now;
       if (ev.deltaY < 0) {
         onZoomInRef.current();
       } else if (ev.deltaY > 0) {
@@ -1237,49 +1410,64 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     [searchMatches, scrollToPage]
   );
 
-  const handleScroll = () => {
-    const container = scrollRef.current;
-    if (!container || !pdfDoc || !paperId) return;
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
+  const handleScroll = () => {
     if (textSelection) {
       setTextSelection(null);
     }
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const container = scrollRef.current;
+      if (!container || !pdfDoc || !paperId) return;
 
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-    let current = 1;
-    let bestVisible = -1;
+      const viewTop = container.scrollTop;
+      const viewBottom = viewTop + container.clientHeight;
+      let current = 1;
+      let bestVisible = -1;
 
-    const sortedPages = Array.from(pageNodesRef.current.entries()).sort((a, b) => a[0] - b[0]);
-    for (const [pageNum, wrap] of sortedPages) {
-      const top = wrap.offsetTop;
-      const bottom = top + wrap.offsetHeight;
-      const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
-      if (overlap > bestVisible) {
-        bestVisible = overlap;
-        current = pageNum;
-      }
-    }
-    if (bestVisible <= 0) {
-      const probe = viewTop + 72;
+      const sortedPages = Array.from(pageNodesRef.current.entries()).sort((a, b) => a[0] - b[0]);
       for (const [pageNum, wrap] of sortedPages) {
-        if (wrap.offsetTop <= probe) {
+        const top = wrap.offsetTop;
+        const bottom = top + wrap.offsetHeight;
+        const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
+        if (overlap > bestVisible) {
+          bestVisible = overlap;
           current = pageNum;
         }
       }
-    }
-    onCurrentPageChange(current);
-
-    if (current !== lastSavedPageRef.current) {
-      if (progressTimerRef.current !== null) {
-        window.clearTimeout(progressTimerRef.current);
+      if (bestVisible <= 0) {
+        const probe = viewTop + 72;
+        for (const [pageNum, wrap] of sortedPages) {
+          if (wrap.offsetTop <= probe) {
+            current = pageNum;
+          }
+        }
       }
-      const targetPaper = paperId;
-      progressTimerRef.current = window.setTimeout(() => {
-        lastSavedPageRef.current = current;
-        onSaveProgress(targetPaper, current);
-      }, 600);
-    }
+
+      if (current !== lastReportedPageRef.current) {
+        lastReportedPageRef.current = current;
+        onCurrentPageChange(current);
+      }
+
+      if (current !== lastSavedPageRef.current) {
+        if (progressTimerRef.current !== null) {
+          window.clearTimeout(progressTimerRef.current);
+        }
+        const targetPaper = paperId;
+        progressTimerRef.current = window.setTimeout(() => {
+          lastSavedPageRef.current = current;
+          onSaveProgress(targetPaper, current);
+        }, 600);
+      }
+    });
   };
 
   const tryOpenClickedHighlight = (ev: ReactMouseEvent<HTMLDivElement>): boolean => {
@@ -1657,6 +1845,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               pdfDoc={pdfDoc}
               pageNum={pageNum}
               scale={scale}
+              renderScale={renderScale}
+              devicePixelRatio={devicePixelRatio}
+              isCurrentPage={pageNum === currentPage}
               theme={theme}
               isVisible={visiblePages.has(pageNum)}
               defaultBaseSize={defaultBaseSize}

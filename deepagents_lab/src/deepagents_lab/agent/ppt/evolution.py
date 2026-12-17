@@ -11,10 +11,10 @@ from typing import Any, Literal
 
 from openai import OpenAI
 
-from ..llm_compat import create_chat_completion_compat
-from .graph import _parse_json_object
-from .ppt_builder import STATIC_CHECK_DIMENSIONS
-from .store import AgentStore
+from ...llm_compat import create_chat_completion_compat
+from ..graph import _parse_json_object
+from .builder import STATIC_CHECK_DIMENSIONS
+from ..store import AgentStore
 
 ExtractorCaller = Callable[[dict[str, Any]], dict[str, Any]]
 ReconcilerCaller = Callable[[dict[str, Any]], dict[str, Any]]

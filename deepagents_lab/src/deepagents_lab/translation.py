@@ -462,6 +462,7 @@ class TranslationStore:
                 (lang,),
             ).fetchone()
             if row is not None and row["content_list_sha256"] == sha256:
+                self._backfill_structured_blocks(lang, document)
                 self.repair_untranslated_blocks(lang)
                 return {
                     "target_lang": row["target_lang"],
@@ -499,7 +500,7 @@ class TranslationStore:
                         status = "skipped"
                     else:
                         status = "pending"
-                elif btype in ("equation", "ref_text"):
+                elif btype in ("equation", "ref_text", "algorithm", "code"):
                     source_text = (block.get("text") or "").strip()
                     translated_text = source_text
                     status = "skipped"
@@ -789,6 +790,90 @@ class TranslationStore:
                 (page_status, page_error, now, target_lang, pdf_page),
             )
         return self.get_page_blocks(target_lang, pdf_page)
+
+    def _backfill_structured_blocks(self, target_lang: str, document: MinerUDocument) -> int:
+        """为旧缓存中缺失原文或被标为待译的 `algorithm`/`code` 块补写原文并设为原样保留（`skipped`）。
+
+        参数：
+            target_lang：目标翻译语种（如 `"zh-CN"`）。
+            document：当前论文的 `MinerUDocument` 实例。
+
+        返回：
+            本次补写或规范化的块数量。
+        """
+        lang = (target_lang or "zh-CN").strip() or "zh-CN"
+        candidates: list[tuple[str, int, str, str]] = []
+        for idx, block in enumerate(document.blocks):
+            btype = str(block.get("type") or "")
+            if btype not in ("algorithm", "code"):
+                continue
+            source_text = (block.get("text") or "").strip()
+            if not source_text:
+                continue
+            img_path = str(block.get("img_path") or "")
+            candidates.append((document.block_id(idx), int(block.get("page_idx", 0)) + 1, source_text, img_path))
+
+        if not candidates:
+            return 0
+
+        with self._lock:
+            existing_rows = self._conn.execute(
+                """
+                SELECT block_id, source_text, translated_text, status
+                FROM translation_blocks
+                WHERE target_lang = ?
+                  AND block_type IN ('algorithm', 'code')
+                """,
+                (lang,),
+            ).fetchall()
+            existing_map = {str(r["block_id"]): r for r in existing_rows}
+            to_update = [
+                (bid, page, src, img_path)
+                for bid, page, src, img_path in candidates
+                if bid in existing_map
+                and (
+                    str(existing_map[bid]["source_text"] or "").strip() != src
+                    or str(existing_map[bid]["translated_text"] or "").strip() != src
+                    or str(existing_map[bid]["status"] or "") != "skipped"
+                )
+            ]
+            if not to_update:
+                return 0
+
+            now = _utc_now()
+            affected_pages = sorted({page for _, page, _, _ in to_update})
+            with self._conn:
+                self._conn.executemany(
+                    """
+                    UPDATE translation_blocks
+                    SET source_text = ?,
+                        translated_text = ?,
+                        img_path = CASE WHEN trim(img_path) = '' THEN ? ELSE img_path END,
+                        status = 'skipped',
+                        updated_at = ?
+                    WHERE target_lang = ? AND block_id = ?
+                    """,
+                    [(src, src, img_path, now, lang, bid) for bid, _, src, img_path in to_update],
+                )
+                for page in affected_pages:
+                    rem = self._conn.execute(
+                        """
+                        SELECT COUNT(1) AS cnt
+                        FROM translation_blocks
+                        WHERE target_lang = ? AND pdf_page = ? AND status IN ('pending', 'failed')
+                        """,
+                        (lang, page),
+                    ).fetchone()
+                    if rem is not None and int(rem["cnt"]) == 0:
+                        self._conn.execute(
+                            """
+                            UPDATE translation_pages
+                            SET status = 'done', error = NULL, updated_at = ?
+                            WHERE target_lang = ? AND pdf_page = ?
+                            """,
+                            (now, lang, page),
+                        )
+            return len(to_update)
 
     def repair_untranslated_blocks(self, target_lang: str) -> int:
         """扫描已标为 `done` 但实际未译出中文的块并复位，同时自愈误判失败的作者/元数据块。
@@ -1411,7 +1496,7 @@ def retry_single_block(
     """
     blk = store.get_block(target_lang, block_id)
     source = (blk.get("source_text") or "").strip()
-    if not source or blk["block_type"] in ("equation", "ref_text"):
+    if not source or blk["block_type"] in ("equation", "ref_text", "algorithm", "code"):
         return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
     if blk["block_type"] == "text" and _is_passthrough_metadata(source):
         updated = store.save_single_block_translation(target_lang, block_id, source, status="skipped")

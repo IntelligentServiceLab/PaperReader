@@ -122,10 +122,10 @@ export function UploadPaperModal({ open, onClose, onPaperReady }: UploadPaperMod
       }}
     >
       <div
-        className="ios-modal-enter w-full max-w-[480px] bg-white overflow-hidden"
+        className="ios-modal-enter w-full max-w-[480px] max-h-[calc(100dvh-2rem)] flex flex-col bg-white overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-7.5 h-7.5 rounded-lg bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309]">
               <FileUp className="w-4 h-4" />
@@ -143,7 +143,7 @@ export function UploadPaperModal({ open, onClose, onPaperReady }: UploadPaperMod
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className="px-3.5 py-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[12.5px] flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />

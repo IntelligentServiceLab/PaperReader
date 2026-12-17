@@ -651,3 +651,44 @@
   font-weight: 600;
   color: var(--text-main);
 }
+
+/* Smooth translation typography scaling linked with workbench zoom */
+.translation-reading-body .markdown-body {
+  font-size: calc(14px * var(--trans-font-scale, 1));
+  line-height: 1.78;
+}
+
+.translation-reading-body h1 {
+  font-size: calc(18px * var(--trans-font-scale, 1));
+}
+
+.translation-reading-body h2 {
+  font-size: calc(16px * var(--trans-font-scale, 1));
+}
+
+.translation-reading-body h3 {
+  font-size: calc(14.5px * var(--trans-font-scale, 1));
+}
+
+.translation-reading-body .translation-table-wrap table {
+  font-size: calc(12.5px * var(--trans-font-scale, 1));
+}
+
+/* High-DPI crispness & utility scrollbar hiding for narrow toolbars */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (-webkit-min-device-pixel-ratio: 1.25), (min-resolution: 1.25dppx) {
+  .ios-glass-bar,
+  .ios-card,
+  .ios-modal-enter {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+}

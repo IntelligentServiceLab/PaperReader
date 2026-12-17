@@ -5,7 +5,7 @@ from typing import Any
 import unittest
 
 from deepagents_lab.agent import AgentStore
-from deepagents_lab.agent.ppt_evolution import (
+from deepagents_lab.agent.ppt.evolution import (
     STANDARD_SCENE_TAGS,
     EvolutionConfig,
     assist_negative_feedback_attribution,

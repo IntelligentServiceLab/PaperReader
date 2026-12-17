@@ -312,7 +312,9 @@ export function WorkbenchPage() {
     activePaperIdRef.current = activePaperId;
   }, [papers, activePaperId]);
 
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => readStoredRightCollapsed());
   const [leftWidth, setLeftWidth] = useState(() =>
     readStoredWidth(LEFT_WIDTH_KEY, DEFAULT_LEFT_WIDTH, 220, 380)
@@ -320,6 +322,11 @@ export function WorkbenchPage() {
   const [rightWidth, setRightWidth] = useState(() =>
     readStoredWidth(RIGHT_WIDTH_KEY, DEFAULT_RIGHT_WIDTH, 340, 560)
   );
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+  const [isResizingLayout, setIsResizingLayout] = useState(false);
+  const prevViewportWidthRef = useRef(viewportWidth);
 
   const [leftTab, setLeftTab] = useState<LeftTabKey>('toc');
   const [toc, setToc] = useState<TocItem[]>([]);
@@ -329,6 +336,7 @@ export function WorkbenchPage() {
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [scale, setScale] = useState(1.25);
+  const [zoomMode, setZoomMode] = useState<'fit-width' | 'manual'>('fit-width');
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectMode, setSelectMode] = useState(false);
@@ -655,12 +663,48 @@ export function WorkbenchPage() {
     []
   );
 
+  // Responsive viewport width tracking (debounced 80ms to avoid per-pixel re-layout during window drag)
+  useEffect(() => {
+    let timer: number | null = null;
+    const onResize = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const nextW = window.innerWidth;
+        const prevW = prevViewportWidthRef.current;
+        prevViewportWidthRef.current = nextW;
+        setViewportWidth(nextW);
+        // Auto-collapse sidebars only when crossing into narrow/high-zoom viewport
+        if (prevW >= 960 && nextW < 960) {
+          setLeftCollapsed(true);
+        }
+        if (prevW >= 1120 && nextW < 1120) {
+          setRightCollapsed(true);
+        }
+      }, 80);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
   const handleZoomIn = useCallback(() => {
+    setZoomMode('manual');
     setScale((s) => stepZoomIn(s));
   }, []);
 
   const handleZoomOut = useCallback(() => {
+    setZoomMode('manual');
     setScale((s) => stepZoomOut(s));
+  }, []);
+
+  const handleFitWidth = useCallback(async () => {
+    setZoomMode('fit-width');
+    const nextScale = await pdfRef.current?.computeFitWidthScale();
+    if (nextScale !== null && nextScale !== undefined) {
+      setScale(nextScale);
+    }
   }, []);
 
   // Global desktop keyboard shortcuts
@@ -703,7 +747,7 @@ export function WorkbenchPage() {
         handleZoomOut();
       } else if (hasModifier && ev.key === '0') {
         ev.preventDefault();
-        setScale(1.25);
+        void handleFitWidth();
       }
     };
 
@@ -721,23 +765,35 @@ export function WorkbenchPage() {
     updateRightCollapsed,
     handleZoomIn,
     handleZoomOut,
+    handleFitWidth,
   ]);
 
   const startResizeLeft = (startClientX: number) => {
     const startW = leftWidth;
+    let rafId = 0;
+    let latestClientX = startClientX;
+    setIsResizingLayout(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(380, Math.max(220, startW + (ev.clientX - startClientX)));
-      setLeftWidth(next);
+      latestClientX = ev.clientX;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const next = Math.min(380, Math.max(220, startW + (latestClientX - startClientX)));
+        setLeftWidth(next);
+      });
     };
     const onUp = (ev: MouseEvent) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (rafId) window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       const finalW = Math.min(380, Math.max(220, startW + (ev.clientX - startClientX)));
+      setLeftWidth(finalW);
+      setIsResizingLayout(false);
       try {
         localStorage.setItem(LEFT_WIDTH_KEY, String(finalW));
       } catch {
@@ -751,19 +807,30 @@ export function WorkbenchPage() {
 
   const startResizeRight = (startClientX: number) => {
     const startW = rightWidth;
+    let rafId = 0;
+    let latestClientX = startClientX;
+    setIsResizingLayout(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(560, Math.max(340, startW - (ev.clientX - startClientX)));
-      setRightWidth(next);
+      latestClientX = ev.clientX;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const next = Math.min(560, Math.max(340, startW - (latestClientX - startClientX)));
+        setRightWidth(next);
+      });
     };
     const onUp = (ev: MouseEvent) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (rafId) window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       const finalW = Math.min(560, Math.max(340, startW - (ev.clientX - startClientX)));
+      setRightWidth(finalW);
+      setIsResizingLayout(false);
       try {
         localStorage.setItem(RIGHT_WIDTH_KEY, String(finalW));
       } catch {
@@ -1340,13 +1407,6 @@ export function WorkbenchPage() {
     );
   };
 
-  const handleFitWidth = async () => {
-    const nextScale = await pdfRef.current?.computeFitWidthScale();
-    if (nextScale !== null && nextScale !== undefined) {
-      setScale(nextScale);
-    }
-  };
-
   const applyTranslationEvent = useCallback(
     (paperId: string, event: TranslationSseEvent) => {
       setTranslation((prev) =>
@@ -1616,6 +1676,9 @@ export function WorkbenchPage() {
     if (totalW <= 0) return;
 
     const startPct = splitLeftPct;
+    let rafId = 0;
+    let latestClientX = startClientX;
+    setIsResizingLayout(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
@@ -1625,14 +1688,22 @@ export function WorkbenchPage() {
     };
 
     const onMove = (ev: MouseEvent) => {
-      setSplitLeftPct(computePct(ev.clientX));
+      latestClientX = ev.clientX;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        setSplitLeftPct(computePct(latestClientX));
+      });
     };
     const onUp = (ev: MouseEvent) => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (rafId) window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       const finalPct = computePct(ev.clientX);
+      setSplitLeftPct(finalPct);
+      setIsResizingLayout(false);
       try {
         localStorage.setItem(TRANSLATION_SPLIT_KEY, String(finalPct));
       } catch {
@@ -1663,6 +1734,26 @@ export function WorkbenchPage() {
     navigate('/login', { replace: true });
   };
 
+  // Dynamically clamp rendered sidebar widths on narrow/high-zoom viewports
+  // while preserving user's stored preferences for wider viewports.
+  const minCenterWidth = translationViewMode === 'split' ? 520 : 380;
+  const rawLeft = leftCollapsed ? 0 : leftWidth;
+  const rawRight = rightCollapsed ? 0 : rightWidth;
+  const sidebarBudget = Math.max(0, viewportWidth - minCenterWidth);
+  let effectiveLeftWidth = rawLeft;
+  let effectiveRightWidth = rawRight;
+  if (rawLeft + rawRight > sidebarBudget && rawLeft + rawRight > 0) {
+    if (rawLeft > 0 && rawRight > 0) {
+      const ratio = sidebarBudget / (rawLeft + rawRight);
+      effectiveLeftWidth = Math.max(180, Math.min(rawLeft, Math.floor(rawLeft * ratio)));
+      effectiveRightWidth = Math.max(260, Math.min(rawRight, Math.floor(rawRight * ratio)));
+    } else if (rawLeft > 0) {
+      effectiveLeftWidth = Math.max(180, Math.min(rawLeft, sidebarBudget));
+    } else if (rawRight > 0) {
+      effectiveRightWidth = Math.max(260, Math.min(rawRight, sidebarBudget));
+    }
+  }
+
   return (
     <div className="workbench-root h-screen w-screen flex flex-col bg-[#F3F1EC] overflow-hidden">
       <TopToolbar
@@ -1683,11 +1774,13 @@ export function WorkbenchPage() {
         totalPages={totalPages}
         onJumpToPage={handleJumpToPage}
         scale={scale}
+        isFitWidth={zoomMode === 'fit-width'}
         onZoomOut={handleZoomOut}
         onZoomIn={handleZoomIn}
-        onSetScale={(nextScale) =>
-          setScale(Math.max(0.5, Math.min(4.0, nextScale)))
-        }
+        onSetScale={(nextScale) => {
+          setZoomMode('manual');
+          setScale(Math.max(0.5, Math.min(4.0, nextScale)));
+        }}
         onFitWidth={() => void handleFitWidth()}
         selectMode={selectMode}
         onToggleSelectMode={() => {
@@ -1738,7 +1831,7 @@ export function WorkbenchPage() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <LeftSidebar
           collapsed={leftCollapsed}
-          width={leftWidth}
+          width={effectiveLeftWidth}
           currentPage={currentPage}
           totalPages={totalPages}
           pdfDoc={pdfDoc}
@@ -1810,7 +1903,11 @@ export function WorkbenchPage() {
               theme={theme}
               onOpenUpload={() => setUploadOpen(true)}
               initialPage={activePaper?.last_page ?? 1}
+              currentPage={currentPage}
               scale={scale}
+              fitWidthMode={zoomMode === 'fit-width' && translationViewMode !== 'only'}
+              isResizingLayout={isResizingLayout}
+              onAutoFitScale={setScale}
               selectMode={selectMode}
               textBoxMode={textBoxMode}
               showAnnotations={showAnnotations}
@@ -1879,6 +1976,7 @@ export function WorkbenchPage() {
               aiConfigLoaded={aiConfigLoaded}
               enablingAi={enablingAi}
               viewMode={translationViewMode}
+              scale={scale}
               totalPages={totalPages}
               currentPage={currentPage}
               translation={translation}
@@ -1940,7 +2038,7 @@ export function WorkbenchPage() {
             />
 
             <RightChatPanel
-              width={rightWidth}
+              width={effectiveRightWidth}
               paperId={activePaperId}
               paperParseStatus={activeParseStatus}
               paperIngestStatus={paperIngestStatus}

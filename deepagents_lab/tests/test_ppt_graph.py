@@ -9,7 +9,7 @@ from PIL import Image
 from pptx import Presentation
 
 from deepagents_lab.agent import AgentStore
-from deepagents_lab.agent.ppt_graph import extract_paper_materials_for_ppt, run_ppt_agent
+from deepagents_lab.agent.ppt.graph import extract_paper_materials_for_ppt, run_ppt_agent
 from deepagents_lab.mineru import MinerUDocument
 from tests._tmp import TempDir
 

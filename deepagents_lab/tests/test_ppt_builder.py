@@ -6,7 +6,7 @@ import unittest
 from PIL import Image
 from pptx import Presentation
 
-from deepagents_lab.agent.ppt_builder import (
+from deepagents_lab.agent.ppt.builder import (
     DeckSpec,
     SlideSpec,
     build_pptx_and_script,

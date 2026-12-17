@@ -1,9 +1,12 @@
 import {
   forwardRef,
+  memo,
+  useCallback,
   useImperativeHandle,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
 } from 'react';
 import DOMPurify from 'dompurify';
@@ -50,6 +53,7 @@ interface PaperTranslationPaneProps {
   aiConfigLoaded?: boolean;
   enablingAi?: boolean;
   viewMode: Exclude<TranslationViewMode, 'off'>;
+  scale?: number;
   totalPages: number;
   currentPage: number;
   translation: PaperTranslationState | null;
@@ -328,6 +332,26 @@ function getBlockCopyText(block: TranslationBlock): string {
   return (block.translated_text || block.source_text || '').trim();
 }
 
+function getEffectivePageStatus(page?: TranslationPage): TranslationPage['status'] {
+  if (!page) return 'idle';
+  if (page.status !== 'error') return page.status;
+  const blocks = page.blocks ?? [];
+  if (blocks.length === 0) return 'error';
+  const hasNonTableFailure = blocks.some(
+    (b) => b.block_type !== 'table' && b.status === 'error'
+  );
+  const hasUntranslatedNonTable = blocks.some(
+    (b) =>
+      b.block_type !== 'table' &&
+      (b.status === 'idle' || b.status === 'pending' || b.status === 'translating')
+  );
+  // 表格可能包含纯数字/公式无法翻译为中文：若本页仅表格标记 error，不视为整页翻译失败
+  if (!hasNonTableFailure && !hasUntranslatedNonTable) {
+    return 'done';
+  }
+  return 'error';
+}
+
 function isRenderableBlock(block: TranslationBlock): boolean {
   const hasTrans = Boolean((block.translated_text || '').trim());
   const hasSrc = Boolean((block.source_text || '').trim());
@@ -351,7 +375,7 @@ function isRenderableBlock(block: TranslationBlock): boolean {
   return true;
 }
 
-function TranslationBlockCard({
+const TranslationBlockCard = memo(function TranslationBlockCard({
   block,
   isActive,
   isRetrying,
@@ -545,19 +569,14 @@ function TranslationBlockCard({
                     content={captionStr}
                     className="text-[12.5px] font-medium text-[var(--text-main)] leading-relaxed"
                   />
-                ) : isBlockFailed ? (
-                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#B91C1C]">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>表格未能成功翻译为中文，请点击「重译」</span>
-                  </span>
-                ) : !block.translated_text?.trim() && hasOriginalSource ? (
+                ) : !block.translated_text?.trim() && !hasAnyTableVisual && hasOriginalSource ? (
                   <span className="text-[12px] italic text-[var(--text-faint)]">
                     （表格待翻译）
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-sub)]">
                     <Table2 className="w-3.5 h-3.5 text-[#D97706]" />
-                    <span>表格译文</span>
+                    <span>{block.translated_text?.trim() ? '表格译文' : '表格'}</span>
                   </span>
                 )}
               </div>
@@ -602,7 +621,7 @@ function TranslationBlockCard({
               </div>
             ) : tableData.originalTableHtml ? (
               <div
-                className="translation-table-wrap opacity-85"
+                className="translation-table-wrap"
                 dangerouslySetInnerHTML={{ __html: tableData.originalTableHtml }}
               />
             ) : block.img_url ? (
@@ -748,13 +767,21 @@ function TranslationBlockCard({
               className="translation-table-wrap opacity-90"
               dangerouslySetInnerHTML={{ __html: originalTableCompareHtml }}
             />
+          ) : block.block_type === 'equation' ? (
+            <MarkdownContent
+              content={formatEquationMarkdown(originalComparisonText)}
+              className="text-[12.5px] leading-relaxed text-[var(--text-sub)] overflow-x-auto"
+            />
           ) : (
-            <div className="whitespace-pre-wrap break-words">{originalComparisonText}</div>
+            <MarkdownContent
+              content={originalComparisonText}
+              className="text-[12.5px] leading-relaxed text-[var(--text-sub)]"
+            />
           )}
         </div>
       )}
 
-      {block.error && (
+      {block.error && block.block_type !== 'table' && (
         <div className="mt-1.5 text-[11.5px] text-[#DC2626] flex items-center gap-1">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span>{block.error}</span>
@@ -762,7 +789,7 @@ function TranslationBlockCard({
       )}
     </div>
   );
-}
+});
 
 function PageSkeleton({ translating }: { translating: boolean }) {
   return (
@@ -801,6 +828,7 @@ export const PaperTranslationPane = forwardRef<
     aiConfigLoaded = false,
     enablingAi = false,
     viewMode,
+    scale = 1.25,
     totalPages,
     currentPage,
     translation,
@@ -824,6 +852,25 @@ export const PaperTranslationPane = forwardRef<
   ref
 ) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const onSelectBlockRef = useRef(onSelectBlock);
+  const onRetryBlockRef = useRef(onRetryBlock);
+  const onPreviewImageRef = useRef(onPreviewImage);
+  onSelectBlockRef.current = onSelectBlock;
+  onRetryBlockRef.current = onRetryBlock;
+  onPreviewImageRef.current = onPreviewImage;
+
+  const stableSelectBlock = useCallback(
+    (block: TranslationBlock) => onSelectBlockRef.current(block),
+    []
+  );
+  const stableRetryBlock = useCallback(
+    (blockId: string) => onRetryBlockRef.current(blockId),
+    []
+  );
+  const stablePreviewImage = useCallback(
+    (blobUrl: string, caption: string) => onPreviewImageRef.current(blobUrl, caption),
+    []
+  );
 
   useImperativeHandle(
     ref,
@@ -910,7 +957,7 @@ export const PaperTranslationPane = forwardRef<
   const translatedPageCount = useMemo(() => {
     let count = 0;
     for (const p of pageMap.values()) {
-      if (p.status === 'done') count += 1;
+      if (getEffectivePageStatus(p) === 'done') count += 1;
     }
     return Math.max(count, translation?.translated_pages ?? 0);
   }, [pageMap, translation?.translated_pages]);
@@ -923,7 +970,10 @@ export const PaperTranslationPane = forwardRef<
   const allPagesDone =
     effectiveTotalPages > 0 &&
     translatedPageCount >= effectiveTotalPages &&
-    Array.from(pageMap.values()).every((p) => p.status !== 'error');
+    Array.from(pageMap.values()).every((p) => getEffectivePageStatus(p) !== 'error');
+
+  // Map PDF scale smoothly to a comfortable reading font scale (0.86x ~ 1.38x)
+  const transFontScale = Math.max(0.86, Math.min(1.38, Number((scale / 1.25).toFixed(2))));
 
   return (
     <section
@@ -932,8 +982,15 @@ export const PaperTranslationPane = forwardRef<
         viewMode === 'split' ? 'border-l border-[var(--border-subtle)]' : ''
       }`}
     >
-      {/* Translation Pane Top Bar */}
-      <div className="h-11 px-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 shrink-0">
+      {/* Main Scrollable Container (Top Bar scrolls naturally with content) */}
+      <div
+        ref={scrollRef}
+        onScroll={handlePaneScroll}
+        style={{ '--trans-font-scale': String(transFontScale) } as CSSProperties}
+        className="translation-reading-body flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bg-canvas)]"
+      >
+        {/* Translation Pane Top Bar (non-sticky) */}
+        <div className="min-h-11 py-1.5 px-3 sm:px-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-main)] shrink-0">
             <Languages className="w-4 h-4 text-[#D97706]" />
@@ -1029,13 +1086,11 @@ export const PaperTranslationPane = forwardRef<
         </div>
       </div>
 
-      {/* Main Scrollable Content */}
+      {/* Main Content Body */}
       <div
-        ref={scrollRef}
-        onScroll={handlePaneScroll}
-        className={`flex-1 overflow-y-auto bg-[var(--bg-canvas)] ${
-          viewMode === 'only' ? 'px-5 sm:px-8 lg:px-10 py-6' : 'px-4 sm:px-6 py-5'
-        }`}
+        className={
+          viewMode === 'only' ? 'px-4 sm:px-8 lg:px-10 py-6' : 'px-3.5 sm:px-6 py-5'
+        }
       >
         {!paperId ? (
           <div className="max-w-[520px] mx-auto mt-10 ios-card p-6 text-center text-[13px] text-[var(--text-sub)]">
@@ -1186,7 +1241,7 @@ export const PaperTranslationPane = forwardRef<
             ) : (
               pageNumbers.map((pageNum) => {
                 const page = pageMap.get(pageNum);
-                const status = page?.status ?? 'idle';
+                const status = getEffectivePageStatus(page);
                 const rawBlocks = page?.blocks ?? [];
                 const visibleBlocks = rawBlocks.filter(isRenderableBlock);
                 const hasTranslatedContent = visibleBlocks.some(
@@ -1269,9 +1324,9 @@ export const PaperTranslationPane = forwardRef<
                             block={block}
                             isActive={activeBlockId === block.block_id}
                             isRetrying={retryingBlockIds.has(block.block_id)}
-                            onSelect={onSelectBlock}
-                            onRetryBlock={onRetryBlock}
-                            onPreviewImage={onPreviewImage}
+                            onSelect={stableSelectBlock}
+                            onRetryBlock={stableRetryBlock}
+                            onPreviewImage={stablePreviewImage}
                           />
                         ))}
                         {status === 'translating' && (
@@ -1300,6 +1355,7 @@ export const PaperTranslationPane = forwardRef<
             )}
           </div>
         )}
+        </div>
       </div>
     </section>
   );

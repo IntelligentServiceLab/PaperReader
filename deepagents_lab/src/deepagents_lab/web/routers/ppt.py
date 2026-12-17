@@ -13,8 +13,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import FileResponse
 from openai import OpenAI
 
-from ...agent.ppt_builder import inspect_pptx_template
-from ...agent.ppt_evolution import (
+from ...agent.ppt.builder import inspect_pptx_template
+from ...agent.ppt.evolution import (
     EvolutionConfig,
     assist_negative_feedback_attribution,
     consolidate_ppt_rules,
@@ -26,7 +26,7 @@ from ...agent.ppt_evolution import (
     propose_rules_from_run,
     record_user_rule_outcome,
 )
-from ...agent.ppt_graph import (
+from ...agent.ppt.graph import (
     make_openai_ppt_planner,
     make_openai_ppt_refiner,
     run_ppt_agent,
