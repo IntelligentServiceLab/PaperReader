@@ -1351,39 +1351,10 @@ export const PaperTranslationPane = forwardRef<
                           </span>
                         )}
                       </div>
-
-                      <div className="flex items-center gap-1.5">
-                        {status === 'error' && (
-                          <button
-                            type="button"
-                            disabled={isFullTranslating || !paperId}
-                            onClick={onTranslateFull}
-                            className="ios-press h-7 px-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] disabled:opacity-50 text-[#B91C1C] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>继续翻译</span>
-                          </button>
-                        )}
-                      </div>
                     </div>
 
                     {/* Page Content */}
-                    {status === 'error' && visibleBlocks.length === 0 ? (
-                      <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-4 py-3.5 flex items-center justify-between gap-3">
-                        <div className="flex items-start gap-2 text-[12.5px] text-[#B91C1C]">
-                          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                          <span>{page?.error || '本页翻译失败，请点击继续翻译重试'}</span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isFullTranslating || !paperId}
-                          onClick={onTranslateFull}
-                          className="ios-press h-7.5 px-3 rounded-lg bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[12px] font-medium shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          继续翻译
-                        </button>
-                      </div>
-                    ) : visibleBlocks.length === 0 ? (
+                    {visibleBlocks.length === 0 ? (
                       <PageSkeleton translating={status === 'translating'} />
                     ) : (
                       <div className="space-y-4">
@@ -1401,19 +1372,6 @@ export const PaperTranslationPane = forwardRef<
                         {status === 'translating' && (
                           <div className="pt-2 border-t border-dashed border-[var(--border-subtle)]">
                             <PageSkeleton translating />
-                          </div>
-                        )}
-                        {status === 'error' && (
-                          <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3.5 py-2.5 flex items-center justify-between gap-3 text-[12px] text-[#B91C1C]">
-                            <span>{page?.error || '本页部分内容翻译失败'}</span>
-                            <button
-                              type="button"
-                              disabled={isFullTranslating || !paperId}
-                              onClick={onTranslateFull}
-                              className="ios-press h-7 px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[11.5px] font-medium shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              继续翻译
-                            </button>
                           </div>
                         )}
                       </div>
