@@ -8,9 +8,11 @@ import {
 interface PaneEdgeHandleProps {
   side: 'left' | 'right';
   collapsed: boolean;
-  /** 鼠标靠近对应侧边时显示，离开后隐藏（不拦截阅读区点击） */
+  /** 是否显示把手：展开态常驻可见，折叠态在收起后短暂锚定停留或悬停边缘时显示 */
   visible: boolean;
   onToggle: () => void;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
   /** 展开动作的提示文案，如「展开左侧栏 (Ctrl+B)」 */
   expandLabel: string;
   /** 折叠动作的提示文案，如「折叠左侧栏 (Ctrl+B)」 */
@@ -19,14 +21,17 @@ interface PaneEdgeHandleProps {
 }
 
 /**
- * 贴在阅读区左右边缘的侧栏折叠把手：默认隐藏，鼠标悬停对应侧边时浮现，
- * 折叠态以琥珀色高亮提示可展开。
+ * 贴在阅读区左右边缘的侧栏折叠把手：
+ * 展开态常驻可见；折叠态在刚收起时短暂高亮停留以建立空间记忆，随后自动淡出，
+ * 鼠标再次靠近边缘时立即浮现。
  */
 export function PaneEdgeHandle({
   side,
   collapsed,
   visible,
   onToggle,
+  onMouseEnter,
+  onMouseLeave,
   expandLabel,
   collapseLabel,
   ariaControlsId,
@@ -45,6 +50,8 @@ export function PaneEdgeHandle({
     <button
       type="button"
       onClick={onToggle}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       title={label}
       aria-label={label}
       aria-expanded={!collapsed}

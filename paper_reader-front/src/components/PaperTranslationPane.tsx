@@ -1147,7 +1147,7 @@ export const PaperTranslationPane = forwardRef<
       {/* Main Content Body */}
       <div
         className={
-          viewMode === 'only' ? 'px-4 sm:px-8 lg:px-10 py-6' : 'px-3.5 sm:px-6 py-5'
+          viewMode === 'only' ? 'px-3 sm:px-5 py-4' : 'px-2.5 sm:px-3.5 py-4'
         }
       >
         {!paperId ? (
@@ -1258,13 +1258,7 @@ export const PaperTranslationPane = forwardRef<
             )}
           </div>
         ) : (
-          <div
-            className={
-              viewMode === 'only'
-                ? 'w-full max-w-[1080px] mx-auto space-y-5'
-                : 'w-full max-w-[760px] mx-auto space-y-5'
-            }
-          >
+          <div className="w-full space-y-4">
             {!llmConfigured && (
               <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-[12.5px] text-[#92400E]">
@@ -1314,7 +1308,7 @@ export const PaperTranslationPane = forwardRef<
                     data-trans-page={pageNum}
                     style={{ backgroundColor: 'var(--pdf-page-bg)' }}
                     className={`rounded-[18px] border shadow-[var(--card-shadow)] transition-colors ${
-                      viewMode === 'only' ? 'px-6 sm:px-9 py-6' : 'px-5 sm:px-6 py-4.5'
+                      viewMode === 'only' ? 'px-6 sm:px-8 py-5' : 'px-4 sm:px-6 py-4.5'
                     } ${
                       isCurrent
                         ? 'border-[#D97706]/45'

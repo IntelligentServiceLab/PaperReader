@@ -354,6 +354,13 @@ export function WorkbenchPage() {
   const [isResizingLayout, setIsResizingLayout] = useState(false);
   const [activeEdge, setActiveEdge] = useState<'left' | 'right' | null>(null);
   const activeEdgeRef = useRef<'left' | 'right' | null>(null);
+  const [leftPeek, setLeftPeek] = useState<boolean>(() => readStoredLeftCollapsed());
+  const [rightPeek, setRightPeek] = useState<boolean>(() => readStoredRightCollapsed());
+  const [hoveredHandle, setHoveredHandle] = useState<'left' | 'right' | null>(null);
+  const leftPeekTimerRef = useRef<number | null>(null);
+  const rightPeekTimerRef = useRef<number | null>(null);
+  const leftCollapsedRef = useRef<boolean>(leftCollapsed);
+  const rightCollapsedRef = useRef<boolean>(rightCollapsed);
   const prevViewportWidthRef = useRef(viewportWidth);
 
   const [leftTab, setLeftTab] = useState<LeftTabKey>(() => readStoredLeftTab());
@@ -676,6 +683,71 @@ export function WorkbenchPage() {
     }
   }, [routePaperId, papers, selectPaper, navigate]);
 
+  const clearEdgePeekTimer = useCallback((side: 'left' | 'right') => {
+    const timerRef = side === 'left' ? leftPeekTimerRef : rightPeekTimerRef;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const clearEdgePeek = useCallback(
+    (side: 'left' | 'right') => {
+      clearEdgePeekTimer(side);
+      if (side === 'left') {
+        setLeftPeek(false);
+      } else {
+        setRightPeek(false);
+      }
+    },
+    [clearEdgePeekTimer]
+  );
+
+  const triggerEdgePeek = useCallback(
+    (side: 'left' | 'right', delayMs = 3000) => {
+      clearEdgePeekTimer(side);
+      if (side === 'left') {
+        setLeftPeek(true);
+        leftPeekTimerRef.current = window.setTimeout(() => {
+          leftPeekTimerRef.current = null;
+          setLeftPeek(false);
+        }, delayMs);
+      } else {
+        setRightPeek(true);
+        rightPeekTimerRef.current = window.setTimeout(() => {
+          rightPeekTimerRef.current = null;
+          setRightPeek(false);
+        }, delayMs);
+      }
+    },
+    [clearEdgePeekTimer]
+  );
+
+  useEffect(() => {
+    leftCollapsedRef.current = leftCollapsed;
+    rightCollapsedRef.current = rightCollapsed;
+  }, [leftCollapsed, rightCollapsed]);
+
+  // 初始进入页面时若侧栏处于折叠态，先停留 3 秒提示位置再平滑淡出
+  useEffect(() => {
+    if (leftCollapsedRef.current) {
+      leftPeekTimerRef.current = window.setTimeout(() => {
+        leftPeekTimerRef.current = null;
+        setLeftPeek(false);
+      }, 3000);
+    }
+    if (rightCollapsedRef.current) {
+      rightPeekTimerRef.current = window.setTimeout(() => {
+        rightPeekTimerRef.current = null;
+        setRightPeek(false);
+      }, 3000);
+    }
+    return () => {
+      clearEdgePeekTimer('left');
+      clearEdgePeekTimer('right');
+    };
+  }, [clearEdgePeekTimer]);
+
   const updateRightCollapsed = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
       setRightCollapsed((prev) => {
@@ -685,10 +757,15 @@ export function WorkbenchPage() {
         } catch {
           // ignore storage errors
         }
+        if (resolved) {
+          triggerEdgePeek('right', 3000);
+        } else {
+          clearEdgePeek('right');
+        }
         return resolved;
       });
     },
-    []
+    [triggerEdgePeek, clearEdgePeek]
   );
 
   // 仅持久化用户手动切换，视口变窄触发的自动折叠不覆盖用户偏好
@@ -701,10 +778,15 @@ export function WorkbenchPage() {
         } catch {
           // ignore storage errors
         }
+        if (resolved) {
+          triggerEdgePeek('left', 3000);
+        } else {
+          clearEdgePeek('left');
+        }
         return resolved;
       });
     },
-    []
+    [triggerEdgePeek, clearEdgePeek]
   );
 
   const handleLeftTabChange = useCallback((tab: LeftTabKey) => {
@@ -729,9 +811,11 @@ export function WorkbenchPage() {
         // Auto-collapse sidebars only when crossing into narrow/high-zoom viewport
         if (prevW >= 960 && nextW < 960) {
           setLeftCollapsed(true);
+          triggerEdgePeek('left', 3000);
         }
         if (prevW >= 1120 && nextW < 1120) {
           setRightCollapsed(true);
+          triggerEdgePeek('right', 3000);
         }
       }, 80);
     };
@@ -740,7 +824,7 @@ export function WorkbenchPage() {
       if (timer !== null) window.clearTimeout(timer);
       window.removeEventListener('resize', onResize);
     };
-  }, []);
+  }, [triggerEdgePeek]);
 
   const handleZoomIn = useCallback(() => {
     setZoomMode('manual');
@@ -1729,29 +1813,44 @@ export function WorkbenchPage() {
     }
   };
 
-  const handleCenterMouseMove = useCallback((ev: ReactMouseEvent<HTMLDivElement>) => {
-    const container = centerSplitAreaRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const x = ev.clientX;
-    let next: 'left' | 'right' | null = null;
-    if (x - rect.left <= EDGE_HOVER_PX) {
-      next = 'left';
-    } else if (rect.right - x <= EDGE_HOVER_PX) {
-      next = 'right';
-    }
-    if (activeEdgeRef.current !== next) {
-      activeEdgeRef.current = next;
-      setActiveEdge(next);
-    }
-  }, []);
+  const handleCenterMouseMove = useCallback(
+    (ev: ReactMouseEvent<HTMLDivElement>) => {
+      const container = centerSplitAreaRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const x = ev.clientX;
+      let next: 'left' | 'right' | null = null;
+      if (x - rect.left <= EDGE_HOVER_PX) {
+        next = 'left';
+      } else if (rect.right - x <= EDGE_HOVER_PX) {
+        next = 'right';
+      }
+      const prev = activeEdgeRef.current;
+      if (prev !== next) {
+        activeEdgeRef.current = next;
+        setActiveEdge(next);
+        if (prev === 'left' && leftCollapsedRef.current) {
+          triggerEdgePeek('left', 600);
+        } else if (prev === 'right' && rightCollapsedRef.current) {
+          triggerEdgePeek('right', 600);
+        }
+      }
+    },
+    [triggerEdgePeek]
+  );
 
   const handleCenterMouseLeave = useCallback(() => {
-    if (activeEdgeRef.current !== null) {
+    const prev = activeEdgeRef.current;
+    if (prev !== null) {
       activeEdgeRef.current = null;
       setActiveEdge(null);
+      if (prev === 'left' && leftCollapsedRef.current) {
+        triggerEdgePeek('left', 600);
+      } else if (prev === 'right' && rightCollapsedRef.current) {
+        triggerEdgePeek('right', 600);
+      }
     }
-  }, []);
+  }, [triggerEdgePeek]);
 
   const startResizeSplit = (startClientX: number) => {
     const container = centerSplitAreaRef.current;
@@ -2101,8 +2200,23 @@ export function WorkbenchPage() {
           <PaneEdgeHandle
             side="left"
             collapsed={leftCollapsed}
-            visible={activeEdge === 'left'}
+            visible={
+              !leftCollapsed ||
+              leftPeek ||
+              activeEdge === 'left' ||
+              hoveredHandle === 'left'
+            }
             onToggle={() => updateLeftCollapsed((v) => !v)}
+            onMouseEnter={() => {
+              setHoveredHandle('left');
+              clearEdgePeekTimer('left');
+            }}
+            onMouseLeave={() => {
+              setHoveredHandle((prev) => (prev === 'left' ? null : prev));
+              if (leftCollapsedRef.current) {
+                triggerEdgePeek('left', 600);
+              }
+            }}
             expandLabel="展开左侧栏 (Ctrl+B)"
             collapseLabel="折叠左侧栏 (Ctrl+B)"
             ariaControlsId="workbench-left-sidebar"
@@ -2110,8 +2224,23 @@ export function WorkbenchPage() {
           <PaneEdgeHandle
             side="right"
             collapsed={rightCollapsed}
-            visible={activeEdge === 'right'}
+            visible={
+              !rightCollapsed ||
+              rightPeek ||
+              activeEdge === 'right' ||
+              hoveredHandle === 'right'
+            }
             onToggle={() => updateRightCollapsed((v) => !v)}
+            onMouseEnter={() => {
+              setHoveredHandle('right');
+              clearEdgePeekTimer('right');
+            }}
+            onMouseLeave={() => {
+              setHoveredHandle((prev) => (prev === 'right' ? null : prev));
+              if (rightCollapsedRef.current) {
+                triggerEdgePeek('right', 600);
+              }
+            }}
             expandLabel="展开右侧 AI 助手 (Ctrl+J)"
             collapseLabel="收起右侧 AI 助手 (Ctrl+J)"
             ariaControlsId="workbench-right-panel"

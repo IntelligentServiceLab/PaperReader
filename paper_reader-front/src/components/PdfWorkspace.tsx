@@ -1023,13 +1023,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   }, []);
 
   const computeFitWidthScale = useCallback(
-    async (maxAutoScale = 2.2): Promise<number | null> => {
+    async (maxAutoScale = 4.0): Promise<number | null> => {
       if (!pdfDoc || !scrollRef.current) return null;
       const clientW = scrollRef.current.clientWidth;
       if (clientW <= 0) return null;
       const page = await pdfDoc.getPage(1);
       const baseVp = page.getViewport({ scale: 1.0 });
-      const horizontalPad = clientW < 640 ? 28 : 56;
+      const horizontalPad = clientW < 640 ? 20 : 28;
       const avail = Math.max(240, clientW - horizontalPad);
       return Math.max(
         0.5,
@@ -1044,7 +1044,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     () => ({
       scrollToPage,
       scrollToHighlight,
-      computeFitWidthScale: () => computeFitWidthScale(2.2),
+      computeFitWidthScale: () => computeFitWidthScale(4.0),
     }),
     [computeFitWidthScale, scrollToPage, scrollToHighlight]
   );
@@ -1061,7 +1061,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         if (cancelled) return;
-        void computeFitWidthScale(2.2).then((nextScale) => {
+        void computeFitWidthScale(4.0).then((nextScale) => {
           if (cancelled || nextScale === null) return;
           if (Math.abs(nextScale - scaleRef.current) >= 0.02) {
             onAutoFitScaleRef.current?.(nextScale);
@@ -1802,7 +1802,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           setSelectedTextBoxId(null);
         }}
         onMouseUp={handleTextMouseUp}
-        className="flex-1 overflow-y-auto overflow-x-auto px-6 py-6 pb-14 flex flex-col items-center gap-5"
+        className="flex-1 overflow-y-auto overflow-x-auto px-2.5 sm:px-3.5 py-4 pb-14 flex flex-col items-center gap-5"
       >
         {!paperId ? (
           hasPapers ? (
