@@ -15,10 +15,6 @@ import {
   LogOut,
   Maximize2,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   Presentation,
   Search,
   Shield,
@@ -60,10 +56,6 @@ interface TopToolbarProps {
   onBackToLibrary: () => void;
   onRemovePaper: (paperId: string) => Promise<void>;
   removingPaper?: boolean;
-  leftCollapsed: boolean;
-  onToggleLeft: () => void;
-  rightCollapsed: boolean;
-  onToggleRight: () => void;
   currentPage: number;
   totalPages: number;
   onJumpToPage: (page: number) => void;
@@ -111,10 +103,6 @@ export function TopToolbar({
   onBackToLibrary,
   onRemovePaper,
   removingPaper = false,
-  leftCollapsed,
-  onToggleLeft,
-  rightCollapsed,
-  onToggleRight,
   currentPage,
   totalPages,
   onJumpToPage,
@@ -211,21 +199,8 @@ export function TopToolbar({
 
   return (
     <header className="ios-glass-bar h-12 px-2.5 xl:px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20 max-lg:overflow-x-auto no-scrollbar">
-      {/* Left: Collapse + Brand + Paper switcher + Completed toggle + Remove */}
+      {/* Left: Back + Brand + Paper switcher + Completed toggle + Remove */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={onToggleLeft}
-          title={leftCollapsed ? '展开左侧栏 (Ctrl+B)' : '折叠左侧栏 (Ctrl+B)'}
-          className="ios-press h-8 w-8 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] flex items-center justify-center text-[#57606A] hover:text-[#1F2328] cursor-pointer shrink-0 transition-colors"
-        >
-          {leftCollapsed ? (
-            <PanelLeftOpen className="w-4 h-4" />
-          ) : (
-            <PanelLeftClose className="w-4 h-4" />
-          )}
-        </button>
-
         <button
           type="button"
           onClick={onBackToLibrary}
@@ -274,6 +249,8 @@ export function TopToolbar({
             type="button"
             disabled={togglingCompleted}
             onClick={onTogglePaperCompleted}
+            aria-pressed={activePaperCompleted}
+            aria-label={activePaperCompleted ? '取消已读完标记' : '标记为已读完'}
             title={activePaperCompleted ? '点击取消“已读完”标记' : '手动标记为已读完'}
             className={`ios-press h-8 px-2 2xl:px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition-all disabled:opacity-50 ${
               activePaperCompleted
@@ -295,6 +272,8 @@ export function TopToolbar({
             type="button"
             disabled={!activePaperId || removingPaper}
             onClick={() => setConfirmRemoveOpen((v) => !v)}
+            aria-expanded={confirmRemoveOpen}
+            aria-label="从我的书架移除当前论文"
             title="从我的书架移除当前论文"
             className="ios-press h-8 w-8 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-40 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-colors"
           >
@@ -365,6 +344,7 @@ export function TopToolbar({
               onClick={startEditPage}
               disabled={totalPages <= 0}
               title="点击输入页码快速跳转"
+              aria-label={`当前第 ${currentPage} 页，共 ${totalPages} 页，点击输入页码跳转`}
               className="h-6.5 px-2 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-default transition-colors"
             >
               第 {totalPages > 0 ? currentPage : '-'} / {totalPages > 0 ? totalPages : '-'} 页
@@ -378,6 +358,7 @@ export function TopToolbar({
             onClick={onZoomOut}
             disabled={scale <= 0.5}
             title="缩小 (Ctrl+-)"
+            aria-label="缩小页面"
             className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -388,6 +369,9 @@ export function TopToolbar({
               type="button"
               onClick={() => setZoomMenuOpen((v) => !v)}
               title="点击选择预设缩放比例（Ctrl+0 重置为 125%）"
+              aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
+              aria-haspopup="menu"
+              aria-expanded={zoomMenuOpen}
               className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[54px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
             >
               <span>{Math.round(scale * 100)}%</span>
@@ -445,6 +429,7 @@ export function TopToolbar({
             onClick={onZoomIn}
             disabled={scale >= 4.0}
             title="放大 (Ctrl+=)"
+            aria-label="放大页面"
             className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -455,6 +440,8 @@ export function TopToolbar({
           <button
             type="button"
             onClick={onFitWidth}
+            aria-pressed={isFitWidth}
+            aria-label="自动适配画布宽度"
             title={
               isFitWidth
                 ? '当前已开启自动适配宽度（窗口或侧栏变化时自动贴合）'
@@ -476,6 +463,8 @@ export function TopToolbar({
         <button
           type="button"
           onClick={onToggleSelectMode}
+          aria-pressed={selectMode}
+          aria-label="框选提问"
           title="开启后可在 PDF 页面上拖拽框选图表、公式或段落进行提问"
           className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer transition-all ${
             selectMode
@@ -495,6 +484,8 @@ export function TopToolbar({
           type="button"
           disabled={!activePaperId}
           onClick={onToggleTextBoxMode}
+          aria-pressed={textBoxMode}
+          aria-label="添加文字批注"
           title="开启后点击 PDF 页面任意空白处即可添加自由文字框批注 (Esc 退出)"
           className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-all ${
             textBoxMode
@@ -509,6 +500,8 @@ export function TopToolbar({
         <button
           type="button"
           onClick={onToggleShowAnnotations}
+          aria-pressed={showAnnotations}
+          aria-label={showAnnotations ? '隐藏画布上的文档标签框' : '显示画布上的文档标签框'}
           title={showAnnotations ? '隐藏画布上的文档标签框' : '显示画布上的文档标签框'}
           className={`ios-press h-8 w-8 rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors ${
             showAnnotations
@@ -523,6 +516,7 @@ export function TopToolbar({
           type="button"
           disabled={!activePaperId}
           onClick={onOpenSearch}
+          aria-label="页内全文搜索"
           title="页内全文搜索 (Ctrl+F)"
           className="ios-press h-8 w-8 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-40 text-[#57606A] hover:text-[#1F2328] inline-flex items-center justify-center cursor-pointer disabled:cursor-default transition-colors"
         >
@@ -549,6 +543,8 @@ export function TopToolbar({
                 type="button"
                 disabled={!activePaperId}
                 onClick={() => onChangeTranslationViewMode(opt.key)}
+                aria-pressed={active}
+                aria-label={`${opt.label}（${opt.hint}）`}
                 title={opt.hint}
                 className={`h-6.5 px-1.5 2xl:px-2 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all ${
                   active
@@ -564,12 +560,13 @@ export function TopToolbar({
         </div>
       </div>
 
-      {/* Right: Theme + AI + Usage + Security + User + Logout + AI Panel Toggle */}
+      {/* Right: Theme + AI + Usage + Security + User + Logout */}
       <div className="flex items-center justify-end gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onCycleTheme}
           title={themeMeta.nextHint}
+          aria-label={`切换阅读主题，当前${themeMeta.label}`}
           className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           {theme === 'paper' ? (
@@ -586,6 +583,7 @@ export function TopToolbar({
           type="button"
           onClick={onOpenAiSettings}
           title="配置个人 LLM API Key 与 MinerU Token"
+          aria-label="AI 配置"
           className="ios-press h-8 px-2 xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
         >
           <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
@@ -603,6 +601,7 @@ export function TopToolbar({
             onClick={onOpenPpt}
             disabled={!activePaperId}
             title="基于当前论文生成汇报 PPT，并管理自进化规则库"
+            aria-label="PPT 工作室"
             className="ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
           >
             <Presentation className="w-3.5 h-3.5 text-[#D97706]" />
@@ -615,6 +614,7 @@ export function TopToolbar({
             type="button"
             onClick={onOpenGuide}
             title="查看使用文档与用户反馈 QQ 群"
+            aria-label="使用文档"
             className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
           >
             <BookOpenText className="w-3.5 h-3.5 text-[#D97706]" />
@@ -626,6 +626,7 @@ export function TopToolbar({
           type="button"
           onClick={onOpenUsage}
           title="查看个人 AI 用量与 KV-Cache 命中率统计"
+          aria-label="AI 用量统计"
           className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <BarChart3 className="w-3.5 h-3.5 text-[#D97706]" />
@@ -636,6 +637,7 @@ export function TopToolbar({
           type="button"
           onClick={onOpenSecurity}
           title="修改密码与退出全部设备"
+          aria-label="账号安全"
           className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <Shield className="w-3.5 h-3.5 text-[#D97706]" />
@@ -656,27 +658,11 @@ export function TopToolbar({
           onClick={onLogout}
           disabled={loggingOut}
           title="退出登录"
+          aria-label="退出登录"
           className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-50 text-[12px] text-[#57606A] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span className="hidden min-[1720px]:inline">{loggingOut ? '退出中' : '退出'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleRight}
-          title={rightCollapsed ? '展开右侧 AI 助手 (Ctrl+J)' : '收起右侧 AI 助手 (Ctrl+J)'}
-          className={`ios-press h-8 w-8 rounded-xl border flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
-            rightCollapsed
-              ? 'border-[#F59E0B]/50 bg-[#FFFBEB] text-[#B45309] hover:bg-[#FEF3C7]'
-              : 'border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[#57606A] hover:text-[#1F2328]'
-          }`}
-        >
-          {rightCollapsed ? (
-            <PanelRightOpen className="w-4 h-4" />
-          ) : (
-            <PanelRightClose className="w-4 h-4" />
-          )}
         </button>
       </div>
     </header>

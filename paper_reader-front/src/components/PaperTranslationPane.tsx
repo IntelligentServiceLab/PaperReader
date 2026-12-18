@@ -334,8 +334,16 @@ function getBlockCopyText(block: TranslationBlock): string {
 
 function getEffectivePageStatus(page?: TranslationPage): TranslationPage['status'] {
   if (!page) return 'idle';
-  if (page.status !== 'error') return page.status;
   const blocks = page.blocks ?? [];
+  if (page.status === 'idle') {
+    if (blocks.length === 0) return 'idle';
+    // 逐块局部翻译会直接写回块状态而不会更新页状态行；全部块完成时推导为已译
+    const hasPending = blocks.some(
+      (b) => b.status !== 'done' && b.status !== 'skipped'
+    );
+    return hasPending ? 'idle' : 'done';
+  }
+  if (page.status !== 'error') return page.status;
   if (blocks.length === 0) return 'error';
   const hasNonTableFailure = blocks.some(
     (b) => b.block_type !== 'table' && b.status === 'error'
@@ -350,6 +358,41 @@ function getEffectivePageStatus(page?: TranslationPage): TranslationPage['status
     return 'done';
   }
   return 'error';
+}
+
+/** 判断块是否已有可展示译文（按块类型取对应译文字段） */
+function blockHasTranslation(block: TranslationBlock): boolean {
+  if (block.block_type === 'image') {
+    return Boolean(
+      (block.translated_caption || block.translated_text || '').trim()
+    );
+  }
+  if (block.block_type === 'table') {
+    return Boolean(
+      (
+        block.translated_html ||
+        block.translated_text ||
+        block.translated_caption ||
+        ''
+      ).trim()
+    );
+  }
+  return Boolean((block.translated_text || '').trim());
+}
+
+/** 后端只对正文类块调用翻译模型，公式/参考文献等原文保留块不提供单块翻译动作 */
+function blockCanTranslate(block: TranslationBlock): boolean {
+  if (
+    block.block_type !== 'title' &&
+    block.block_type !== 'text' &&
+    block.block_type !== 'image' &&
+    block.block_type !== 'table'
+  ) {
+    return false;
+  }
+  return Boolean(
+    (block.source_text || block.source_caption || block.html_body || '').trim()
+  );
 }
 
 function isRenderableBlock(block: TranslationBlock): boolean {
@@ -399,6 +442,10 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
     () => (block.block_type === 'table' ? buildTableRenderData(block) : null),
     [block]
   );
+  const hasTranslation = blockHasTranslation(block);
+  const canTranslate = blockCanTranslate(block);
+  const isBlockFailed = block.status === 'error';
+  const isRetranslate = hasTranslation || isBlockFailed;
 
   const handleCopy = async (e: MouseEvent) => {
     e.stopPropagation();
@@ -460,10 +507,8 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
   const hasOriginalSource = Boolean(
     (block.source_text || block.source_caption || block.html_body || '').trim()
   );
-  const isBlockFailed = block.status === 'error';
 
-  const renderTitle = () => {
-    const translatedTitle = (block.translated_text || '').trim();
+  const renderTranslatedHeading = (content: string, dimmed: boolean) => {
     const level = Math.min(3, Math.max(1, block.text_level ?? 2));
     const headingClass =
       level === 1
@@ -471,6 +516,20 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         : level === 2
           ? 'text-[16px] font-semibold tracking-tight leading-snug text-[var(--text-main)]'
           : 'text-[14.5px] font-semibold leading-snug text-[var(--text-main)]';
+    const inner = (
+      <MarkdownContent
+        content={content}
+        className="[&_p]:m-0 [&_h1]:m-0 [&_h2]:m-0 [&_h3]:m-0 [&_p]:text-inherit [&_p]:font-inherit [&_p]:leading-inherit"
+      />
+    );
+    const cls = dimmed ? `${headingClass} opacity-75` : headingClass;
+    if (level === 1) return <h1 className={cls}>{inner}</h1>;
+    if (level === 2) return <h2 className={cls}>{inner}</h2>;
+    return <h3 className={cls}>{inner}</h3>;
+  };
+
+  const renderTitle = () => {
+    const translatedTitle = (block.translated_text || '').trim();
 
     if (isBlockFailed && !translatedTitle) {
       return (
@@ -481,24 +540,12 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
       );
     }
     if (!translatedTitle) {
-      if (!hasOriginalSource) return null;
-      return (
-        <div className="text-[12.5px] italic text-[var(--text-faint)]">
-          （标题待翻译，请点击右上角「一键翻全篇」）
-        </div>
-      );
+      const sourceTitle = (block.source_text || '').trim();
+      if (!sourceTitle) return null;
+      return renderTranslatedHeading(stripLeadingHeadingHashes(sourceTitle), true);
     }
 
-    const rawTitle = stripLeadingHeadingHashes(translatedTitle);
-    const inner = (
-      <MarkdownContent
-        content={rawTitle}
-        className="[&_p]:m-0 [&_h1]:m-0 [&_h2]:m-0 [&_h3]:m-0 [&_p]:text-inherit [&_p]:font-inherit [&_p]:leading-inherit"
-      />
-    );
-    if (level === 1) return <h1 className={headingClass}>{inner}</h1>;
-    if (level === 2) return <h2 className={headingClass}>{inner}</h2>;
-    return <h3 className={headingClass}>{inner}</h3>;
+    return renderTranslatedHeading(stripLeadingHeadingHashes(translatedTitle), false);
   };
 
   const renderBody = () => {
@@ -541,9 +588,10 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
                 图注未能成功翻译为中文，请点击「重译」重试
               </div>
             ) : hasSourceCaption ? (
-              <div className="text-[12px] italic text-[var(--text-faint)] text-center">
-                （图注待翻译）
-              </div>
+              <MarkdownContent
+                content={(block.source_caption || block.source_text || '').trim()}
+                className="text-[12.5px] text-[var(--text-sub)] leading-relaxed text-center opacity-80"
+              />
             ) : null}
           </div>
         );
@@ -569,9 +617,15 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
                     content={captionStr}
                     className="text-[12.5px] font-medium text-[var(--text-main)] leading-relaxed"
                   />
-                ) : !block.translated_text?.trim() && !hasAnyTableVisual && hasOriginalSource ? (
-                  <span className="text-[12px] italic text-[var(--text-faint)]">
-                    （表格待翻译）
+                ) : !hasTranslation && (block.source_caption || '').trim() ? (
+                  <MarkdownContent
+                    content={(block.source_caption || '').trim()}
+                    className="text-[12.5px] font-medium text-[var(--text-sub)] leading-relaxed opacity-85"
+                  />
+                ) : !hasTranslation ? (
+                  <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-sub)]">
+                    <Table2 className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>原文表格</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-sub)]">
@@ -632,6 +686,11 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
                 caption={captionStr || block.source_caption || `第 ${block.pdf_page} 页表格`}
                 onPreview={onPreviewImage}
               />
+            ) : !hasTranslation && (block.source_text || '').trim() ? (
+              <MarkdownContent
+                content={(block.source_text || '').trim()}
+                className="px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-sub)] leading-relaxed opacity-85"
+              />
             ) : !hasAnyTableVisual ? null : null}
 
             {footnoteStr && !showTableImage && (
@@ -650,16 +709,18 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
           return (
             <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2.5 text-[12.5px] text-[#B91C1C] flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>本段未能成功翻译为中文，请点击右上角「重译」或「一键翻全篇」重试</span>
+              <span>本段未能成功翻译为中文，请点击本段「重译」重试</span>
             </div>
           );
         }
         if (!translatedBody) {
-          if (!hasOriginalSource) return null;
+          const sourceBody = (block.source_text || '').trim();
+          if (!sourceBody) return null;
           return (
-            <div className="text-[12.5px] italic text-[var(--text-faint)]">
-              （待翻译，请点击右上角「一键翻全篇」开始翻译）
-            </div>
+            <MarkdownContent
+              content={sourceBody}
+              className="text-[13.5px] leading-[1.72] text-[var(--text-sub)] opacity-85"
+            />
           );
         }
         return (
@@ -703,7 +764,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
             : 'opacity-0 group-hover/block:opacity-100 focus-within:opacity-100'
         }`}
       >
-        {hasOriginalSource && (
+        {hasTranslation && hasOriginalSource && (
           <button
             type="button"
             onClick={() => setShowOriginal((v) => !v)}
@@ -722,7 +783,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         <button
           type="button"
           onClick={(e) => void handleCopy(e)}
-          title="复制本段译文"
+          title={hasTranslation ? '复制本段译文' : '复制原文'}
           className="h-5.5 px-1.5 rounded-full text-[10.5px] font-medium text-[var(--text-sub)] hover:text-[var(--text-main)] hover:bg-[var(--bg-muted)] inline-flex items-center gap-1 cursor-pointer transition-colors"
         >
           {copied ? (
@@ -738,16 +799,35 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
           )}
         </button>
 
-        <button
-          type="button"
-          disabled={isRetrying}
-          onClick={() => onRetryBlock(block.block_id)}
-          title="重新翻译本块"
-          className="h-5.5 px-1.5 rounded-full text-[10.5px] font-medium text-[var(--text-sub)] hover:text-[#B45309] hover:bg-[#FFFBEB] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
-        >
-          <RotateCcw className={`w-3 h-3 ${isRetrying ? 'animate-spin text-[#D97706]' : ''}`} />
-          <span>{isRetrying ? '重译中' : '重译'}</span>
-        </button>
+        {canTranslate && (
+          <button
+            type="button"
+            disabled={isRetrying}
+            onClick={() => onRetryBlock(block.block_id)}
+            aria-label={isRetranslate ? '重新翻译本块' : '翻译本段'}
+            title={isRetranslate ? '重新翻译本块' : '翻译本段'}
+            className="h-5.5 px-1.5 rounded-full text-[10.5px] font-medium text-[var(--text-sub)] hover:text-[#B45309] hover:bg-[#FFFBEB] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+          >
+            {isRetranslate ? (
+              <RotateCcw
+                className={`w-3 h-3 ${isRetrying ? 'animate-spin text-[#D97706]' : ''}`}
+              />
+            ) : (
+              <Sparkles
+                className={`w-3 h-3 ${isRetrying ? 'animate-pulse text-[#D97706]' : 'text-[#D97706]'}`}
+              />
+            )}
+            <span>
+              {isRetrying
+                ? isRetranslate
+                  ? '重译中'
+                  : '翻译中'
+                : isRetranslate
+                  ? '重译'
+                  : '翻译'}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Block main content */}
@@ -801,9 +881,7 @@ function PageSkeleton({ translating }: { translating: boolean }) {
             <span>正在结合术语表翻译本页结构化内容…</span>
           </>
         ) : (
-          <span className="text-[var(--text-faint)]">
-            尚未翻译，请点击右上角「一键翻全篇」开始翻译整篇论文
-          </span>
+          <span className="text-[var(--text-faint)]">暂无可展示内容</span>
         )}
       </div>
       <div className="space-y-2.5 animate-pulse">
@@ -1211,11 +1289,11 @@ export const PaperTranslationPane = forwardRef<
               <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-[12.5px] text-[#92400E]">
                   <KeyRound className="w-4 h-4 text-[#D97706] shrink-0" />
-                  <span>尚未配置个人 LLM API Key，配置后即可使用一键全文翻译。</span>
+                  <span>尚未配置个人 LLM API Key，配置后即可使用全文翻译与单段翻译。</span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpenAiSettings('请先配置个人 LLM API Key 以使用全文翻译。')}
+                  onClick={() => onOpenAiSettings('请先配置个人 LLM API Key 以使用全文翻译与单段翻译。')}
                   className="ios-press h-7.5 px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12px] font-medium shrink-0 cursor-pointer"
                 >
                   去配置
@@ -1244,8 +1322,9 @@ export const PaperTranslationPane = forwardRef<
                 const status = getEffectivePageStatus(page);
                 const rawBlocks = page?.blocks ?? [];
                 const visibleBlocks = rawBlocks.filter(isRenderableBlock);
+                // 公式/参考文献等原文保留块的 translated_text 等同 source_text，不计入“已译”判断
                 const hasTranslatedContent = visibleBlocks.some(
-                  (b) => Boolean((b.translated_text || '').trim()) || Boolean(b.img_url)
+                  (b) => blockCanTranslate(b) && blockHasTranslation(b)
                 );
                 const isCurrent = pageNum === currentPage;
 
@@ -1278,6 +1357,17 @@ export const PaperTranslationPane = forwardRef<
                           <span className="inline-flex items-center gap-1 text-[11px] text-[#2E9E5B]">
                             <CheckCircle2 className="w-3 h-3" />
                             <span>已译</span>
+                          </span>
+                        )}
+                        {status === 'idle' && (
+                          <span
+                            className={`text-[11px] ${
+                              hasTranslatedContent
+                                ? 'text-[#B45309]'
+                                : 'text-[var(--text-faint)]'
+                            }`}
+                          >
+                            {hasTranslatedContent ? '部分已译' : '待翻译'}
                           </span>
                         )}
                       </div>
@@ -1313,8 +1403,7 @@ export const PaperTranslationPane = forwardRef<
                           继续翻译
                         </button>
                       </div>
-                    ) : visibleBlocks.length === 0 ||
-                      (status === 'idle' && !hasTranslatedContent) ? (
+                    ) : visibleBlocks.length === 0 ? (
                       <PageSkeleton translating={status === 'translating'} />
                     ) : (
                       <div className="space-y-4">

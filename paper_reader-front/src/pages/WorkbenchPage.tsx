@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { AlertCircle, KeyRound, Sparkles, X } from 'lucide-react';
@@ -39,6 +39,7 @@ import {
   PaperTranslationPane,
   type PaperTranslationPaneHandle,
 } from '../components/PaperTranslationPane';
+import { PaneEdgeHandle } from '../components/PaneEdgeHandle';
 import { PdfWorkspace, type PdfWorkspaceHandle } from '../components/PdfWorkspace';
 import { PptStudioModal } from '../components/PptStudioModal';
 import { RightChatPanel } from '../components/RightChatPanel';
@@ -82,11 +83,38 @@ const DEFAULT_LEFT_WIDTH = 272;
 const DEFAULT_RIGHT_WIDTH = 420;
 const LEFT_WIDTH_KEY = 'pr_left_width';
 const RIGHT_WIDTH_KEY = 'pr_right_width';
+const LEFT_COLLAPSED_KEY = 'pr_left_collapsed';
 const RIGHT_COLLAPSED_KEY = 'pr_right_collapsed';
+const LEFT_TAB_KEY = 'pr_left_tab';
 const TRANSLATION_VIEW_KEY = 'pr_translation_view_mode';
 const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
+// 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手
+const EDGE_HOVER_PX = 32;
 const TRANSLATION_LANG = 'zh-CN';
 const ZOOM_STEPS = [0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0];
+
+function readStoredLeftCollapsed(): boolean {
+  try {
+    const raw = localStorage.getItem(LEFT_COLLAPSED_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return typeof window !== 'undefined' ? window.innerWidth < 1024 : false;
+}
+
+function readStoredLeftTab(): LeftTabKey {
+  try {
+    const raw = localStorage.getItem(LEFT_TAB_KEY);
+    if (raw === 'toc' || raw === 'annotations' || raw === 'threads') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'toc';
+}
 
 function readStoredTranslationViewMode(): TranslationViewMode {
   try {
@@ -312,9 +340,7 @@ export function WorkbenchPage() {
     activePaperIdRef.current = activePaperId;
   }, [papers, activePaperId]);
 
-  const [leftCollapsed, setLeftCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
-  );
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => readStoredLeftCollapsed());
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => readStoredRightCollapsed());
   const [leftWidth, setLeftWidth] = useState(() =>
     readStoredWidth(LEFT_WIDTH_KEY, DEFAULT_LEFT_WIDTH, 220, 380)
@@ -326,9 +352,11 @@ export function WorkbenchPage() {
     typeof window !== 'undefined' ? window.innerWidth : 1440
   );
   const [isResizingLayout, setIsResizingLayout] = useState(false);
+  const [activeEdge, setActiveEdge] = useState<'left' | 'right' | null>(null);
+  const activeEdgeRef = useRef<'left' | 'right' | null>(null);
   const prevViewportWidthRef = useRef(viewportWidth);
 
-  const [leftTab, setLeftTab] = useState<LeftTabKey>('toc');
+  const [leftTab, setLeftTab] = useState<LeftTabKey>(() => readStoredLeftTab());
   const [toc, setToc] = useState<TocItem[]>([]);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
   const [highlights, setHighlights] = useState<PdfHighlightItem[]>([]);
@@ -663,6 +691,31 @@ export function WorkbenchPage() {
     []
   );
 
+  // 仅持久化用户手动切换，视口变窄触发的自动折叠不覆盖用户偏好
+  const updateLeftCollapsed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setLeftCollapsed((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        try {
+          localStorage.setItem(LEFT_COLLAPSED_KEY, String(resolved));
+        } catch {
+          // ignore storage errors
+        }
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const handleLeftTabChange = useCallback((tab: LeftTabKey) => {
+    setLeftTab(tab);
+    try {
+      localStorage.setItem(LEFT_TAB_KEY, tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   // Responsive viewport width tracking (debounced 80ms to avoid per-pixel re-layout during window drag)
   useEffect(() => {
     let timer: number | null = null;
@@ -707,20 +760,31 @@ export function WorkbenchPage() {
     }
   }, []);
 
+  // 所有弹窗共用的唯一守卫：全局快捷键与 PdfWorkspace 的 Esc 处理都以此为准
+  const anyModalOpen =
+    uploadOpen ||
+    usageOpen ||
+    guideOpen ||
+    pptOpen ||
+    securityOpen ||
+    aiSettingsOpen ||
+    Boolean(previewImg);
+
   // Global desktop keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       const hasModifier = ev.ctrlKey || ev.metaKey;
-      const modalOpen = uploadOpen || usageOpen || guideOpen || pptOpen || securityOpen || Boolean(previewImg);
 
       if (ev.key === 'Escape') {
-        if (searchOpen && !modalOpen) {
+        if (searchOpen && !anyModalOpen) {
           setSearchOpen(false);
         }
         return;
       }
 
-      if (hasModifier && ev.key.toLowerCase() === 'f' && activePaperId && !modalOpen) {
+      if (anyModalOpen) return;
+
+      if (hasModifier && ev.key.toLowerCase() === 'f' && activePaperId) {
         ev.preventDefault();
         setSearchOpen(true);
         setSearchFocusTrigger((v) => v + 1);
@@ -731,7 +795,7 @@ export function WorkbenchPage() {
 
       if (hasModifier && ev.key.toLowerCase() === 'b') {
         ev.preventDefault();
-        setLeftCollapsed((v) => !v);
+        updateLeftCollapsed((v) => !v);
       } else if (hasModifier && ev.key.toLowerCase() === 'j') {
         ev.preventDefault();
         updateRightCollapsed((v) => !v);
@@ -756,12 +820,8 @@ export function WorkbenchPage() {
   }, [
     activePaperId,
     searchOpen,
-    uploadOpen,
-    usageOpen,
-    guideOpen,
-    pptOpen,
-    securityOpen,
-    previewImg,
+    anyModalOpen,
+    updateLeftCollapsed,
     updateRightCollapsed,
     handleZoomIn,
     handleZoomOut,
@@ -1614,7 +1674,7 @@ export function WorkbenchPage() {
 
   const handleRetryTranslationBlock = async (blockId: string) => {
     if (!activePaperId || retryingBlockIds.has(blockId)) return;
-    if (!requireLlmKey('请先配置个人 LLM API Key，即可重译该段落。')) {
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可翻译该段落。')) {
       return;
     }
     const targetPaperId = activePaperId;
@@ -1640,7 +1700,7 @@ export function WorkbenchPage() {
         return { ...prev, pages: nextPages };
       });
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '重译该块失败');
+      setBannerError(err instanceof Error ? err.message : '翻译该段落失败');
     } finally {
       setRetryingBlockIds((prev) => {
         const next = new Set(prev);
@@ -1668,6 +1728,30 @@ export function WorkbenchPage() {
       pdfRef.current?.scrollToPage(block.pdf_page, true);
     }
   };
+
+  const handleCenterMouseMove = useCallback((ev: ReactMouseEvent<HTMLDivElement>) => {
+    const container = centerSplitAreaRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const x = ev.clientX;
+    let next: 'left' | 'right' | null = null;
+    if (x - rect.left <= EDGE_HOVER_PX) {
+      next = 'left';
+    } else if (rect.right - x <= EDGE_HOVER_PX) {
+      next = 'right';
+    }
+    if (activeEdgeRef.current !== next) {
+      activeEdgeRef.current = next;
+      setActiveEdge(next);
+    }
+  }, []);
+
+  const handleCenterMouseLeave = useCallback(() => {
+    if (activeEdgeRef.current !== null) {
+      activeEdgeRef.current = null;
+      setActiveEdge(null);
+    }
+  }, []);
 
   const startResizeSplit = (startClientX: number) => {
     const container = centerSplitAreaRef.current;
@@ -1766,10 +1850,6 @@ export function WorkbenchPage() {
         onBackToLibrary={() => navigate('/library')}
         onRemovePaper={handleRemovePaper}
         removingPaper={removingPaper}
-        leftCollapsed={leftCollapsed}
-        onToggleLeft={() => setLeftCollapsed((v) => !v)}
-        rightCollapsed={rightCollapsed}
-        onToggleRight={() => updateRightCollapsed((v) => !v)}
         currentPage={currentPage}
         totalPages={totalPages}
         onJumpToPage={handleJumpToPage}
@@ -1836,7 +1916,7 @@ export function WorkbenchPage() {
           totalPages={totalPages}
           pdfDoc={pdfDoc}
           activeTab={leftTab}
-          onTabChange={setLeftTab}
+          onTabChange={handleLeftTabChange}
           toc={toc}
           annotations={annotations}
           highlights={highlights}
@@ -1874,12 +1954,14 @@ export function WorkbenchPage() {
                 // ignore
               }
             }}
-            className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[#D97706]/35 active:bg-[#D97706]/55 transition-colors"
+            className="pane-resizer w-2 shrink-0"
           />
         )}
 
         <div
           ref={centerSplitAreaRef}
+          onMouseMove={handleCenterMouseMove}
+          onMouseLeave={handleCenterMouseLeave}
           className="relative flex-1 min-w-0 flex min-h-0 overflow-hidden"
         >
           <div
@@ -1920,9 +2002,7 @@ export function WorkbenchPage() {
               activeCitationId={activeCitationId}
               highlightVersion={highlightVersion}
               searchOpen={searchOpen}
-              hasOpenModal={
-                uploadOpen || usageOpen || securityOpen || aiSettingsOpen || Boolean(previewImg)
-              }
+              hasOpenModal={anyModalOpen}
               searchFocusTrigger={searchFocusTrigger}
               onCloseSearch={() => setSearchOpen(false)}
               onClearCitation={clearCitationHighlight}
@@ -1962,7 +2042,7 @@ export function WorkbenchPage() {
                   // ignore
                 }
               }}
-              className="w-1.5 shrink-0 cursor-col-resize bg-[var(--border-subtle)] hover:bg-[#D97706]/45 active:bg-[#D97706]/65 transition-colors"
+              className="pane-resizer w-2 shrink-0"
             />
           )}
 
@@ -2017,6 +2097,25 @@ export function WorkbenchPage() {
               )}
             </button>
           )}
+
+          <PaneEdgeHandle
+            side="left"
+            collapsed={leftCollapsed}
+            visible={activeEdge === 'left'}
+            onToggle={() => updateLeftCollapsed((v) => !v)}
+            expandLabel="展开左侧栏 (Ctrl+B)"
+            collapseLabel="折叠左侧栏 (Ctrl+B)"
+            ariaControlsId="workbench-left-sidebar"
+          />
+          <PaneEdgeHandle
+            side="right"
+            collapsed={rightCollapsed}
+            visible={activeEdge === 'right'}
+            onToggle={() => updateRightCollapsed((v) => !v)}
+            expandLabel="展开右侧 AI 助手 (Ctrl+J)"
+            collapseLabel="收起右侧 AI 助手 (Ctrl+J)"
+            ariaControlsId="workbench-right-panel"
+          />
         </div>
 
         {!rightCollapsed && (
@@ -2034,7 +2133,7 @@ export function WorkbenchPage() {
                   // ignore
                 }
               }}
-              className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[#D97706]/35 active:bg-[#D97706]/55 transition-colors"
+              className="pane-resizer w-2 shrink-0"
             />
 
             <RightChatPanel

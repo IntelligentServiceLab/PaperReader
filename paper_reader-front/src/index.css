@@ -19,6 +19,9 @@
     --text-faint: #8C857D;
     --amber-accent: #D97706;
     --amber-deep: #B45309;
+    --amber-tint-bg: #FFFBEB;
+    --amber-tint-bg-hover: #FEF3C7;
+    --amber-ink: #B45309;
     --forest-green: #2E9E5B;
     --pdf-canvas-filter: none;
     --pdf-page-bg: #FFFFFF;
@@ -42,6 +45,9 @@
     --text-faint: #8E7D61;
     --amber-accent: #B45309;
     --amber-deep: #92400E;
+    --amber-tint-bg: #FBF3DF;
+    --amber-tint-bg-hover: #F6E7C5;
+    --amber-ink: #92400E;
     --forest-green: #2E9E5B;
     --pdf-canvas-filter: sepia(0.14) brightness(0.97);
     --pdf-page-bg: #FCF7EA;
@@ -66,6 +72,9 @@
     --text-faint: #707887;
     --amber-accent: #F59E0B;
     --amber-deep: #D97706;
+    --amber-tint-bg: rgba(245, 158, 11, 0.18);
+    --amber-tint-bg-hover: rgba(245, 158, 11, 0.28);
+    --amber-ink: #FCD34D;
     --forest-green: #34D399;
     --pdf-canvas-filter: invert(0.89) hue-rotate(180deg) contrast(0.93);
     --pdf-page-bg: #1B1E26;
@@ -131,6 +140,130 @@
 
 .ios-press:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+/* 贴边侧栏折叠把手：默认隐藏，鼠标靠近侧边时浮现，折叠态琥珀高亮 */
+.edge-handle {
+  position: absolute;
+  top: 50%;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  background-color: var(--glass-bg);
+  color: var(--text-sub);
+  cursor: pointer;
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: 0 4px 14px rgba(28, 25, 23, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition:
+    width 0.16s ease,
+    opacity 0.18s ease,
+    transform 0.18s ease,
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.edge-handle-left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 12px 12px 0;
+  transform: translateY(-50%) translateX(-8px);
+}
+
+.edge-handle-right {
+  /* 右侧留出 8px 给 PDF 滚动条轨道，避免把手挡住滚动条拖动 */
+  right: 8px;
+  border-right: none;
+  border-radius: 12px 0 0 12px;
+  transform: translateY(-50%) translateX(8px);
+}
+
+.edge-handle-visible,
+.edge-handle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%);
+}
+
+.edge-handle:hover {
+  width: 28px;
+  background-color: var(--bg-surface);
+  border-color: var(--amber-accent);
+  color: var(--amber-accent);
+}
+
+.edge-handle:active {
+  transform: translateY(-50%) scale(0.97);
+}
+
+.edge-handle:focus-visible {
+  outline-offset: -2px;
+}
+
+.edge-handle-collapsed {
+  width: 28px;
+  background-color: var(--amber-tint-bg);
+  border-color: var(--amber-accent);
+  color: var(--amber-ink);
+  box-shadow:
+    0 6px 18px rgba(217, 119, 6, 0.22),
+    0 1px 3px rgba(28, 25, 23, 0.08);
+}
+
+.edge-handle-collapsed:hover {
+  width: 32px;
+  background-color: var(--amber-tint-bg-hover);
+  color: var(--amber-ink);
+}
+
+/* 触屏设备没有 hover：保留常显可点击兜底 */
+@media (hover: none), (pointer: coarse) {
+  .edge-handle {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(-50%);
+  }
+}
+
+/* 侧栏分隔条：8px 拖拽热区 + 居中细线，hover 高亮提示可拖拽 */
+.pane-resizer {
+  position: relative;
+  flex-shrink: 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background-color: var(--border-subtle);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer:active::after {
+  background-color: var(--amber-accent);
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.18);
+}
+
+:where(button, a, [role="tab"], summary):focus-visible {
+  outline: 2px solid var(--amber-accent);
+  outline-offset: 2px;
 }
 
 @keyframes iosModalIn {

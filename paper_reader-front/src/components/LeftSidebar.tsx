@@ -26,6 +26,20 @@ export type LeftTabKey = 'toc' | 'annotations' | 'threads';
 type TocSubTab = 'outline' | 'thumbnails';
 type AnnotationFilter = 'all' | 'ai' | 'textbox' | HighlightColor;
 
+const LEFT_TOC_SUBTAB_KEY = 'pr_left_toc_subtab';
+
+function readStoredTocSubTab(): TocSubTab {
+  try {
+    const raw = localStorage.getItem(LEFT_TOC_SUBTAB_KEY);
+    if (raw === 'outline' || raw === 'thumbnails') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'outline';
+}
+
 interface LeftSidebarProps {
   collapsed: boolean;
   width: number;
@@ -186,7 +200,15 @@ export function LeftSidebar({
   onOpenThread,
   onExportNotes,
 }: LeftSidebarProps) {
-  const [tocSubTab, setTocSubTab] = useState<TocSubTab>('outline');
+  const [tocSubTab, setTocSubTab] = useState<TocSubTab>(() => readStoredTocSubTab());
+  const updateTocSubTab = (next: TocSubTab) => {
+    setTocSubTab(next);
+    try {
+      localStorage.setItem(LEFT_TOC_SUBTAB_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [visibleThumbs, setVisibleThumbs] = useState<Set<number>>(() => new Set([1, 2, 3, 4, 5, 6]));
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
   const thumbObserverRef = useRef<IntersectionObserver | null>(null);
@@ -363,14 +385,21 @@ export function LeftSidebar({
 
   return (
     <aside
+      id="workbench-left-sidebar"
       style={{ width }}
       className="shrink-0 bg-white border-r border-[#E6E4DD] flex flex-col min-h-0"
     >
       {/* iOS Segmented Top Tabs */}
       <div className="p-2 border-b border-[#E6E4DD] bg-[#FAF9F6] shrink-0 space-y-2">
-        <div className="ios-segment grid grid-cols-3 p-0.5">
+        <div
+          role="tablist"
+          aria-label="左侧栏视图"
+          className="ios-segment grid grid-cols-3 p-0.5"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'toc'}
             onClick={() => onTabChange('toc')}
             className={`py-1.5 px-1 text-[11.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-all rounded-[9px] ${
               activeTab === 'toc'
@@ -384,6 +413,8 @@ export function LeftSidebar({
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'annotations'}
             onClick={() => onTabChange('annotations')}
             className={`py-1.5 px-1 text-[11.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-all rounded-[9px] ${
               activeTab === 'annotations'
@@ -402,6 +433,8 @@ export function LeftSidebar({
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'threads'}
             onClick={() => onTabChange('threads')}
             className={`py-1.5 px-1 text-[11.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-all rounded-[9px] ${
               activeTab === 'threads'
@@ -421,10 +454,16 @@ export function LeftSidebar({
 
         {/* TOC Sub-tabs: 大纲 | 缩略图 */}
         {activeTab === 'toc' && (
-          <div className="ios-segment grid grid-cols-2 p-0.5">
+          <div
+            role="tablist"
+            aria-label="目录视图"
+            className="ios-segment grid grid-cols-2 p-0.5"
+          >
             <button
               type="button"
-              onClick={() => setTocSubTab('outline')}
+              role="tab"
+              aria-selected={tocSubTab === 'outline'}
+              onClick={() => updateTocSubTab('outline')}
               className={`py-1 px-1 text-[11px] font-medium rounded-[8px] cursor-pointer transition-all ${
                 tocSubTab === 'outline'
                   ? 'ios-segment-active text-[#1F2328]'
@@ -435,7 +474,9 @@ export function LeftSidebar({
             </button>
             <button
               type="button"
-              onClick={() => setTocSubTab('thumbnails')}
+              role="tab"
+              aria-selected={tocSubTab === 'thumbnails'}
+              onClick={() => updateTocSubTab('thumbnails')}
               className={`py-1 px-1 text-[11px] font-medium rounded-[8px] cursor-pointer transition-all ${
                 tocSubTab === 'thumbnails'
                   ? 'ios-segment-active text-[#1F2328]'

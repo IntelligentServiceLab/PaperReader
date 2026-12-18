@@ -364,6 +364,7 @@ export function RightChatPanel({
 
   return (
     <aside
+      id="workbench-right-panel"
       style={{ width }}
       className="shrink-0 bg-white border-l border-[#E6E4DD] flex flex-col min-h-0"
     >
