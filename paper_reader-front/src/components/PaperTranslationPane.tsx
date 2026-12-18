@@ -531,14 +531,6 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
   const renderTitle = () => {
     const translatedTitle = (block.translated_text || '').trim();
 
-    if (isBlockFailed && !translatedTitle) {
-      return (
-        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2 text-[12.5px] text-[#B91C1C] flex items-center gap-1.5">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>标题未能成功翻译为中文，请点击「重译」重试</span>
-        </div>
-      );
-    }
     if (!translatedTitle) {
       const sourceTitle = (block.source_text || '').trim();
       if (!sourceTitle) return null;
@@ -583,10 +575,6 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
                 content={translatedCaption}
                 className="text-[12.5px] text-[var(--text-sub)] leading-relaxed text-center"
               />
-            ) : isBlockFailed && hasSourceCaption ? (
-              <div className="text-[12px] text-[#B91C1C] text-center">
-                图注未能成功翻译为中文，请点击「重译」重试
-              </div>
             ) : hasSourceCaption ? (
               <MarkdownContent
                 content={(block.source_caption || block.source_text || '').trim()}
@@ -705,14 +693,6 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
 
       default: {
         const translatedBody = (block.translated_text || '').trim();
-        if (isBlockFailed && !translatedBody) {
-          return (
-            <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2]/75 px-3 py-2.5 text-[12.5px] text-[#B91C1C] flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>本段未能成功翻译为中文，请点击本段「重译」重试</span>
-            </div>
-          );
-        }
         if (!translatedBody) {
           const sourceBody = (block.source_text || '').trim();
           if (!sourceBody) return null;
