@@ -1,0 +1,172 @@
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { TextContent } from 'pdfjs-dist/types/src/display/api';
+import type {
+  AnnotationItem,
+  BBox,
+  CitationHighlight,
+  HighlightColor,
+  PdfHighlightItem,
+  PendingRegion,
+} from '../../types/workbench';
+import type { DraftTextBoxState } from '../PageTextBoxLayer';
+
+export interface PdfWorkspaceHandle {
+  scrollToPage: (pdfPage: number, smooth?: boolean) => void;
+  scrollToHighlight: (pdfPage: number, bbox?: BBox) => void;
+  computeFitWidthScale: () => Promise<number | null>;
+}
+
+export interface PdfWorkspaceProps {
+  paperId: string | null;
+  hasPapers: boolean;
+  onOpenUpload: () => void;
+  initialPage?: number;
+  currentPage?: number;
+  scale: number;
+  fitWidthMode?: boolean;
+  isResizingLayout?: boolean;
+  onAutoFitScale?: (nextScale: number) => void;
+  selectMode: boolean;
+  textBoxMode: boolean;
+  showAnnotations: boolean;
+  annotations: AnnotationItem[];
+  highlights: PdfHighlightItem[];
+  activeHighlightId?: number | null;
+  activeAnnotationId: string | null;
+  pendingRegion: PendingRegion | null;
+  activeHighlights: CitationHighlight[];
+  activeCitationId: string | null;
+  highlightVersion: number;
+  searchOpen: boolean;
+  hasOpenModal?: boolean;
+  searchFocusTrigger: number;
+  onCloseSearch: () => void;
+  onClearCitation?: () => void;
+  onClearActiveHighlight?: () => void;
+  onFocusCitation?: () => void;
+  onTotalPagesChange: (total: number) => void;
+  onPdfDocChange?: (doc: PDFDocumentProxy | null) => void;
+  onCurrentPageChange: (page: number) => void;
+  onSaveProgress: (paperId: string, page: number) => void;
+  onRegionSelected: (region: PendingRegion) => void;
+  onAskTextSelection: (region: PendingRegion) => void;
+  onTranslateTextSelection: (region: PendingRegion) => void;
+  onCreateHighlight: (payload: {
+    pdf_page: number;
+    rects: BBox[];
+    color: HighlightColor;
+    selected_text: string;
+  }) => Promise<void>;
+  onCreateTextBox: (payload: {
+    pdf_page: number;
+    rects: BBox[];
+    color: HighlightColor;
+    selected_text: string;
+    font_size: number;
+  }) => Promise<void>;
+  onUpdateHighlight: (
+    id: number,
+    payload: {
+      color?: HighlightColor;
+      comment?: string;
+      selected_text?: string;
+      font_size?: number;
+      rects?: BBox[];
+    }
+  ) => Promise<void>;
+  onDeleteHighlight: (id: number) => Promise<void>;
+  onAskHighlight: (highlight: PdfHighlightItem) => void;
+  onExitSelectMode: () => void;
+  onExitTextBoxMode: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onOpenAnnotation: (annotationId: string) => void;
+}
+
+export interface PageBoxProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNum: number;
+  scale: number;
+  renderScale: number;
+  devicePixelRatio: number;
+  isCurrentPage: boolean;
+  isVisible: boolean;
+  defaultBaseSize: PageSize;
+  selectMode: boolean;
+  textBoxMode: boolean;
+  showAnnotations: boolean;
+  annotations: AnnotationItem[];
+  highlights: PdfHighlightItem[];
+  focusedHighlightId: number | null;
+  activeAnnotationId: string | null;
+  pendingRegion: PendingRegion | null;
+  activeHighlights: CitationHighlight[];
+  activeCitationId: string | null;
+  highlightVersion: number;
+  onClearCitation?: () => void;
+  searchQuery: string;
+  activeMatchIndexInPage: number | null;
+  selectedTextBoxId: number | null;
+  editingTextBoxId: number | null;
+  draftTextBox: DraftTextBoxState | null;
+  getCachedTextContent: (pageNum: number) => Promise<TextContent>;
+  onPageMeasured: (pageNum: number, node: HTMLDivElement | null) => void;
+  onRegionSelected: (region: PendingRegion) => void;
+  onOpenAnnotation: (annotationId: string) => void;
+  onDropDraftTextBox: (pageNum: number, x0: number, y0: number) => void;
+  onSelectTextBox: (id: number) => void;
+  onStartEditTextBox: (id: number) => void;
+  onStopEditTextBox: () => void;
+  onCommitDraftTextBox: (payload: {
+    pdf_page: number;
+    rects: BBox[];
+    color: HighlightColor;
+    selected_text: string;
+    font_size: number;
+  }) => Promise<void>;
+  onCancelDraftTextBox: () => void;
+  onUpdateTextBox: (
+    id: number,
+    payload: {
+      color?: HighlightColor;
+      selected_text?: string;
+      font_size?: number;
+      rects?: BBox[];
+    }
+  ) => Promise<void>;
+  onDeleteTextBox: (id: number) => Promise<void>;
+}
+
+export interface DragRect {
+  pageNum: number;
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+  bboxLabel: string;
+}
+
+export interface TextSelectionState {
+  region: PendingRegion;
+  rects: BBox[];
+  left: number;
+  top: number;
+  placeBelow: boolean;
+}
+
+export interface HighlightEditState {
+  highlightId: number;
+  left: number;
+  top: number;
+  placeBelow: boolean;
+}
+
+export interface SearchMatch {
+  pageNum: number;
+  matchIndexInPage: number;
+}
+
+export interface PageSize {
+  width: number;
+  height: number;
+}

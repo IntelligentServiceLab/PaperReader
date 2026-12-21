@@ -1,0 +1,458 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  cancelTranslationApi,
+  fetchPaperTranslationApi,
+  retryTranslationBlockApi,
+  streamTranslateFullApi,
+} from '../../../api/translation';
+import type { PaperTranslationPaneHandle } from '../../../components/PaperTranslationPane';
+import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
+import type {
+  CitationHighlight,
+  PaperTranslationState,
+  TranslationBlock,
+  TranslationSseEvent,
+  TranslationViewMode,
+} from '../../../types/workbench';
+import {
+  TRANSLATION_LANG,
+  TRANSLATION_SPLIT_KEY,
+  TRANSLATION_VIEW_KEY,
+} from '../constants';
+import { readStoredSplitPct, readStoredTranslationViewMode } from '../storage';
+import { reduceTranslationEvent, upsertBlockInList } from '../translationState';
+
+interface UsePaperTranslationOptions {
+  activePaperId: string | null;
+  activePaperIdRef: RefObject<string | null>;
+  activeParseStatus: string;
+  pdfRef: RefObject<PdfWorkspaceHandle | null>;
+  translationPaneRef: RefObject<PaperTranslationPaneHandle | null>;
+  centerSplitAreaRef: RefObject<HTMLDivElement | null>;
+  pdfDoc: PDFDocumentProxy | null;
+  setIsResizingLayout: Dispatch<SetStateAction<boolean>>;
+  updateRightCollapsed: (next: boolean | ((prev: boolean) => boolean)) => void;
+  requireLlmKey: (reason: string) => boolean;
+  setBannerError: Dispatch<SetStateAction<string | null>>;
+  totalPagesRef: RefObject<number>;
+  currentPage: number;
+  setCurrentPage: Dispatch<SetStateAction<number>>;
+  currentPageRef: RefObject<number>;
+  setScale: Dispatch<SetStateAction<number>>;
+  setActiveHighlights: Dispatch<SetStateAction<CitationHighlight[]>>;
+  setActiveCitationId: Dispatch<SetStateAction<string | null>>;
+  setHighlightVersion: Dispatch<SetStateAction<number>>;
+  setActiveTransBlockId: Dispatch<SetStateAction<string | null>>;
+}
+
+/** 全文翻译与中英对照布局：缓存加载、SSE 流式全文翻译、单块重试、分栏拖拽及滚动同步。 */
+export function usePaperTranslation({
+  activePaperId,
+  activePaperIdRef,
+  activeParseStatus,
+  pdfRef,
+  translationPaneRef,
+  centerSplitAreaRef,
+  pdfDoc,
+  setIsResizingLayout,
+  updateRightCollapsed,
+  requireLlmKey,
+  setBannerError,
+  totalPagesRef,
+  currentPage,
+  setCurrentPage,
+  currentPageRef,
+  setScale,
+  setActiveHighlights,
+  setActiveCitationId,
+  setHighlightVersion,
+  setActiveTransBlockId,
+}: UsePaperTranslationOptions) {
+  const [translationViewMode, setTranslationViewMode] = useState<TranslationViewMode>(() =>
+    readStoredTranslationViewMode()
+  );
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(() => readStoredSplitPct());
+  const [syncScroll, setSyncScroll] = useState(true);
+  const [translation, setTranslation] = useState<PaperTranslationState | null>(null);
+  const [translationLoadedForPaperId, setTranslationLoadedForPaperId] = useState<string | null>(null);
+  const [translationLoadingInitial, setTranslationLoadingInitial] = useState(false);
+  const [translationLoadError, setTranslationLoadError] = useState<string | null>(null);
+  const [isFullTranslating, setIsFullTranslating] = useState(false);
+  const [retryingBlockIds, setRetryingBlockIds] = useState<Set<string>>(() => new Set());
+
+  const fetchTransAbortRef = useRef<AbortController | null>(null);
+  const fullTransAbortRef = useRef<AbortController | null>(null);
+  const syncLockUntilRef = useRef<number>(0);
+  const initialSplitFitPaperRef = useRef<string | null>(null);
+
+  const abortTranslationStreams = useCallback(() => {
+    fetchTransAbortRef.current?.abort();
+    fetchTransAbortRef.current = null;
+    fullTransAbortRef.current?.abort();
+    fullTransAbortRef.current = null;
+  }, []);
+
+  const resetTranslationForPaper = useCallback(() => {
+    setTranslation(null);
+    setTranslationLoadedForPaperId(null);
+    setTranslationLoadError(null);
+    setIsFullTranslating(false);
+    setRetryingBlockIds(new Set());
+  }, []);
+
+  const applyTranslationEvent = useCallback(
+    (paperId: string, event: TranslationSseEvent) => {
+      setTranslation((prev) =>
+        reduceTranslationEvent(prev, event, paperId, totalPagesRef.current)
+      );
+    },
+    [totalPagesRef]
+  );
+
+  // Load persisted translation immediately when entering translation view or switching papers
+  useEffect(() => {
+    if (!activePaperId || activeParseStatus !== 'READY' || translationViewMode === 'off') {
+      return;
+    }
+    if (translationLoadedForPaperId === activePaperId) {
+      return;
+    }
+
+    fetchTransAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchTransAbortRef.current = controller;
+    const targetPaperId = activePaperId;
+    setTranslationLoadingInitial(true);
+    setTranslationLoadError(null);
+
+    fetchPaperTranslationApi(targetPaperId, TRANSLATION_LANG, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+        setTranslation(res);
+        setTranslationLoadedForPaperId(targetPaperId);
+        if (currentPageRef.current > 1) {
+          window.requestAnimationFrame(() => {
+            translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+          });
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+        setTranslationLoadError(err instanceof Error ? err.message : '加载译文缓存失败');
+        setTranslationLoadedForPaperId(targetPaperId);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && activePaperIdRef.current === targetPaperId) {
+          setTranslationLoadingInitial(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    activePaperId,
+    activeParseStatus,
+    translationViewMode,
+    translationLoadedForPaperId,
+    activePaperIdRef,
+    currentPageRef,
+    translationPaneRef,
+  ]);
+
+  // Fit PDF width or collapse AI panel cleanly on initial load when page refreshes in split / only mode
+  useEffect(() => {
+    if (
+      translationViewMode === 'off' ||
+      !activePaperId ||
+      !pdfDoc ||
+      initialSplitFitPaperRef.current === activePaperId
+    ) {
+      return;
+    }
+    initialSplitFitPaperRef.current = activePaperId;
+    updateRightCollapsed(true);
+    if (translationViewMode === 'split') {
+      const timer = window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+      }, 80);
+      return () => window.clearTimeout(timer);
+    }
+  }, [translationViewMode, activePaperId, pdfDoc, pdfRef, updateRightCollapsed, setScale]);
+
+  // Left -> Right synchronized smooth scroll with 450ms lock
+  useEffect(() => {
+    if (!syncScroll || translationViewMode !== 'split' || !activePaperId) return;
+    if (Date.now() < syncLockUntilRef.current) return;
+    syncLockUntilRef.current = Date.now() + 450;
+    translationPaneRef.current?.scrollToPage(currentPage, true);
+  }, [currentPage, syncScroll, translationViewMode, activePaperId, translationPaneRef]);
+
+  const handleJumpToPage = useCallback(
+    (page: number) => {
+      if (translationViewMode === 'only') {
+        setCurrentPage(page);
+        currentPageRef.current = page;
+        translationPaneRef.current?.scrollToPage(page, true);
+        return;
+      }
+      pdfRef.current?.scrollToPage(page, true);
+    },
+    [translationViewMode, setCurrentPage, currentPageRef, translationPaneRef, pdfRef]
+  );
+
+  const handleChangeTranslationViewMode = (nextMode: TranslationViewMode) => {
+    if (nextMode === translationViewMode) return;
+    const prevMode = translationViewMode;
+    setTranslationViewMode(nextMode);
+    try {
+      localStorage.setItem(TRANSLATION_VIEW_KEY, nextMode);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (nextMode === 'only') {
+      updateRightCollapsed(true);
+      window.setTimeout(() => {
+        translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+      }, 70);
+      return;
+    }
+
+    if (nextMode === 'split') {
+      if (activePaperId) {
+        initialSplitFitPaperRef.current = activePaperId;
+      }
+      updateRightCollapsed(true);
+      syncLockUntilRef.current = Date.now() + 700;
+      window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+        if (prevMode === 'only') {
+          pdfRef.current?.scrollToPage(currentPageRef.current, false);
+        }
+        if (syncScroll) {
+          translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
+        }
+      }, 70);
+      return;
+    }
+
+    if (nextMode === 'off' && prevMode === 'only') {
+      window.setTimeout(() => {
+        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
+          if (nextScale !== null && nextScale !== undefined) {
+            setScale(nextScale);
+          }
+        });
+        pdfRef.current?.scrollToPage(currentPageRef.current, false);
+      }, 70);
+    }
+  };
+
+  const handleTranslateFull = async () => {
+    if (!activePaperId || isFullTranslating) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可使用一键全文翻译。')) {
+      return;
+    }
+
+    const targetPaperId = activePaperId;
+    fullTransAbortRef.current?.abort();
+    const controller = new AbortController();
+    fullTransAbortRef.current = controller;
+    setIsFullTranslating(true);
+    setTranslationLoadError(null);
+
+    try {
+      await streamTranslateFullApi(
+        targetPaperId,
+        TRANSLATION_LANG,
+        (evt) => {
+          if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
+          applyTranslationEvent(targetPaperId, evt);
+        },
+        controller.signal
+      );
+    } catch (err) {
+      if (!controller.signal.aborted && activePaperIdRef.current === targetPaperId) {
+        setTranslationLoadError(err instanceof Error ? err.message : '全篇翻译中断，请稍后重试');
+      }
+    } finally {
+      if (fullTransAbortRef.current === controller) {
+        fullTransAbortRef.current = null;
+      }
+      if (activePaperIdRef.current === targetPaperId) {
+        setIsFullTranslating(false);
+        setTranslation((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            pages: prev.pages.map((p) =>
+              p.status === 'translating' ? { ...p, status: 'idle' } : p
+            ),
+          };
+        });
+      }
+    }
+  };
+
+  const handleStopFull = () => {
+    if (!activePaperId) return;
+    fullTransAbortRef.current?.abort();
+    fullTransAbortRef.current = null;
+    setIsFullTranslating(false);
+    void cancelTranslationApi(activePaperId, TRANSLATION_LANG).catch(() => {
+      // ignore silent cancel errors
+    });
+  };
+
+  const handleRetryTranslationBlock = async (blockId: string) => {
+    if (!activePaperId || retryingBlockIds.has(blockId)) return;
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可翻译该段落。')) {
+      return;
+    }
+    const targetPaperId = activePaperId;
+    setRetryingBlockIds((prev) => new Set(prev).add(blockId));
+    try {
+      const updatedBlock = await retryTranslationBlockApi(
+        targetPaperId,
+        blockId,
+        TRANSLATION_LANG
+      );
+      if (activePaperIdRef.current !== targetPaperId) return;
+      setTranslation((prev) => {
+        if (!prev) return prev;
+        const nextPages = prev.pages.map((p) => {
+          if (p.pdf_page !== updatedBlock.pdf_page && !p.blocks.some((b) => b.block_id === blockId)) {
+            return p;
+          }
+          return {
+            ...p,
+            blocks: upsertBlockInList(p.blocks, updatedBlock),
+          };
+        });
+        return { ...prev, pages: nextPages };
+      });
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '翻译该段落失败');
+    } finally {
+      setRetryingBlockIds((prev) => {
+        const next = new Set(prev);
+        next.delete(blockId);
+        return next;
+      });
+    }
+  };
+
+  const handleSelectTranslationBlock = (block: TranslationBlock) => {
+    syncLockUntilRef.current = Date.now() + 900;
+    setActiveTransBlockId(block.block_id);
+    if (block.bbox && block.bbox.length === 4) {
+      setActiveHighlights([
+        {
+          pdf_page: block.pdf_page,
+          bbox: block.bbox,
+          kind: block.block_type,
+        },
+      ]);
+      setActiveCitationId(null);
+      setHighlightVersion((v) => v + 1);
+      pdfRef.current?.scrollToHighlight(block.pdf_page, block.bbox);
+    } else if (block.pdf_page) {
+      pdfRef.current?.scrollToPage(block.pdf_page, true);
+    }
+  };
+
+  const startResizeSplit = (startClientX: number) => {
+    const container = centerSplitAreaRef.current;
+    if (!container) return;
+    const totalW = container.getBoundingClientRect().width;
+    if (totalW <= 0) return;
+
+    const startPct = splitLeftPct;
+    let rafId = 0;
+    let latestClientX = startClientX;
+    setIsResizingLayout(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const computePct = (clientX: number) => {
+      const deltaPct = ((clientX - startClientX) / totalW) * 100;
+      return Math.min(70, Math.max(30, Math.round((startPct + deltaPct) * 10) / 10));
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      latestClientX = ev.clientX;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        setSplitLeftPct(computePct(latestClientX));
+      });
+    };
+    const onUp = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      const finalPct = computePct(ev.clientX);
+      setSplitLeftPct(finalPct);
+      setIsResizingLayout(false);
+      try {
+        localStorage.setItem(TRANSLATION_SPLIT_KEY, String(finalPct));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const resetSplitLeftPct = () => {
+    setSplitLeftPct(50);
+    try {
+      localStorage.setItem(TRANSLATION_SPLIT_KEY, '50');
+    } catch {
+      // ignore
+    }
+  };
+
+  return {
+    translationViewMode,
+    splitLeftPct,
+    syncScroll,
+    setSyncScroll: setSyncScroll as Dispatch<SetStateAction<boolean>>,
+    translation,
+    translationLoadingInitial,
+    translationLoadError,
+    isFullTranslating,
+    retryingBlockIds,
+    abortTranslationStreams,
+    resetTranslationForPaper,
+    handleJumpToPage,
+    handleChangeTranslationViewMode,
+    handleTranslateFull,
+    handleStopFull,
+    handleRetryTranslationBlock,
+    handleSelectTranslationBlock,
+    startResizeSplit,
+    resetSplitLeftPct,
+  };
+}

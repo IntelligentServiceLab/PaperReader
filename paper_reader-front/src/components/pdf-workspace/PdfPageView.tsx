@@ -1,0 +1,485 @@
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import type { RenderTask } from 'pdfjs-dist';
+import { X } from 'lucide-react';
+import { getHighlightColorMeta } from '../../utils/highlights';
+import { bindTextLayerSelection } from '../../utils/pdfTextSelection';
+import { PageTextBoxLayer } from '../PageTextBoxLayer';
+import { bboxToStyle } from './geometry';
+import { pdfjsLib } from './pdfjs';
+import { applySearchHighlightsToTextLayer } from './textLayerSearch';
+import type { DragRect, PageBoxProps, PageSize } from './types';
+
+export const PdfPageView = memo(function PdfPageView({
+  pdfDoc,
+  pageNum,
+  scale,
+  renderScale,
+  devicePixelRatio,
+  isCurrentPage,
+  isVisible,
+  defaultBaseSize,
+  selectMode,
+  textBoxMode,
+  showAnnotations,
+  annotations,
+  highlights,
+  focusedHighlightId,
+  activeAnnotationId,
+  pendingRegion,
+  activeHighlights,
+  activeCitationId,
+  highlightVersion,
+  onClearCitation,
+  searchQuery,
+  activeMatchIndexInPage,
+  selectedTextBoxId,
+  editingTextBoxId,
+  draftTextBox,
+  getCachedTextContent,
+  onPageMeasured,
+  onRegionSelected,
+  onOpenAnnotation,
+  onDropDraftTextBox,
+  onSelectTextBox,
+  onStartEditTextBox,
+  onStopEditTextBox,
+  onCommitDraftTextBox,
+  onCancelDraftTextBox,
+  onUpdateTextBox,
+  onDeleteTextBox,
+}: PageBoxProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const isCurrentPageRef = useRef(isCurrentPage);
+  const renderedKeyRef = useRef<string | null>(null);
+  isCurrentPageRef.current = isCurrentPage;
+  const [baseSize, setBaseSize] = useState<PageSize>(defaultBaseSize);
+  const [textLayerReady, setTextLayerReady] = useState(0);
+  const [dragRect, setDragRect] = useState<DragRect | null>(null);
+
+  const width = Math.round(baseSize.width * scale);
+  const height = Math.round(baseSize.height * scale);
+
+  useEffect(() => {
+    setBaseSize(defaultBaseSize);
+  }, [defaultBaseSize]);
+
+  // 1. Double-buffered canvas rasterization (driven by debounced renderScale & dpr, zero white flash)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+
+    if (!isVisible) {
+      renderedKeyRef.current = null;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
+
+    const targetKey = `${pageNum}@${renderScale.toFixed(3)}@${devicePixelRatio.toFixed(3)}`;
+    if (renderedKeyRef.current === targetKey && canvas && canvas.width > 0) {
+      return;
+    }
+
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+    let staggerTimer: number | null = null;
+
+    const startRender = () => {
+      pdfDoc
+        .getPage(pageNum)
+        .then(async (page) => {
+          if (cancelled) return;
+          const baseVp = page.getViewport({ scale: 1.0 });
+          setBaseSize((prev) =>
+            Math.abs(prev.width - baseVp.width) > 0.5 ||
+            Math.abs(prev.height - baseVp.height) > 0.5
+              ? { width: baseVp.width, height: baseVp.height }
+              : prev
+          );
+
+          const viewport = page.getViewport({ scale: renderScale });
+          const MAX_CANVAS_PIXELS = 16_000_000;
+          // At least 2x supersampling so small 2-column academic fonts stay crisp even in split mode or 1x displays
+          const rawDpr = Math.min(Math.max(devicePixelRatio || 1, 2), 3);
+          const pixelCap = Math.sqrt(
+            MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
+          );
+          const outputScale = Math.max(1, Math.min(rawDpr, pixelCap));
+          const backingW = Math.max(1, Math.round(viewport.width * outputScale));
+          const backingH = Math.max(1, Math.round(viewport.height * outputScale));
+
+          // Render to offscreen canvas first so visible canvas never flashes blank white
+          const offscreen = document.createElement('canvas');
+          offscreen.width = backingW;
+          offscreen.height = backingH;
+          const offCtx = offscreen.getContext('2d');
+          if (!offCtx) return;
+
+          const scaleX = backingW / Math.max(1, viewport.width);
+          const scaleY = backingH / Math.max(1, viewport.height);
+          offCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+          renderTask = page.render({ canvas: offscreen, canvasContext: offCtx, viewport });
+          await renderTask.promise;
+
+          if (cancelled) {
+            offscreen.width = 0;
+            offscreen.height = 0;
+            return;
+          }
+
+          const targetCanvas = canvasRef.current;
+          if (targetCanvas) {
+            targetCanvas.width = backingW;
+            targetCanvas.height = backingH;
+            const targetCtx = targetCanvas.getContext('2d');
+            if (targetCtx) {
+              targetCtx.imageSmoothingEnabled = false;
+              targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+              targetCtx.drawImage(offscreen, 0, 0);
+            }
+            renderedKeyRef.current = targetKey;
+          }
+          offscreen.width = 0;
+          offscreen.height = 0;
+        })
+        .catch(() => {
+          // Cancelled or failed render
+        });
+    };
+
+    // Prioritize current reading page; stagger off-viewport buffer pages without re-triggering on scroll
+    if (isCurrentPageRef.current) {
+      startRender();
+    } else {
+      staggerTimer = window.setTimeout(startRender, 100);
+    }
+
+    return () => {
+      cancelled = true;
+      if (staggerTimer !== null) window.clearTimeout(staggerTimer);
+      renderTask?.cancel();
+    };
+  }, [pdfDoc, pageNum, renderScale, devicePixelRatio, isVisible]);
+
+  // 2. TextLayer built once per visible page (CSS --total-scale-factor handles zoom with zero DOM rebuild)
+  useEffect(() => {
+    const textLayerEl = textLayerRef.current;
+    if (!isVisible) {
+      if (textLayerEl) {
+        textLayerEl.innerHTML = '';
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let textLayerInstance: pdfjsLib.TextLayer | null = null;
+    let cleanupSelection: (() => void) | null = null;
+
+    Promise.all([pdfDoc.getPage(pageNum), getCachedTextContent(pageNum)])
+      .then(async ([page, tc]) => {
+        if (cancelled) return;
+        const targetTextEl = textLayerRef.current;
+        if (!targetTextEl) return;
+        const baseVp = page.getViewport({ scale: 1.0 });
+        targetTextEl.innerHTML = '';
+        textLayerInstance = new pdfjsLib.TextLayer({
+          textContentSource: tc,
+          container: targetTextEl,
+          viewport: baseVp,
+        });
+        await textLayerInstance.render();
+        if (!cancelled) {
+          cleanupSelection = bindTextLayerSelection(targetTextEl);
+          setTextLayerReady((v) => v + 1);
+        }
+      })
+      .catch(() => {
+        // Cancelled or failed text layer render
+      });
+
+    return () => {
+      cancelled = true;
+      cleanupSelection?.();
+      textLayerInstance?.cancel();
+    };
+  }, [pdfDoc, pageNum, isVisible, getCachedTextContent]);
+
+  useEffect(() => {
+    const textLayerEl = textLayerRef.current;
+    if (!textLayerEl || !isVisible) return;
+    applySearchHighlightsToTextLayer(textLayerEl, searchQuery, activeMatchIndexInPage);
+  }, [isVisible, searchQuery, activeMatchIndexInPage, textLayerReady]);
+
+  const handleMouseDown = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (!selectMode || ev.button !== 0) return;
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+
+    const rect = overlay.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const startX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+    const startY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+    ev.preventDefault();
+
+    const onMove = (moveEv: MouseEvent) => {
+      const curX = Math.max(0, Math.min(rect.width, moveEv.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, moveEv.clientY - rect.top));
+      const left = Math.min(startX, curX);
+      const top = Math.min(startY, curY);
+      const w = Math.abs(curX - startX);
+      const h = Math.abs(curY - startY);
+
+      const x0 = Math.round((left / rect.width) * 1000);
+      const y0 = Math.round((top / rect.height) * 1000);
+      const x1 = Math.round(((left + w) / rect.width) * 1000);
+      const y1 = Math.round(((top + h) / rect.height) * 1000);
+
+      setDragRect({
+        pageNum,
+        leftPct: (left / rect.width) * 100,
+        topPct: (top / rect.height) * 100,
+        widthPct: (w / rect.width) * 100,
+        heightPct: (h / rect.height) * 100,
+        bboxLabel: `[${x0}, ${y0}, ${x1}, ${y1}]`,
+      });
+    };
+
+    const onUp = (upEv: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setDragRect(null);
+
+      const curX = Math.max(0, Math.min(rect.width, upEv.clientX - rect.left));
+      const curY = Math.max(0, Math.min(rect.height, upEv.clientY - rect.top));
+
+      const x0 = Math.round((Math.min(startX, curX) / rect.width) * 10000) / 10;
+      const y0 = Math.round((Math.min(startY, curY) / rect.height) * 10000) / 10;
+      const x1 = Math.round((Math.max(startX, curX) / rect.width) * 10000) / 10;
+      const y1 = Math.round((Math.max(startY, curY) / rect.height) * 10000) / 10;
+
+      if (x1 - x0 < 5 || y1 - y0 < 5) return;
+      onRegionSelected({
+        pdf_page: pageNum,
+        bbox: [x0, y0, x1, y1],
+      });
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleOverlayClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (!textBoxMode || selectMode || ev.button !== 0) return;
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    const rect = overlay.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const nx = ((ev.clientX - rect.left) / rect.width) * 1000;
+    const ny = ((ev.clientY - rect.top) / rect.height) * 1000;
+    const x0 = Math.max(12, Math.min(1000 - 240 - 12, Math.round(nx * 10) / 10));
+    const y0 = Math.max(12, Math.min(940, Math.round(ny * 10) / 10));
+    onDropDraftTextBox(pageNum, x0, y0);
+  };
+
+  const pageAnnotations = showAnnotations
+    ? annotations.filter((a) => Number(a.pdf_page) === pageNum)
+    : [];
+  const pageTextHighlights = highlights.filter(
+    (h) =>
+      Number(h.pdf_page) === pageNum &&
+      (h.kind ?? 'highlight') === 'highlight' &&
+      Array.isArray(h.rects) &&
+      h.rects.length > 0
+  );
+  const pageTextBoxes = showAnnotations
+    ? highlights.filter(
+        (h) =>
+          Number(h.pdf_page) === pageNum &&
+          h.kind === 'textbox' &&
+          Array.isArray(h.rects) &&
+          h.rects.length > 0
+      )
+    : [];
+  const pageHighlights = activeHighlights.filter(
+    (h) => Number(h.pdf_page) === pageNum && Array.isArray(h.bbox)
+  );
+  const showPending = pendingRegion && Number(pendingRegion.pdf_page) === pageNum;
+
+  return (
+    <div
+      ref={(node) => onPageMeasured(pageNum, node)}
+      data-page={pageNum}
+      style={{ width, height, backgroundColor: 'var(--pdf-page-bg)' }}
+      className="relative border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
+    >
+      <canvas ref={canvasRef} className="block w-full h-full" />
+
+      {/* 0. Zotero-style 5-color highlights (stacked above canvas without isolation) */}
+      <div className="absolute inset-0 pointer-events-none">
+        {pageTextHighlights.map((hl) => {
+          const meta = getHighlightColorMeta(hl.color);
+          const fill = meta.fillLight;
+          const isFocused = focusedHighlightId === hl.id;
+          return hl.rects.map((r, idx) => (
+            <div
+              key={`${hl.id}-${idx}`}
+              style={{
+                ...bboxToStyle(r),
+                backgroundColor: fill,
+                boxShadow: isFocused ? `0 0 0 2px ${meta.stripe}` : undefined,
+              }}
+              className="pdf-highlight-rect absolute rounded-[2px] transition-shadow"
+            />
+          ));
+        })}
+      </div>
+
+      <div
+        ref={textLayerRef}
+        style={{ '--total-scale-factor': scale } as CSSProperties}
+        className={`textLayer ${
+          selectMode || textBoxMode ? 'pointer-events-none select-none' : 'pointer-events-auto'
+        }`}
+      />
+
+      <div
+        ref={overlayRef}
+        onMouseDown={handleMouseDown}
+        onClick={handleOverlayClick}
+        className={`absolute inset-0 z-20 ${
+          selectMode
+            ? 'pointer-events-auto cursor-crosshair'
+            : textBoxMode
+              ? 'pointer-events-auto cursor-text'
+              : 'pointer-events-none'
+        }`}
+      >
+        {/* 0b. 自由文字框批注 */}
+        <PageTextBoxLayer
+          pageNum={pageNum}
+          scale={scale}
+          pageWidth={width}
+          pageHeight={height}
+          textBoxes={pageTextBoxes}
+          selectedTextBoxId={selectedTextBoxId}
+          editingTextBoxId={editingTextBoxId}
+          draftTextBox={draftTextBox}
+          onSelectTextBox={onSelectTextBox}
+          onStartEditTextBox={onStartEditTextBox}
+          onStopEditTextBox={onStopEditTextBox}
+          onCommitDraft={onCommitDraftTextBox}
+          onCancelDraft={onCancelDraftTextBox}
+          onUpdateTextBox={onUpdateTextBox}
+          onDeleteTextBox={onDeleteTextBox}
+        />
+        {/* 1. 持久化琥珀色文档标签框 */}
+        {pageAnnotations.map((ann) => {
+          const isActive = ann.annotation_id === activeAnnotationId;
+          return (
+            <div
+              key={ann.annotation_id}
+              data-annotation-box
+              style={bboxToStyle(ann.bbox)}
+              title={`[${ann.annotation_id}] ${ann.selected_text || `第 ${ann.pdf_page} 页标签`}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenAnnotation(ann.annotation_id);
+              }}
+              className={`group pointer-events-auto absolute rounded-[8px] border-[1.5px] cursor-pointer transition-all duration-150 ${
+                isActive
+                  ? 'border-[#D97706] bg-[rgba(217,119,6,0.04)] shadow-[0_0_0_3px_rgba(217,119,6,0.14)]'
+                  : 'border-[rgba(217,119,6,0.48)] bg-transparent hover:border-[#D97706] hover:bg-[rgba(217,119,6,0.035)] hover:shadow-[0_0_0_2px_rgba(217,119,6,0.10)]'
+              }`}
+            >
+              <span
+                className={`absolute -top-[22px] left-1 bg-[#D97706]/95 backdrop-blur-xs text-white text-[10px] font-semibold font-mono px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/45 whitespace-nowrap pointer-events-none transition-all duration-150 ${
+                  isActive ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0'
+                }`}
+              >
+                #{ann.annotation_id.slice(-6)}
+              </span>
+            </div>
+          );
+        })}
+
+        {/* 2. 待提问选区框 */}
+        {showPending && pendingRegion && (
+          <div
+            style={bboxToStyle(pendingRegion.bbox)}
+            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.05)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.10)] pointer-events-none"
+          >
+            <span className="absolute -top-[22px] left-1 bg-[#B45309]/95 backdrop-blur-xs text-white text-[10px] font-medium px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/40 whitespace-nowrap">
+              待提问选区
+            </span>
+          </div>
+        )}
+
+        {/* 2b. 实时拖拽预览框 */}
+        {dragRect && dragRect.pageNum === pageNum && (
+          <div
+            style={{
+              left: `${dragRect.leftPct.toFixed(2)}%`,
+              top: `${dragRect.topPct.toFixed(2)}%`,
+              width: `${dragRect.widthPct.toFixed(2)}%`,
+              height: `${dragRect.heightPct.toFixed(2)}%`,
+            }}
+            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.06)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.10)] pointer-events-none"
+          >
+            <span className="absolute -bottom-6 right-1 px-2 py-0.5 rounded-full bg-[#1C1917]/80 backdrop-blur-xs text-white font-mono text-[10px] tabular-nums shadow-xs whitespace-nowrap">
+              {dragRect.bboxLabel}
+            </span>
+          </div>
+        )}
+
+        {/* 3. 引用回指蓝色脉冲框 */}
+        {pageHighlights.map((hl, idx) => (
+          <div
+            key={`${highlightVersion}-${pageNum}-${idx}`}
+            style={bboxToStyle(hl.bbox)}
+            className="absolute border-[1.5px] border-[rgba(37,99,235,0.88)] bg-[rgba(37,99,235,0.035)] rounded-[8px] pointer-events-none cite-highlight-pulse"
+          >
+            {idx === 0 && activeCitationId && (
+              <span
+                data-citation-badge
+                className="pointer-events-auto absolute -top-[22px] right-1 pl-2 pr-1 py-[1px] rounded-full bg-[#2563EB]/92 backdrop-blur-xs text-white font-mono text-[10px] font-semibold whitespace-nowrap shadow-xs ring-1 ring-white/45 inline-flex items-center gap-1"
+              >
+                <span>[{activeCitationId}]</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onMouseUp={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClearCitation?.();
+                  }}
+                  title="关闭引用定位框 (Esc)"
+                  aria-label="关闭引用定位框"
+                  className="p-0.5 rounded-full hover:bg-white/25 text-white/85 hover:text-white cursor-pointer inline-flex items-center justify-center"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* Subtle page footer indicator */}
+      <span className="absolute bottom-2 right-2.5 z-20 px-1.5 py-0.5 rounded bg-[#F8F7F4]/85 border border-[#E6E4DD] text-[10.5px] font-mono tabular-nums text-[#8C959F] pointer-events-none">
+        Page {pageNum}
+      </span>
+    </div>
+  );
+});

@@ -1,0 +1,14 @@
+export const DEFAULT_LEFT_WIDTH = 272;
+export const DEFAULT_RIGHT_WIDTH = 420;
+export const LEFT_WIDTH_KEY = 'pr_left_width';
+export const RIGHT_WIDTH_KEY = 'pr_right_width';
+export const LEFT_COLLAPSED_KEY = 'pr_left_collapsed';
+export const RIGHT_COLLAPSED_KEY = 'pr_right_collapsed';
+export const LEFT_TAB_KEY = 'pr_left_tab';
+export const TRANSLATION_VIEW_KEY = 'pr_translation_view_mode';
+export const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
+// 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手
+export const EDGE_HOVER_PX = 32;
+export const TRANSLATION_LANG = 'zh-CN';
+export const ZOOM_STEPS = [0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0];
+export const ENABLE_PPT_STUDIO = false;
