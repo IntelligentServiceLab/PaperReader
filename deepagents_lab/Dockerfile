@@ -24,8 +24,17 @@ ENV UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
 
 WORKDIR /app/deepagents_lab
 
+# 国内服务器可通过 --build-arg APT_MIRROR=mirrors.aliyun.com 替换 Debian 官方源（兼容 bookworm DEB822 与旧版 sources.list）
+ARG APT_MIRROR=
 # 让日志时间戳按东八区输出（slim 镜像默认不带时区库）
-RUN apt-get update \
+RUN if [ -n "$APT_MIRROR" ]; then \
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+            if [ -f "$f" ]; then \
+                sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" "$f"; \
+            fi; \
+        done; \
+    fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
 

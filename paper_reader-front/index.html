@@ -5,8 +5,18 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Paper Reader · 科研阅读工作台</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem('pr_theme');
+          if (theme === 'paper' || theme === 'sepia' || theme === 'night') {
+            document.documentElement.dataset.theme = theme;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F8F7F4] text-[#1F2328] antialiased">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

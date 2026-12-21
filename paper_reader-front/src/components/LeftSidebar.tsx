@@ -153,7 +153,7 @@ function PageThumbnailItem({
         style={{ aspectRatio: `${renderedSize.w} / ${renderedSize.h}` }}
         className="w-full rounded-lg bg-white border border-[#E6E4DD]/80 overflow-hidden flex items-center justify-center shadow-2xs"
       >
-        <canvas ref={canvasRef} className="block w-full h-auto pdf-page-canvas" />
+        <canvas ref={canvasRef} className="block w-full h-auto" />
       </div>
       <span
         className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono tabular-nums font-medium ${

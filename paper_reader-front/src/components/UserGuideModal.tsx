@@ -384,7 +384,7 @@ export function UserGuideModal({
             <button
               type="button"
               onClick={onClose}
-              className="ios-press h-8 px-3.5 rounded-xl bg-[#1C1917] hover:bg-[#292524] text-white text-[12px] font-medium cursor-pointer transition-colors"
+              className="ios-press h-8 px-3.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[12px] font-medium cursor-pointer transition-colors"
             >
               我知道了
             </button>

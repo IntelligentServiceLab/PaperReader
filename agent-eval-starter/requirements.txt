@@ -1,0 +1,2 @@
+# harness 核心只用标准库；以下仅 LLM judge（grader type = llm）需要
+anthropic>=2.0

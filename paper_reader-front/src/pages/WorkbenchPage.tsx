@@ -2081,7 +2081,6 @@ export function WorkbenchPage() {
               ref={pdfRef}
               paperId={activePaperId}
               hasPapers={papers.length > 0}
-              theme={theme}
               onOpenUpload={() => setUploadOpen(true)}
               initialPage={activePaper?.last_page ?? 1}
               currentPage={currentPage}

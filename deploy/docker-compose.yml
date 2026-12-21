@@ -25,7 +25,7 @@ services:
   # 注意：mysql:5.7 官方镜像只有 linux/amd64，ARM 服务器请改用 MariaDB（见 DEPLOY.md）
   # -------------------------------------------------------------------------
   mysql:
-    image: mysql:5.7
+    image: ${MYSQL_IMAGE:-mysql:5.7}
     restart: unless-stopped
     logging: *default-logging
     command:
@@ -60,7 +60,9 @@ services:
     build:
       context: ../deepagents_lab
       args:
+        UV_IMAGE: ${UV_IMAGE:-ghcr.io/astral-sh/uv:python3.12-bookworm-slim}
         UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
+        APT_MIRROR: ${APT_MIRROR:-}
     restart: unless-stopped
     logging: *default-logging
     env_file:
@@ -95,6 +97,8 @@ services:
     build:
       context: ../paper_reader-backed
       args:
+        MAVEN_IMAGE: ${MAVEN_IMAGE:-maven:3.9-eclipse-temurin-8}
+        JRE_IMAGE: ${JRE_IMAGE:-eclipse-temurin:8-jre}
         MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
     restart: unless-stopped
     logging: *default-logging
@@ -157,7 +161,10 @@ services:
     build:
       context: ../paper_reader-front
       args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.27-alpine}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+        APK_MIRROR: ${APK_MIRROR:-}
     restart: unless-stopped
     logging: *default-logging
     environment:

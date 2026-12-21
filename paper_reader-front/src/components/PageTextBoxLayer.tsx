@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { GripHorizontal, Minus, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { BBox, HighlightColor, PdfHighlightItem, ReaderTheme } from '../types/workbench';
+import type { BBox, HighlightColor, PdfHighlightItem } from '../types/workbench';
 import { getHighlightColorMeta, TEXTBOX_COLORS } from '../utils/highlights';
 
 export interface DraftTextBoxState {
@@ -15,7 +15,6 @@ export interface DraftTextBoxState {
 interface PageTextBoxLayerProps {
   pageNum: number;
   scale: number;
-  theme: ReaderTheme;
   pageWidth: number;
   pageHeight: number;
   textBoxes: PdfHighlightItem[];
@@ -48,7 +47,6 @@ interface PageTextBoxLayerProps {
 interface DraftTextBoxEditorProps {
   draft: DraftTextBoxState;
   scale: number;
-  theme: ReaderTheme;
   pageHeight: number;
   onCommit: (text: string, heightNorm: number) => Promise<void>;
   onCancel: () => void;
@@ -57,7 +55,6 @@ interface DraftTextBoxEditorProps {
 function DraftTextBoxEditor({
   draft,
   scale,
-  theme,
   pageHeight,
   onCommit,
   onCancel,
@@ -66,7 +63,7 @@ function DraftTextBoxEditor({
   const boxRef = useRef<HTMLDivElement | null>(null);
   const doneRef = useRef(false);
   const meta = getHighlightColorMeta(draft.color);
-  const textColor = theme === 'night' ? meta.textNight : meta.textLight;
+  const textColor = meta.textLight;
   const scaledFont = Math.max(10, Math.round(draft.fontSize * scale * 10) / 10);
 
   const commitIfNeeded = async () => {
@@ -92,9 +89,7 @@ function DraftTextBoxEditor({
       }}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className={`pointer-events-auto absolute z-30 rounded-lg bg-transparent border border-dashed p-2 ${
-        theme === 'night' ? 'border-[#FBBF24]' : 'border-[#D97706]'
-      }`}
+      className="pointer-events-auto absolute z-30 rounded-lg bg-transparent border border-dashed border-[#D97706] p-2"
     >
       <textarea
         autoFocus
@@ -128,7 +123,6 @@ function DraftTextBoxEditor({
 interface TextBoxCardProps {
   tb: PdfHighlightItem;
   scale: number;
-  theme: ReaderTheme;
   pageWidth: number;
   pageHeight: number;
   isSelected: boolean;
@@ -148,7 +142,6 @@ interface TextBoxCardProps {
 function TextBoxCard({
   tb,
   scale,
-  theme,
   pageWidth,
   pageHeight,
   isSelected,
@@ -177,7 +170,7 @@ function TextBoxCard({
   const fontSize = resizePreview?.fontSize ?? (tb.font_size ?? 14);
   const scaledFont = Math.max(6, Math.round(fontSize * scale * 10) / 10);
   const meta = getHighlightColorMeta(tb.color);
-  const textColor = theme === 'night' ? meta.textNight : meta.textLight;
+  const textColor = meta.textLight;
   const placeBelow = activeRect[1] < 75;
 
   const commitEdit = async () => {
@@ -337,13 +330,9 @@ function TextBoxCard({
       className={`group pointer-events-auto absolute rounded-lg bg-transparent border transition-colors ${
         isSelected || isEditing ? 'z-30' : 'z-20'
       } ${
-        theme === 'night'
-          ? isSelected || isEditing
-            ? 'border-dashed border-[#FBBF24]'
-            : 'border-transparent hover:border-dashed hover:border-white/25'
-          : isSelected || isEditing
-            ? 'border-dashed border-[#D97706]'
-            : 'border-transparent hover:border-dashed hover:border-black/20'
+        isSelected || isEditing
+          ? 'border-dashed border-[#D97706]'
+          : 'border-transparent hover:border-dashed hover:border-black/20'
       }`}
     >
       {/* Floating Mini Toolbar above selected textbox */}
@@ -436,11 +425,7 @@ function TextBoxCard({
             isSelected ? 'opacity-90' : 'opacity-0 group-hover:opacity-80'
           }`}
         >
-          <GripHorizontal
-            className={`w-3.5 h-3.5 ${
-              theme === 'night' ? 'text-white/50' : 'text-black/35'
-            }`}
-          />
+          <GripHorizontal className="w-3.5 h-3.5 text-black/35" />
         </div>
       )}
 
@@ -507,7 +492,6 @@ function TextBoxCard({
 export function PageTextBoxLayer({
   pageNum,
   scale,
-  theme,
   pageWidth,
   pageHeight,
   textBoxes,
@@ -535,7 +519,6 @@ export function PageTextBoxLayer({
           key={`tb-${tb.id}`}
           tb={tb}
           scale={scale}
-          theme={theme}
           pageWidth={pageWidth}
           pageHeight={pageHeight}
           isSelected={selectedTextBoxId === tb.id}
@@ -552,7 +535,6 @@ export function PageTextBoxLayer({
         <DraftTextBoxEditor
           draft={draftTextBox}
           scale={scale}
-          theme={theme}
           pageHeight={pageHeight}
           onCancel={onCancelDraft}
           onCommit={async (selectedText, heightNorm) => {

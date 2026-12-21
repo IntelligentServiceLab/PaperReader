@@ -2,7 +2,10 @@
 # Spring Boot 业务网关镜像（JDK 8 + Maven 3.9 + Spring Boot 2.7）
 # 构建上下文：paper_reader-backed/
 # ---------------------------------------------------------------------------
-FROM maven:3.9-eclipse-temurin-8 AS build
+ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-8
+ARG JRE_IMAGE=eclipse-temurin:8-jre
+
+FROM ${MAVEN_IMAGE} AS build
 
 WORKDIR /build
 
@@ -22,7 +25,7 @@ COPY src ./src
 RUN mvn -B -Dmaven.test.skip=true -Dfile.encoding=UTF-8 package
 
 
-FROM eclipse-temurin:8-jre AS runtime
+FROM ${JRE_IMAGE} AS runtime
 
 ENV TZ=Asia/Shanghai \
     LANG=C.UTF-8

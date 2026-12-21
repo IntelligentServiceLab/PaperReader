@@ -1,0 +1,57 @@
+name: evals
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 18 * * *"   # nightly 02:00 UTC+8
+  workflow_dispatch:
+
+jobs:
+  # PR gate: regression tasks only, fast, must stay at 100%
+  regression:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Run regression tasks
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          python -m evals.runner run --tasks tasks --agent my_agent:run_agent \
+            --task cli_exit_code --trials 1 --out runs/pr --sandbox docker
+          python -m evals.runner report --run runs/pr --verbose
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-pr-traces
+          path: runs/pr/traces/
+
+  # Nightly: full capability suite x 3 trials, compare with last night
+  nightly:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Run full suite
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          python -m evals.runner run --tasks tasks --agent my_agent:run_agent \
+            --trials 3 --out runs/nightly --sandbox docker --concurrency 8 --k 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-nightly
+          path: |
+            runs/nightly/summary.json
+            runs/nightly/results.jsonl
+            runs/nightly/errors.jsonl
+            runs/nightly/traces/
+      - name: Fail if infra/grader errors occurred
+        run: test ! -s runs/nightly/errors.jsonl || (cat runs/nightly/errors.jsonl && exit 1)

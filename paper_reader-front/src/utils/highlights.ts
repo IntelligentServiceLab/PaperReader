@@ -5,11 +5,9 @@ export interface HighlightColorMeta {
   label: string;
   dot: string;
   fillLight: string;
-  fillNight: string;
   stripe: string;
   ring: string;
   textLight: string;
-  textNight: string;
 }
 
 const INK_COLOR_META: HighlightColorMeta = {
@@ -17,11 +15,9 @@ const INK_COLOR_META: HighlightColorMeta = {
   label: '墨黑',
   dot: '#1C1917',
   fillLight: 'rgba(28, 25, 23, 0.08)',
-  fillNight: 'rgba(243, 244, 246, 0.14)',
   stripe: '#44403C',
   ring: 'rgba(28, 25, 23, 0.45)',
   textLight: '#1C1917',
-  textNight: '#F3F4F6',
 };
 
 export const HIGHLIGHT_COLORS: readonly HighlightColorMeta[] = [
@@ -30,55 +26,45 @@ export const HIGHLIGHT_COLORS: readonly HighlightColorMeta[] = [
     label: '琥珀黄',
     dot: '#FDE047',
     fillLight: 'rgba(253, 224, 71, 0.45)',
-    fillNight: 'rgba(253, 224, 71, 0.22)',
     stripe: '#EAB308',
     ring: 'rgba(234, 179, 8, 0.55)',
     textLight: '#92400E',
-    textNight: '#FDE047',
   },
   {
     key: 'green',
     label: '森野绿',
     dot: '#86EFAC',
     fillLight: 'rgba(134, 239, 172, 0.42)',
-    fillNight: 'rgba(134, 239, 172, 0.20)',
     stripe: '#2E9E5B',
     ring: 'rgba(46, 158, 91, 0.55)',
     textLight: '#047857',
-    textNight: '#6EE7B7',
   },
   {
     key: 'blue',
     label: '晴空蓝',
     dot: '#93C5FD',
     fillLight: 'rgba(147, 197, 253, 0.44)',
-    fillNight: 'rgba(147, 197, 253, 0.22)',
     stripe: '#3B82F6',
     ring: 'rgba(59, 130, 246, 0.55)',
     textLight: '#1D4ED8',
-    textNight: '#93C5FD',
   },
   {
     key: 'pink',
     label: '珊瑚粉',
     dot: '#F9A8D4',
     fillLight: 'rgba(249, 168, 212, 0.44)',
-    fillNight: 'rgba(249, 168, 212, 0.22)',
     stripe: '#EC4899',
     ring: 'rgba(236, 72, 153, 0.55)',
     textLight: '#BE185D',
-    textNight: '#F9A8D4',
   },
   {
     key: 'purple',
     label: '丁香紫',
     dot: '#D8B4FE',
     fillLight: 'rgba(216, 180, 254, 0.44)',
-    fillNight: 'rgba(216, 180, 254, 0.22)',
     stripe: '#A855F7',
     ring: 'rgba(168, 85, 247, 0.55)',
     textLight: '#6D28D9',
-    textNight: '#D8B4FE',
   },
 ] as const;
 

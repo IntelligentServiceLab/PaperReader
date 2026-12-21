@@ -21,7 +21,6 @@ import type {
   HighlightColor,
   PdfHighlightItem,
   PendingRegion,
-  ReaderTheme,
 } from '../types/workbench';
 import { getHighlightColorMeta, mergeBBoxes } from '../utils/highlights';
 import { bindTextLayerSelection } from '../utils/pdfTextSelection';
@@ -45,7 +44,6 @@ export interface PdfWorkspaceHandle {
 interface PdfWorkspaceProps {
   paperId: string | null;
   hasPapers: boolean;
-  theme: ReaderTheme;
   onOpenUpload: () => void;
   initialPage?: number;
   currentPage?: number;
@@ -151,7 +149,6 @@ interface PageBoxProps {
   renderScale: number;
   devicePixelRatio: number;
   isCurrentPage: boolean;
-  theme: ReaderTheme;
   isVisible: boolean;
   defaultBaseSize: PageSize;
   selectMode: boolean;
@@ -353,7 +350,6 @@ const PdfPageView = memo(function PdfPageView({
   renderScale,
   devicePixelRatio,
   isCurrentPage,
-  theme,
   isVisible,
   defaultBaseSize,
   selectMode,
@@ -655,13 +651,13 @@ const PdfPageView = memo(function PdfPageView({
       style={{ width, height, backgroundColor: 'var(--pdf-page-bg)' }}
       className="relative border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
     >
-      <canvas ref={canvasRef} className="block w-full h-full pdf-page-canvas" />
+      <canvas ref={canvasRef} className="block w-full h-full" />
 
       {/* 0. Zotero-style 5-color highlights (stacked above canvas without isolation) */}
       <div className="absolute inset-0 pointer-events-none">
         {pageTextHighlights.map((hl) => {
           const meta = getHighlightColorMeta(hl.color);
-          const fill = theme === 'night' ? meta.fillNight : meta.fillLight;
+          const fill = meta.fillLight;
           const isFocused = focusedHighlightId === hl.id;
           return hl.rects.map((r, idx) => (
             <div
@@ -701,7 +697,6 @@ const PdfPageView = memo(function PdfPageView({
         <PageTextBoxLayer
           pageNum={pageNum}
           scale={scale}
-          theme={theme}
           pageWidth={width}
           pageHeight={height}
           textBoxes={pageTextBoxes}
@@ -847,7 +842,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   {
     paperId,
     hasPapers,
-    theme,
     onOpenUpload,
     initialPage = 1,
     currentPage = 1,
@@ -1848,7 +1842,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               renderScale={renderScale}
               devicePixelRatio={devicePixelRatio}
               isCurrentPage={pageNum === currentPage}
-              theme={theme}
               isVisible={visiblePages.has(pageNum)}
               defaultBaseSize={defaultBaseSize}
               selectMode={selectMode}

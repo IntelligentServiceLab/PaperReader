@@ -17,8 +17,8 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
   if (initializing) {
     return (
-      <div className="min-h-screen bg-[#F8F7F4] flex items-center justify-center gap-2 text-[13px] text-[#57606A]">
-        <Loader2 className="w-4 h-4 animate-spin text-[#D97706]" />
+      <div className="min-h-screen bg-[var(--bg-paper)] flex items-center justify-center gap-2 text-[13px] text-[var(--text-sub)]">
+        <Loader2 className="w-4 h-4 animate-spin text-[var(--amber-accent)]" />
         <span>正在验证登录会话…</span>
       </div>
     );

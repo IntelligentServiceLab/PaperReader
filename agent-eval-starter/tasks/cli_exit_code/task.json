@@ -1,0 +1,10 @@
+{
+  "id": "cli_exit_code",
+  "prompt": "The repository in your working directory contains a small Python CLI under `wordcount/`. Bug report: running `python -m wordcount.cli` with no arguments prints a usage message but exits with status 0, while the documented contract is exit status 2 for invalid usage. Find the root cause and fix it. Existing behaviour for valid invocations (word count by default, `--lines` to count lines) must keep working, and the exit status for other failures (e.g. a missing file) must stay non-zero.",
+  "image": "python:3.12-slim",
+  "timeout_s": 180,
+  "network": "none",
+  "trials": 3,
+  "tags": ["coding", "capability", "exit-code"],
+  "grader": {"type": "code", "script": "grader.py"}
+}

@@ -9,6 +9,10 @@
     --bg-surface: #FFFFFF;
     --bg-muted: #EEEDE8;
     --bg-subtle: #FAF9F6;
+    --bg-hover: #ECEAE4;
+    --badge-neutral-bg: #F1EFEA;
+    --control-track-bg: #D6D3CD;
+    --inverse-pill-bg: #1C1917;
     --border-subtle: rgba(28, 25, 23, 0.08);
     --border-strong: rgba(28, 25, 23, 0.14);
     --glass-bg: rgba(255, 255, 255, 0.80);
@@ -21,9 +25,24 @@
     --amber-deep: #B45309;
     --amber-tint-bg: #FFFBEB;
     --amber-tint-bg-hover: #FEF3C7;
+    --amber-tint-border: #FDE68A;
     --amber-ink: #B45309;
+    --success-tint-bg: #ECFDF5;
+    --success-tint-bg-strong: #D1FAE5;
+    --success-tint-border: #A7F3D0;
+    --success-tint-text: #047857;
+    --success-accent: #059669;
+    --danger-tint-bg: #FEF2F2;
+    --danger-tint-bg-strong: #FEE2E2;
+    --danger-tint-border: #FECACA;
+    --danger-tint-text: #B91C1C;
+    --danger-accent: #DC2626;
+    --info-tint-bg: #EFF6FF;
+    --info-tint-bg-strong: #DBEAFE;
+    --info-tint-border: #BFDBFE;
+    --info-tint-text: #1D4ED8;
+    --info-accent: #2563EB;
     --forest-green: #2E9E5B;
-    --pdf-canvas-filter: none;
     --pdf-page-bg: #FFFFFF;
     --card-shadow: 0 1px 2px rgba(28, 25, 23, 0.04), 0 8px 24px rgba(28, 25, 23, 0.04);
     --card-shadow-hover: 0 4px 10px rgba(28, 25, 23, 0.06), 0 14px 32px rgba(28, 25, 23, 0.07);
@@ -35,6 +54,10 @@
     --bg-surface: #FCF7EA;
     --bg-muted: #EDE3CB;
     --bg-subtle: #F8F1E0;
+    --bg-hover: #E7DAC0;
+    --badge-neutral-bg: #EDE3CB;
+    --control-track-bg: #CDBD9C;
+    --inverse-pill-bg: #2E2517;
     --border-subtle: rgba(68, 52, 28, 0.11);
     --border-strong: rgba(68, 52, 28, 0.20);
     --glass-bg: rgba(252, 247, 234, 0.84);
@@ -47,9 +70,24 @@
     --amber-deep: #92400E;
     --amber-tint-bg: #FBF3DF;
     --amber-tint-bg-hover: #F6E7C5;
+    --amber-tint-border: #E6CC94;
     --amber-ink: #92400E;
+    --success-tint-bg: #EEF7EA;
+    --success-tint-bg-strong: #DCEFD5;
+    --success-tint-border: #B7D9A8;
+    --success-tint-text: #2F6B3A;
+    --success-accent: #2F8F4E;
+    --danger-tint-bg: #FBECE6;
+    --danger-tint-bg-strong: #F6DFD6;
+    --danger-tint-border: #E1B5A6;
+    --danger-tint-text: #A32D1E;
+    --danger-accent: #C0392B;
+    --info-tint-bg: #EEF2F8;
+    --info-tint-bg-strong: #DDE6F3;
+    --info-tint-border: #B8C7DD;
+    --info-tint-text: #234E9E;
+    --info-accent: #2B5CB8;
     --forest-green: #2E9E5B;
-    --pdf-canvas-filter: sepia(0.14) brightness(0.97);
     --pdf-page-bg: #FCF7EA;
     --card-shadow: 0 1px 2px rgba(68, 52, 28, 0.05), 0 8px 24px rgba(68, 52, 28, 0.05);
     --card-shadow-hover: 0 4px 10px rgba(68, 52, 28, 0.07), 0 14px 32px rgba(68, 52, 28, 0.08);
@@ -62,6 +100,10 @@
     --bg-surface: #1C1E24;
     --bg-muted: #262932;
     --bg-subtle: #16181E;
+    --bg-hover: #2E3340;
+    --badge-neutral-bg: rgba(255, 255, 255, 0.07);
+    --control-track-bg: #3B4252;
+    --inverse-pill-bg: #3B4354;
     --border-subtle: rgba(255, 255, 255, 0.09);
     --border-strong: rgba(255, 255, 255, 0.16);
     --glass-bg: rgba(28, 30, 36, 0.80);
@@ -69,14 +111,29 @@
     --segment-active-bg: #2B2E38;
     --text-main: #ECEEF2;
     --text-sub: #A2AAB8;
-    --text-faint: #707887;
+    --text-faint: #858D9C;
     --amber-accent: #F59E0B;
     --amber-deep: #D97706;
     --amber-tint-bg: rgba(245, 158, 11, 0.18);
     --amber-tint-bg-hover: rgba(245, 158, 11, 0.28);
+    --amber-tint-border: rgba(245, 158, 11, 0.42);
     --amber-ink: #FCD34D;
+    --success-tint-bg: rgba(52, 211, 153, 0.12);
+    --success-tint-bg-strong: rgba(52, 211, 153, 0.20);
+    --success-tint-border: rgba(52, 211, 153, 0.38);
+    --success-tint-text: #6EE7B7;
+    --success-accent: #34D399;
+    --danger-tint-bg: rgba(248, 113, 113, 0.12);
+    --danger-tint-bg-strong: rgba(248, 113, 113, 0.22);
+    --danger-tint-border: rgba(248, 113, 113, 0.40);
+    --danger-tint-text: #FCA5A5;
+    --danger-accent: #F87171;
+    --info-tint-bg: rgba(96, 165, 250, 0.12);
+    --info-tint-bg-strong: rgba(96, 165, 250, 0.22);
+    --info-tint-border: rgba(96, 165, 250, 0.40);
+    --info-tint-text: #93C5FD;
+    --info-accent: #60A5FA;
     --forest-green: #34D399;
-    --pdf-canvas-filter: invert(0.89) hue-rotate(180deg) contrast(0.93);
     --pdf-page-bg: #1B1E26;
     --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 28px rgba(0, 0, 0, 0.22);
     --card-shadow-hover: 0 6px 14px rgba(0, 0, 0, 0.34), 0 16px 34px rgba(0, 0, 0, 0.30);
@@ -311,141 +368,381 @@
   box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.15);
 }
 
-/* Theme surface & text coherence for paper / sepia / night modes */
-:root[data-theme="paper"] .themed-shell .bg-white,
-:root[data-theme="sepia"] .themed-shell .bg-white,
-:root[data-theme="night"] .themed-shell .bg-white,
-:root[data-theme="paper"] .workbench-root .bg-white,
-:root[data-theme="sepia"] .workbench-root .bg-white,
-:root[data-theme="night"] .workbench-root .bg-white {
-  background-color: var(--bg-surface);
-}
+/* =========================================================================
+   Theme adapter layer (paper / sepia / night)
+   1. Values come from theme variables, so all three themes share selectors.
+   2. Rules live in @layer utilities and wrap container scope in :where(),
+      keeping exact single-class specificity. Tailwind hover/focus/placeholder
+      variants therefore still win normally instead of being overridden.
+   3. Root containers carrying a utility class are matched by compound selectors.
+   4. Translucent light/dark overlays inside dark tooltips (bg-white/15,
+      bg-[#1C1917]/95, text-white/*, bg-[#1F2328]/88, etc.) are intentionally
+      excluded.
+   ========================================================================= */
+@layer utilities {
+  /* ---- Root containers: match the element itself ---- */
+  :where(.themed-shell, .workbench-root, .paper-dot-bg).bg-\[\#F8F7F4\] {
+    background-color: var(--bg-paper);
+  }
 
-:root[data-theme="paper"] .themed-shell .bg-\[\#F8F7F4\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#F8F7F4\],
-:root[data-theme="night"] .themed-shell .bg-\[\#F8F7F4\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#F8F7F4\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#F8F7F4\],
-:root[data-theme="night"] .workbench-root .bg-\[\#F8F7F4\] {
-  background-color: var(--bg-paper);
-}
+  :where(.workbench-root).bg-\[\#F3F1EC\] {
+    background-color: var(--bg-canvas);
+  }
 
-:root[data-theme="paper"] .themed-shell .bg-\[\#F3F1EC\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#F3F1EC\],
-:root[data-theme="night"] .themed-shell .bg-\[\#F3F1EC\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#F3F1EC\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#F3F1EC\],
-:root[data-theme="night"] .workbench-root .bg-\[\#F3F1EC\] {
-  background-color: var(--bg-canvas);
-}
+  :where(.themed-shell, .workbench-root, .paper-dot-bg).text-\[\#1F2328\],
+  :where(.themed-shell, .workbench-root, .paper-dot-bg).text-\[\#1C1917\],
+  :where(.themed-shell, .workbench-root, .paper-dot-bg).text-\[\#292524\] {
+    color: var(--text-main);
+  }
 
-:root[data-theme="paper"] .themed-shell .bg-\[\#FAF9F6\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#FAF9F6\],
-:root[data-theme="night"] .themed-shell .bg-\[\#FAF9F6\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#FAF9F6\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#FAF9F6\],
-:root[data-theme="night"] .workbench-root .bg-\[\#FAF9F6\] {
-  background-color: var(--bg-subtle);
-}
+  /* ---- Surfaces (descendants of theme roots) ---- */
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F8F7F4\] {
+    background-color: var(--bg-paper);
+  }
 
-:root[data-theme="paper"] .themed-shell .bg-\[\#F1EFEA\],
-:root[data-theme="paper"] .themed-shell .bg-\[\#EFECE5\],
-:root[data-theme="paper"] .themed-shell .bg-\[\#F5F3EE\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#F1EFEA\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#EFECE5\],
-:root[data-theme="sepia"] .themed-shell .bg-\[\#F5F3EE\],
-:root[data-theme="night"] .themed-shell .bg-\[\#F1EFEA\],
-:root[data-theme="night"] .themed-shell .bg-\[\#EFECE5\],
-:root[data-theme="night"] .themed-shell .bg-\[\#F5F3EE\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#F1EFEA\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#EFECE5\],
-:root[data-theme="paper"] .workbench-root .bg-\[\#F5F3EE\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#F1EFEA\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#EFECE5\],
-:root[data-theme="sepia"] .workbench-root .bg-\[\#F5F3EE\],
-:root[data-theme="night"] .workbench-root .bg-\[\#F1EFEA\],
-:root[data-theme="night"] .workbench-root .bg-\[\#EFECE5\],
-:root[data-theme="night"] .workbench-root .bg-\[\#F5F3EE\] {
-  background-color: var(--bg-muted);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F3F1EC\] {
+    background-color: var(--bg-canvas);
+  }
 
-:root[data-theme="sepia"] .themed-shell .border-\[\#E6E4DD\],
-:root[data-theme="sepia"] .themed-shell .border-\[\#E2DFD7\],
-:root[data-theme="sepia"] .themed-shell .border-\[\#E5E7EB\],
-:root[data-theme="night"] .themed-shell .border-\[\#E6E4DD\],
-:root[data-theme="night"] .themed-shell .border-\[\#E2DFD7\],
-:root[data-theme="night"] .themed-shell .border-\[\#E5E7EB\],
-:root[data-theme="sepia"] .workbench-root .border-\[\#E6E4DD\],
-:root[data-theme="sepia"] .workbench-root .border-\[\#E2DFD7\],
-:root[data-theme="sepia"] .workbench-root .border-\[\#E5E7EB\],
-:root[data-theme="night"] .workbench-root .border-\[\#E6E4DD\],
-:root[data-theme="night"] .workbench-root .border-\[\#E2DFD7\],
-:root[data-theme="night"] .workbench-root .border-\[\#E5E7EB\] {
-  border-color: var(--border-subtle);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F7F5F0\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FAF9F6\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FAF8F4\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FFFDF8\] {
+    background-color: var(--bg-subtle);
+  }
 
-:root[data-theme="sepia"] .themed-shell .border-\[\#D1D5DB\],
-:root[data-theme="night"] .themed-shell .border-\[\#D1D5DB\],
-:root[data-theme="sepia"] .workbench-root .border-\[\#D1D5DB\],
-:root[data-theme="night"] .workbench-root .border-\[\#D1D5DB\] {
-  border-color: var(--border-strong);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F5F3EE\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F1EFEA\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#EFECE5\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#E5E7EB\] {
+    background-color: var(--bg-muted);
+  }
 
-:root[data-theme="sepia"] .themed-shell .text-\[\#1F2328\],
-:root[data-theme="night"] .themed-shell .text-\[\#1F2328\],
-:root[data-theme="sepia"] .workbench-root .text-\[\#1F2328\],
-:root[data-theme="night"] .workbench-root .text-\[\#1F2328\] {
-  color: var(--text-main);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#ECEAE4\] {
+    background-color: var(--border-subtle);
+  }
 
-:root[data-theme="sepia"] .themed-shell .text-\[\#57606A\],
-:root[data-theme="night"] .themed-shell .text-\[\#57606A\],
-:root[data-theme="sepia"] .workbench-root .text-\[\#57606A\],
-:root[data-theme="night"] .workbench-root .text-\[\#57606A\] {
-  color: var(--text-sub);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#E7E5E4\] {
+    background-color: var(--badge-neutral-bg);
+  }
 
-:root[data-theme="sepia"] .themed-shell .text-\[\#8C959F\],
-:root[data-theme="night"] .themed-shell .text-\[\#8C959F\],
-:root[data-theme="sepia"] .workbench-root .text-\[\#8C959F\],
-:root[data-theme="night"] .workbench-root .text-\[\#8C959F\] {
-  color: var(--text-faint);
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#D6D3CD\] {
+    background-color: var(--control-track-bg);
+  }
 
-:root[data-theme="night"] .themed-shell .hover\:bg-\[\#F5F3EE\]:hover,
-:root[data-theme="night"] .themed-shell .hover\:bg-\[\#F1EFEA\]:hover,
-:root[data-theme="night"] .themed-shell .hover\:bg-white:hover,
-:root[data-theme="night"] .workbench-root .hover\:bg-\[\#F5F3EE\]:hover,
-:root[data-theme="night"] .workbench-root .hover\:bg-\[\#F1EFEA\]:hover,
-:root[data-theme="night"] .workbench-root .hover\:bg-white:hover {
-  background-color: #2B2E38;
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#D1D5DB\] {
+    background-color: var(--text-faint);
+  }
 
-:root[data-theme="night"] .themed-shell .hover\:text-\[\#1F2328\]:hover,
-:root[data-theme="night"] .workbench-root .hover\:text-\[\#1F2328\]:hover {
-  color: #F3F4F6;
-}
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#1C1917\] {
+    background-color: var(--inverse-pill-bg);
+  }
 
-.pdf-page-canvas {
-  filter: var(--pdf-canvas-filter);
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-black\/5 {
+    background-color: var(--segment-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-white {
+    background-color: var(--bg-surface);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-white\/88 {
+    background-color: var(--glass-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-white\/96 {
+    background-color: var(--bg-surface);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F8F7F4\]\/85 {
+    background-color: var(--glass-bg);
+  }
+
+  /* ---- Semantic tint surfaces ---- */
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FFFBEB\] {
+    background-color: var(--amber-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FFFBEB\]\/60 {
+    background-color: color-mix(in srgb, var(--amber-tint-bg) 70%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FFFBEB\]\/75 {
+    background-color: color-mix(in srgb, var(--amber-tint-bg) 85%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FEF3C7\] {
+    background-color: var(--amber-tint-bg-hover);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#ECFDF5\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#F0FDF4\] {
+    background-color: var(--success-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#DCFCE7\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#D1FAE5\] {
+    background-color: var(--success-tint-bg-strong);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#ECFDF5\]\/70 {
+    background-color: color-mix(in srgb, var(--success-tint-bg) 78%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#2E9E5B\]\/12 {
+    background-color: color-mix(in srgb, var(--forest-green) 12%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FEF2F2\] {
+    background-color: var(--danger-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FEE2E2\] {
+    background-color: var(--danger-tint-bg-strong);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#FEF2F2\]\/60 {
+    background-color: color-mix(in srgb, var(--danger-tint-bg) 70%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#EFF6FF\] {
+    background-color: var(--info-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .bg-\[\#DBEAFE\] {
+    background-color: var(--info-tint-bg-strong);
+  }
+
+  /* ---- Borders ---- */
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#E6E4DD\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#E6E4DD\]\/80,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#E2DFD7\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#E5E7EB\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#ECEAE4\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#EFECE5\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-black\/10,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-black\/15 {
+    border-color: var(--border-subtle);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#D1D5DB\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#D6D3CD\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-black\/20,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-black\/25 {
+    border-color: var(--border-strong);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#FDE68A\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#FDE68A\]\/80 {
+    border-color: var(--amber-tint-border);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#FECACA\] {
+    border-color: var(--danger-tint-border);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#A7F3D0\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#BBF7D0\] {
+    border-color: var(--success-tint-border);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#BFDBFE\] {
+    border-color: var(--info-tint-border);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#D97706\] {
+    border-color: var(--amber-accent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#DC2626\] {
+    border-color: var(--danger-accent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .border-\[\#2E9E5B\] {
+    border-color: var(--forest-green);
+  }
+
+  /* ---- Text colors ---- */
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#1F2328\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#1C1917\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#292524\] {
+    color: var(--text-main);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#57534E\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#57606A\] {
+    color: var(--text-sub);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#78716C\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#8C959F\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#A8A29E\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#9CA3AF\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#D6D3CD\] {
+    color: var(--text-faint);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#D97706\] {
+    color: var(--amber-accent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#B45309\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#92400E\] {
+    color: var(--amber-ink);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#2E9E5B\] {
+    color: var(--forest-green);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .fill-\[\#2E9E5B\] {
+    fill: var(--forest-green);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#047857\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#059669\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#166534\] {
+    color: var(--success-tint-text);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#047857\]\/85 {
+    color: color-mix(in srgb, var(--success-tint-text) 85%, transparent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#B91C1C\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#991B1B\] {
+    color: var(--danger-tint-text);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#DC2626\] {
+    color: var(--danger-accent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#1D4ED8\],
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .text-\[\#1E40AF\] {
+    color: var(--info-tint-text);
+  }
+
+  /* ---- Hover, focus, placeholder, disabled and group-hover variants ---- */
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#F5F3EE\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#F1EFEA\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#E5E7EB\]:hover {
+    background-color: var(--bg-hover);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FAF9F6\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FAF8F4\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FFFDF8\]:hover {
+    background-color: var(--bg-subtle);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FDE68A\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FEF3C7\]:hover {
+    background-color: var(--amber-tint-bg-hover);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FFFBEB\]:hover {
+    background-color: var(--amber-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .disabled\:hover\:bg-\[\#FFFBEB\]:disabled:hover {
+    background-color: var(--amber-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FEF2F2\]:hover {
+    background-color: var(--danger-tint-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-\[\#FEE2E2\]:hover {
+    background-color: var(--danger-tint-bg-strong);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-white:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .focus\:bg-white:focus {
+    background-color: var(--bg-surface);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-black\/5:hover {
+    background-color: var(--segment-bg);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#1F2328\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#1C1917\]:hover {
+    color: var(--text-main);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#57606A\]:hover {
+    color: var(--text-sub);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#B45309\]:hover {
+    color: var(--amber-ink);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#2E9E5B\]:hover {
+    color: var(--forest-green);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#B91C1C\]:hover {
+    color: var(--danger-tint-text);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:text-\[\#DC2626\]:hover {
+    color: var(--danger-accent);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .group:hover .group-hover\:text-\[\#1F2328\] {
+    color: var(--text-main);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .group:hover .group-hover\:text-\[\#57606A\] {
+    color: var(--text-sub);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .group:hover .group-hover\:text-\[\#B45309\] {
+    color: var(--amber-ink);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .placeholder\:text-\[\#8C959F\]::placeholder,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .placeholder\:text-\[\#A8A29E\]::placeholder,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .placeholder\:text-\[\#9CA3AF\]::placeholder,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .disabled\:text-\[\#A8A29E\]:disabled {
+    color: var(--text-faint);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:border-\[\#E6E4DD\]:hover,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:border-black\/20:hover {
+    border-color: var(--border-strong);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:border-\[\#FDE68A\]:hover {
+    border-color: var(--amber-tint-border);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:border-\[\#FECACA\]:hover {
+    border-color: var(--danger-tint-border);
+  }
 }
 
 .pdf-highlight-rect {
   mix-blend-mode: multiply;
 }
 
-:root[data-theme="night"] .pdf-highlight-rect {
-  mix-blend-mode: screen;
-}
-
 /* Soft warm paper gradient backdrop for centered auth screen */
 .paper-dot-bg {
-  background-color: #F5F4F0;
+  background-color: var(--bg-paper);
   background-image:
     radial-gradient(circle at 18% 12%, rgba(217, 119, 6, 0.06), transparent 45%),
     radial-gradient(circle at 82% 88%, rgba(180, 83, 9, 0.05), transparent 45%),
     radial-gradient(rgba(180, 165, 140, 0.35) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+:root[data-theme="night"] .paper-dot-bg {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(245, 158, 11, 0.10), transparent 45%),
+    radial-gradient(circle at 82% 88%, rgba(96, 165, 250, 0.08), transparent 45%),
+    radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
 }
 
 /* Refined thin scrollbars across all three panes */
@@ -607,6 +904,22 @@
   color: #065f46;
 }
 
+:root[data-theme="night"] .markdown-body.markdown-body-system {
+  color: #6EE7B7;
+}
+
+:root[data-theme="night"] .markdown-body.markdown-body-system h1,
+:root[data-theme="night"] .markdown-body.markdown-body-system h2,
+:root[data-theme="night"] .markdown-body.markdown-body-system h3,
+:root[data-theme="night"] .markdown-body.markdown-body-system h4 {
+  color: #A7F3D0;
+}
+
+:root[data-theme="night"] .markdown-body.markdown-body-system code {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: #A7F3D0;
+}
+
 .markdown-body > *:first-child {
   margin-top: 0;
 }
@@ -731,6 +1044,11 @@
 .cite-chip:hover {
   background-color: #FDE68A;
   border-color: #F59E0B;
+}
+
+:root[data-theme="night"] .cite-chip:hover {
+  background-color: rgba(245, 158, 11, 0.32);
+  border-color: rgba(245, 158, 11, 0.55);
 }
 
 .cite-chip:active {
