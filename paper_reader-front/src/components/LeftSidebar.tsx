@@ -1,7 +1,8 @@
 /**
  * 左侧栏入口组件：编排 ./sidebar 下的目录大纲、页面缩略图、批注面板与全篇会话面板。
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { TocItem, ViewportAnchor } from '../types/workbench';
 import { AnnotationsPanel } from './sidebar/AnnotationsPanel';
 import { AnnotationsToolbar } from './sidebar/AnnotationsToolbar';
 import { OutlinePanel } from './sidebar/OutlinePanel';
@@ -13,6 +14,22 @@ import type { AnnotationFilter, LeftSidebarProps, TocSubTab } from './sidebar/ty
 export type { LeftTabKey } from './sidebar/types';
 
 const LEFT_TOC_SUBTAB_KEY = 'pr_left_toc_subtab';
+
+function sameAnchor(
+  a: ViewportAnchor | null | undefined,
+  b: ViewportAnchor | null | undefined
+): boolean {
+  if (!a || !b) return !a && !b;
+  return a.page === b.page && a.yNorm === b.yNorm;
+}
+
+interface TocLock {
+  index: number;
+  intentVersion: number;
+  settled: boolean;
+  baseline: ViewportAnchor | null;
+  toc: TocItem[];
+}
 
 function readStoredTocSubTab(): TocSubTab {
   try {
@@ -35,6 +52,8 @@ export function LeftSidebar({
   activeTab,
   onTabChange,
   toc,
+  viewportAnchor = null,
+  scrollIntentVersion = 0,
   annotations,
   highlights,
   threads,
@@ -44,6 +63,7 @@ export function LeftSidebar({
   busy,
   exportingNotes,
   onJumpToPage,
+  onJumpToTocItem,
   onJumpToHighlightRect,
   onOpenAnnotation,
   onUpdateAnnotationNote,
@@ -76,7 +96,56 @@ export function LeftSidebar({
 
   const totalNotesCount = highlights.length + annotations.length;
 
+  const [tocLock, setTocLock] = useState<TocLock | null>(null);
+  const latestAnchorRef = useRef<ViewportAnchor | null>(null);
+
+  useEffect(() => {
+    latestAnchorRef.current = viewportAnchor ?? null;
+  }, [viewportAnchor]);
+
+  useEffect(() => {
+    if (!tocLock || tocLock.settled || tocLock.toc !== toc) return;
+    const { index, intentVersion } = tocLock;
+    const timer = window.setTimeout(() => {
+      setTocLock((prev) => {
+        if (
+          !prev ||
+          prev.index !== index ||
+          prev.intentVersion !== intentVersion ||
+          prev.settled
+        ) {
+          return prev;
+        }
+        return { ...prev, settled: true, baseline: latestAnchorRef.current };
+      });
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [tocLock, toc, viewportAnchor]);
+
+  const lockActive =
+    tocLock !== null &&
+    tocLock.toc === toc &&
+    tocLock.intentVersion === scrollIntentVersion &&
+    (!tocLock.settled || sameAnchor(tocLock.baseline, viewportAnchor));
+
   const activeTocIndex = useMemo(() => {
+    if (lockActive && tocLock && tocLock.index >= 0 && tocLock.index < toc.length) {
+      return tocLock.index;
+    }
+    if (viewportAnchor && toc.length > 0) {
+      let anchoredIdx = -1;
+      for (let i = 0; i < toc.length; i += 1) {
+        const item = toc[i];
+        const y0 = item.bbox?.[1] ?? 0;
+        if (
+          item.pdf_page < viewportAnchor.page ||
+          (item.pdf_page === viewportAnchor.page && y0 <= viewportAnchor.yNorm + 20)
+        ) {
+          anchoredIdx = i;
+        }
+      }
+      return anchoredIdx;
+    }
     let bestIdx = -1;
     for (let i = 0; i < toc.length; i += 1) {
       if (toc[i].pdf_page <= currentPage) {
@@ -84,7 +153,18 @@ export function LeftSidebar({
       }
     }
     return bestIdx;
-  }, [toc, currentPage]);
+  }, [lockActive, tocLock, viewportAnchor, currentPage, toc]);
+
+  const handleJumpToToc = (item: TocItem, index: number) => {
+    setTocLock({
+      index,
+      intentVersion: scrollIntentVersion,
+      settled: false,
+      baseline: null,
+      toc,
+    });
+    onJumpToTocItem(item);
+  };
 
   if (collapsed) {
     return null;
@@ -135,7 +215,7 @@ export function LeftSidebar({
           <OutlinePanel
             toc={toc}
             activeTocIndex={activeTocIndex}
-            onJumpToPage={onJumpToPage}
+            onJumpToTocItem={handleJumpToToc}
           />
         )}
 

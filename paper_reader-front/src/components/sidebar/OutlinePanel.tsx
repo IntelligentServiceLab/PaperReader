@@ -1,12 +1,23 @@
+import { useEffect, useRef } from 'react';
 import type { TocItem } from '../../types/workbench';
 
 interface OutlinePanelProps {
   toc: TocItem[];
   activeTocIndex: number;
-  onJumpToPage: (pdfPage: number) => void;
+  onJumpToTocItem: (item: TocItem, index: number) => void;
 }
 
-export function OutlinePanel({ toc, activeTocIndex, onJumpToPage }: OutlinePanelProps) {
+export function OutlinePanel({ toc, activeTocIndex, onJumpToTocItem }: OutlinePanelProps) {
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (activeTocIndex < 0) return;
+    itemRefs.current[activeTocIndex]?.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  }, [activeTocIndex, toc]);
+
   if (!toc.length) {
     return (
       <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center text-[12px] text-[#8C959F]">
@@ -23,8 +34,11 @@ export function OutlinePanel({ toc, activeTocIndex, onJumpToPage }: OutlinePanel
         return (
           <button
             key={`${item.source_block_id ?? idx}-${item.pdf_page}`}
+            ref={(node) => {
+              itemRefs.current[idx] = node;
+            }}
             type="button"
-            onClick={() => onJumpToPage(item.pdf_page)}
+            onClick={() => onJumpToTocItem(item, idx)}
             style={{ paddingLeft: `${10 + indent}px` }}
             className={`w-full text-left py-1.5 pr-2 rounded-lg text-[12.5px] leading-snug flex items-baseline justify-between gap-2 cursor-pointer transition-colors relative ${
               isActive

@@ -19,6 +19,7 @@ import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
 import type {
   CitationHighlight,
   PaperTranslationState,
+  TocItem,
   TranslationBlock,
   TranslationSseEvent,
   TranslationViewMode,
@@ -48,6 +49,7 @@ interface UsePaperTranslationOptions {
   setCurrentPage: Dispatch<SetStateAction<number>>;
   currentPageRef: RefObject<number>;
   setScale: Dispatch<SetStateAction<number>>;
+  setZoomMode: Dispatch<SetStateAction<'fit-width' | 'manual'>>;
   setActiveHighlights: Dispatch<SetStateAction<CitationHighlight[]>>;
   setActiveCitationId: Dispatch<SetStateAction<string | null>>;
   setHighlightVersion: Dispatch<SetStateAction<number>>;
@@ -72,6 +74,7 @@ export function usePaperTranslation({
   setCurrentPage,
   currentPageRef,
   setScale,
+  setZoomMode,
   setActiveHighlights,
   setActiveCitationId,
   setHighlightVersion,
@@ -183,6 +186,7 @@ export function usePaperTranslation({
     updateRightCollapsed(true);
     if (translationViewMode === 'split') {
       const timer = window.setTimeout(() => {
+        setZoomMode('fit-width');
         void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
           if (nextScale !== null && nextScale !== undefined) {
             setScale(nextScale);
@@ -191,7 +195,15 @@ export function usePaperTranslation({
       }, 80);
       return () => window.clearTimeout(timer);
     }
-  }, [translationViewMode, activePaperId, pdfDoc, pdfRef, updateRightCollapsed, setScale]);
+  }, [
+    translationViewMode,
+    activePaperId,
+    pdfDoc,
+    pdfRef,
+    updateRightCollapsed,
+    setScale,
+    setZoomMode,
+  ]);
 
   // Left -> Right synchronized smooth scroll with 450ms lock
   useEffect(() => {
@@ -212,6 +224,51 @@ export function usePaperTranslation({
       pdfRef.current?.scrollToPage(page, true);
     },
     [translationViewMode, setCurrentPage, currentPageRef, translationPaneRef, pdfRef]
+  );
+
+  const handleJumpToTocItem = useCallback(
+    (item: TocItem) => {
+      const page = item.pdf_page;
+      const bbox = item.bbox ?? undefined;
+      if (translationViewMode === 'split' && syncScroll) {
+        syncLockUntilRef.current = Date.now() + 1200;
+      }
+      setCurrentPage(page);
+      currentPageRef.current = page;
+
+      if (translationViewMode === 'only') {
+        translationPaneRef.current?.scrollToBlock(
+          page,
+          item.source_block_id,
+          item.bbox ?? null,
+          true
+        );
+        return;
+      }
+
+      if (bbox) {
+        pdfRef.current?.scrollToHighlight(page, bbox, 'top');
+      } else {
+        pdfRef.current?.scrollToPage(page, true);
+      }
+
+      if (translationViewMode === 'split' && syncScroll) {
+        translationPaneRef.current?.scrollToBlock(
+          page,
+          item.source_block_id,
+          item.bbox ?? null,
+          true
+        );
+      }
+    },
+    [
+      translationViewMode,
+      syncScroll,
+      setCurrentPage,
+      currentPageRef,
+      pdfRef,
+      translationPaneRef,
+    ]
   );
 
   const handleChangeTranslationViewMode = (nextMode: TranslationViewMode) => {
@@ -239,6 +296,7 @@ export function usePaperTranslation({
       updateRightCollapsed(true);
       syncLockUntilRef.current = Date.now() + 700;
       window.setTimeout(() => {
+        setZoomMode('fit-width');
         void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
           if (nextScale !== null && nextScale !== undefined) {
             setScale(nextScale);
@@ -256,6 +314,7 @@ export function usePaperTranslation({
 
     if (nextMode === 'off' && prevMode === 'only') {
       window.setTimeout(() => {
+        setZoomMode('fit-width');
         void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
           if (nextScale !== null && nextScale !== undefined) {
             setScale(nextScale);
@@ -447,6 +506,7 @@ export function usePaperTranslation({
     abortTranslationStreams,
     resetTranslationForPaper,
     handleJumpToPage,
+    handleJumpToTocItem,
     handleChangeTranslationViewMode,
     handleTranslateFull,
     handleStopFull,

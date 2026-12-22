@@ -44,27 +44,37 @@ export function usePdfPages({
     }
   }, []);
 
-  const scrollToHighlight = useCallback((pdfPage: number, bbox?: BBox) => {
-    const container = scrollRef.current;
-    const wrap = pageNodesRef.current.get(Number(pdfPage));
-    if (!container || !wrap) return;
+  const scrollToHighlight = useCallback(
+    (pdfPage: number, bbox?: BBox, align: 'center' | 'top' = 'center') => {
+      const container = scrollRef.current;
+      const wrap = pageNodesRef.current.get(Number(pdfPage));
+      if (!container || !wrap) return;
 
-    if (!bbox) {
-      wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
-    }
+      if (!bbox) {
+        if (align === 'top') {
+          scrollToPage(pdfPage, true);
+        } else {
+          wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
 
-    const centerYRatio = ((bbox[1] + bbox[3]) / 2) / 1000;
-    const targetTop =
-      wrap.offsetTop +
-      wrap.offsetHeight * centerYRatio -
-      container.clientHeight * 0.42;
+      const yRatio =
+        align === 'top' ? bbox[1] / 1000 : ((bbox[1] + bbox[3]) / 2) / 1000;
+      const viewportOffset =
+        align === 'top'
+          ? Math.max(28, container.clientHeight * 0.12)
+          : container.clientHeight * 0.42;
+      const targetTop =
+        wrap.offsetTop + wrap.offsetHeight * yRatio - viewportOffset;
 
-    container.scrollTo({
-      top: Math.max(0, targetTop),
-      behavior: 'smooth',
-    });
-  }, [scrollRef]);
+      container.scrollTo({
+        top: Math.max(0, targetTop),
+        behavior: 'smooth',
+      });
+    },
+    [scrollRef, scrollToPage]
+  );
 
   useEffect(() => {
     restoredForPaperRef.current = null;

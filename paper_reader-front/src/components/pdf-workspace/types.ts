@@ -7,12 +7,16 @@ import type {
   HighlightColor,
   PdfHighlightItem,
   PendingRegion,
+  TocHighlightTarget,
+  ViewportAnchor,
 } from '../../types/workbench';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
 
+export type ScrollAlign = 'center' | 'top';
+
 export interface PdfWorkspaceHandle {
   scrollToPage: (pdfPage: number, smooth?: boolean) => void;
-  scrollToHighlight: (pdfPage: number, bbox?: BBox) => void;
+  scrollToHighlight: (pdfPage: number, bbox?: BBox, align?: ScrollAlign) => void;
   computeFitWidthScale: () => Promise<number | null>;
 }
 
@@ -34,6 +38,7 @@ export interface PdfWorkspaceProps {
   activeHighlightId?: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
+  tocHighlight?: TocHighlightTarget | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
   highlightVersion: number;
@@ -47,6 +52,8 @@ export interface PdfWorkspaceProps {
   onTotalPagesChange: (total: number) => void;
   onPdfDocChange?: (doc: PDFDocumentProxy | null) => void;
   onCurrentPageChange: (page: number) => void;
+  onViewportAnchorChange?: (anchor: ViewportAnchor) => void;
+  onUserScrollIntent?: () => void;
   onSaveProgress: (paperId: string, page: number) => void;
   onRegionSelected: (region: PendingRegion) => void;
   onAskTextSelection: (region: PendingRegion) => void;
@@ -100,6 +107,7 @@ export interface PageBoxProps {
   focusedHighlightId: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
+  tocHighlight?: TocHighlightTarget | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
   highlightVersion: number;

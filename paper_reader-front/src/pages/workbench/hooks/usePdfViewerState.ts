@@ -9,7 +9,11 @@ import {
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { updatePaperProgressApi } from '../../../api/papers';
 import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
-import type { PaperItem } from '../../../types/workbench';
+import type {
+  PaperItem,
+  TocHighlightTarget,
+  ViewportAnchor,
+} from '../../../types/workbench';
 import { stepZoomIn, stepZoomOut } from '../helpers';
 
 interface UsePdfViewerStateOptions {
@@ -36,6 +40,8 @@ export function usePdfViewerState({
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
+  const [viewportAnchor, setViewportAnchor] = useState<ViewportAnchor | null>(null);
+  const [tocHighlight, setTocHighlight] = useState<TocHighlightTarget | null>(null);
 
   const totalPagesRef = useRef<number>(0);
   const currentPageRef = useRef<number>(1);
@@ -110,6 +116,10 @@ export function usePdfViewerState({
     totalPagesRef.current = 0;
     setCurrentPage(1);
     currentPageRef.current = 1;
+    setScale(1.25);
+    setZoomMode('fit-width');
+    setViewportAnchor(null);
+    setTocHighlight(null);
   }, []);
 
   return {
@@ -134,6 +144,10 @@ export function usePdfViewerState({
     setSearchOpen: setSearchOpen as Dispatch<SetStateAction<boolean>>,
     searchFocusTrigger,
     setSearchFocusTrigger: setSearchFocusTrigger as Dispatch<SetStateAction<number>>,
+    viewportAnchor,
+    setViewportAnchor,
+    tocHighlight,
+    setTocHighlight,
     handleZoomIn,
     handleZoomOut,
     handleFitWidth,

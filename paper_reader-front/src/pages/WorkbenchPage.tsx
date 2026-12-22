@@ -2,7 +2,7 @@
  * 工作台页面编排入口：只负责组合各领域 hooks 与布局组件。
  * 状态与行为位于 ./workbench/hooks，中心阅读区与弹窗位于 ./workbench/WorkbenchCenterPane 与 WorkbenchOverlays。
  */
-import { useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { LeftSidebar } from '../components/LeftSidebar';
 import type { PaperTranslationPaneHandle } from '../components/PaperTranslationPane';
@@ -10,6 +10,7 @@ import type { PdfWorkspaceHandle } from '../components/PdfWorkspace';
 import { RightChatPanel } from '../components/RightChatPanel';
 import { TopToolbar } from '../components/TopToolbar';
 import { useAuth } from '../context/AuthContext';
+import type { TocItem } from '../types/workbench';
 import { ENABLE_PPT_STUDIO } from './workbench/constants';
 import { computeEffectiveSidebarWidths } from './workbench/helpers';
 import { usePaperConversation } from './workbench/hooks/usePaperConversation';
@@ -31,6 +32,18 @@ export function WorkbenchPage() {
   const { user, signOut, signOutAll } = useAuth();
   const pdfRef = useRef<PdfWorkspaceHandle | null>(null);
   const translationPaneRef = useRef<PaperTranslationPaneHandle | null>(null);
+  const [scrollIntentVersion, setScrollIntentVersion] = useState(0);
+  const handleUserScrollIntent = useCallback(() => {
+    setScrollIntentVersion((v) => v + 1);
+  }, []);
+  const tocHighlightTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (tocHighlightTimerRef.current !== null) {
+        window.clearTimeout(tocHighlightTimerRef.current);
+      }
+    };
+  }, []);
 
   const shell = useWorkbenchShell();
   const layout = useWorkbenchLayout();
@@ -105,11 +118,37 @@ export function WorkbenchPage() {
     setCurrentPage: viewer.setCurrentPage,
     currentPageRef: viewer.currentPageRef,
     setScale: viewer.setScale,
+    setZoomMode: viewer.setZoomMode,
     setActiveHighlights: notes.setActiveHighlights,
     setActiveCitationId: notes.setActiveCitationId,
     setHighlightVersion: notes.setHighlightVersion,
     setActiveTransBlockId: notes.setActiveTransBlockId,
   });
+
+  const jumpToTocItem = translation.handleJumpToTocItem;
+  const translationViewMode = translation.translationViewMode;
+  const setTocHighlight = viewer.setTocHighlight;
+
+  const handleJumpToTocItem = useCallback(
+    (item: TocItem) => {
+      jumpToTocItem(item);
+      if (!item.bbox || translationViewMode === 'only') return;
+      const bbox = item.bbox;
+      setTocHighlight((prev) => ({
+        pdf_page: item.pdf_page,
+        bbox,
+        token: (prev?.token ?? 0) + 1,
+      }));
+      if (tocHighlightTimerRef.current !== null) {
+        window.clearTimeout(tocHighlightTimerRef.current);
+      }
+      tocHighlightTimerRef.current = window.setTimeout(() => {
+        tocHighlightTimerRef.current = null;
+        setTocHighlight(null);
+      }, 2600);
+    },
+    [jumpToTocItem, translationViewMode, setTocHighlight]
+  );
 
   const lifecycle = usePaperLifecycle({
     navigate,
@@ -246,6 +285,8 @@ export function WorkbenchPage() {
           activeTab={layout.leftTab}
           onTabChange={layout.handleLeftTabChange}
           toc={notes.toc}
+          viewportAnchor={viewer.viewportAnchor}
+          scrollIntentVersion={scrollIntentVersion}
           annotations={notes.annotations}
           highlights={notes.highlights}
           threads={notes.threads}
@@ -255,6 +296,7 @@ export function WorkbenchPage() {
           busy={conversation.busy}
           exportingNotes={notes.exportingNotes}
           onJumpToPage={translation.handleJumpToPage}
+          onJumpToTocItem={handleJumpToTocItem}
           onJumpToHighlightRect={notes.handleJumpToHighlightRect}
           onOpenAnnotation={(id) => void conversation.handleOpenAnnotation(id)}
           onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
@@ -293,6 +335,7 @@ export function WorkbenchPage() {
           onOpenUpload={() => shell.setUploadOpen(true)}
           initialPage={library.activePaper?.last_page ?? 1}
           currentPage={viewer.currentPage}
+          tocHighlight={viewer.tocHighlight}
           scale={viewer.scale}
           zoomMode={viewer.zoomMode}
           isResizingLayout={layout.isResizingLayout}
@@ -318,6 +361,8 @@ export function WorkbenchPage() {
           onTotalPagesChange={viewer.handleTotalPagesChange}
           onPdfDocChange={viewer.setPdfDoc}
           onCurrentPageChange={viewer.handleCurrentPageChange}
+          onViewportAnchorChange={viewer.setViewportAnchor}
+          onUserScrollIntent={handleUserScrollIntent}
           onSaveProgress={viewer.handleSaveProgress}
           onRegionSelected={conversation.handleRegionSelected}
           onAskTextSelection={conversation.handleRegionSelected}

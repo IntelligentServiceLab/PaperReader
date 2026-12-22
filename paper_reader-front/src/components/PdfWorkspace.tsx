@@ -40,6 +40,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeHighlightId = null,
     activeAnnotationId,
     pendingRegion,
+    tocHighlight = null,
     activeHighlights,
     activeCitationId,
     highlightVersion,
@@ -53,6 +54,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onTotalPagesChange,
     onPdfDocChange,
     onCurrentPageChange,
+    onViewportAnchorChange,
+    onUserScrollIntent,
     onSaveProgress,
     onRegionSelected,
     onAskTextSelection,
@@ -126,6 +129,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     initialPage,
     pageNodesRef,
     onCurrentPageChange,
+    onViewportAnchorChange,
     onSaveProgress,
   });
 
@@ -353,6 +357,22 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onWheel={onUserScrollIntent}
+        onTouchStart={onUserScrollIntent}
+        onPointerDown={onUserScrollIntent}
+        onKeyDown={(e) => {
+          if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'PageUp' ||
+            e.key === 'PageDown' ||
+            e.key === 'Home' ||
+            e.key === 'End' ||
+            e.key === ' '
+          ) {
+            onUserScrollIntent?.();
+          }
+        }}
         onMouseDown={(e) => {
           if (textSelection && !(e.target instanceof HTMLElement && e.target.closest('.textLayer'))) {
             setTextSelection(null);
@@ -416,6 +436,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               focusedHighlightId={focusedHighlightId}
               activeAnnotationId={activeAnnotationId}
               pendingRegion={pendingRegion}
+              tocHighlight={
+                tocHighlight && tocHighlight.pdf_page === pageNum ? tocHighlight : null
+              }
               activeHighlights={activeHighlights}
               activeCitationId={activeCitationId}
               highlightVersion={highlightVersion}

@@ -33,6 +33,7 @@ export const PdfPageView = memo(function PdfPageView({
   focusedHighlightId,
   activeAnnotationId,
   pendingRegion,
+  tocHighlight,
   activeHighlights,
   activeCitationId,
   highlightVersion,
@@ -441,6 +442,15 @@ export const PdfPageView = memo(function PdfPageView({
               {dragRect.bboxLabel}
             </span>
           </div>
+        )}
+
+        {/* 2c. 目录定位目标块脉冲提示 */}
+        {tocHighlight && (
+          <div
+            key={tocHighlight.token}
+            style={bboxToStyle(tocHighlight.bbox)}
+            className="absolute rounded-[8px] border-[1.5px] border-[#D97706] bg-[rgba(217,119,6,0.12)] pointer-events-none toc-target-pulse"
+          />
         )}
 
         {/* 3. 引用回指蓝色脉冲框 */}

@@ -6,6 +6,7 @@ import type {
   PdfHighlightItem,
   ThreadItem,
   TocItem,
+  ViewportAnchor,
 } from '../../types/workbench';
 
 export type LeftTabKey = 'toc' | 'annotations' | 'threads';
@@ -25,6 +26,8 @@ export interface LeftSidebarProps {
   activeTab: LeftTabKey;
   onTabChange: (tab: LeftTabKey) => void;
   toc: TocItem[];
+  viewportAnchor?: ViewportAnchor | null;
+  scrollIntentVersion?: number;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
   threads: ThreadItem[];
@@ -34,6 +37,7 @@ export interface LeftSidebarProps {
   busy: boolean;
   exportingNotes: boolean;
   onJumpToPage: (pdfPage: number) => void;
+  onJumpToTocItem: (item: TocItem) => void;
   onJumpToHighlightRect: (pdfPage: number, bbox: BBox, highlightId: number) => void;
   onOpenAnnotation: (annotationId: string) => void;
   onUpdateAnnotationNote: (annotationId: string, note: string) => Promise<void>;

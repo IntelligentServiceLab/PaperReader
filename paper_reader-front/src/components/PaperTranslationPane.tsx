@@ -2,6 +2,7 @@ import {
   forwardRef,
   memo,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -30,11 +31,13 @@ import {
 } from 'lucide-react';
 import type {
   AiConfigStatus,
+  BBox,
   PaperStatusResponse,
   PaperTranslationState,
   TranslationBlock,
   TranslationPage,
   TranslationViewMode,
+  ViewportAnchor,
 } from '../types/workbench';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { escapeHtml, renderLatexInHtmlElement } from '../utils/latex';
@@ -43,6 +46,12 @@ import { MarkdownContent } from './MarkdownContent';
 
 export interface PaperTranslationPaneHandle {
   scrollToPage: (pdfPage: number, smooth?: boolean) => void;
+  scrollToBlock: (
+    pdfPage: number,
+    blockId?: string | null,
+    bbox?: BBox | null,
+    smooth?: boolean
+  ) => void;
 }
 
 interface PaperTranslationPaneProps {
@@ -65,6 +74,8 @@ interface PaperTranslationPaneProps {
   syncScroll: boolean;
   onToggleSyncScroll: () => void;
   onCurrentPageChange?: (page: number) => void;
+  onViewportAnchorChange?: (anchor: ViewportAnchor) => void;
+  onUserScrollIntent?: () => void;
   onTranslateFull: () => void;
   onStopFull: () => void;
   onRetryBlock: (blockId: string) => void;
@@ -465,6 +476,9 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
     if (!refText) return null;
     return (
       <div
+        data-trans-block={block.block_id}
+        data-trans-block-page={block.pdf_page}
+        data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
         onClick={() => onSelect(block)}
         className={`group/block rounded-xl border transition-colors cursor-pointer ${
           isActive
@@ -728,6 +742,9 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
 
   return (
     <div
+      data-trans-block={block.block_id}
+      data-trans-block-page={block.pdf_page}
+      data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
       onClick={() => onSelect(block)}
       className={`group/block relative rounded-xl px-3 py-2 -mx-3 transition-all cursor-pointer ${
         isActive
@@ -874,6 +891,62 @@ function PageSkeleton({ translating }: { translating: boolean }) {
   );
 }
 
+const PANE_TOP_MARGIN_RATIO = 0.12;
+
+function scrollPaneToPage(container: HTMLElement, pdfPage: number, smooth = true) {
+  const target = container.querySelector<HTMLElement>(
+    `[data-trans-page="${Number(pdfPage)}"]`
+  );
+  if (!target) return;
+  const offsetTop = target.offsetTop - 16;
+  container.scrollTo({
+    top: Math.max(0, offsetTop),
+    behavior: smooth ? 'smooth' : 'auto',
+  });
+}
+
+function scrollPaneToBlock(
+  container: HTMLElement,
+  pdfPage: number,
+  blockId?: string | null,
+  bbox?: BBox | null,
+  smooth = true
+) {
+  const pageEl = container.querySelector<HTMLElement>(
+    `[data-trans-page="${Number(pdfPage)}"]`
+  );
+  const containerRect = container.getBoundingClientRect();
+  const margin = Math.max(24, Math.round(container.clientHeight * PANE_TOP_MARGIN_RATIO));
+
+  if (blockId) {
+    const scope = pageEl ?? container;
+    const blocks = scope.querySelectorAll<HTMLElement>('[data-trans-block]');
+    for (const el of Array.from(blocks)) {
+      if (el.getAttribute('data-trans-block') !== blockId) continue;
+      const rect = el.getBoundingClientRect();
+      const top = container.scrollTop + (rect.top - containerRect.top) - margin;
+      container.scrollTo({
+        top: Math.max(0, top),
+        behavior: smooth ? 'smooth' : 'auto',
+      });
+      return;
+    }
+  }
+
+  if (pageEl && bbox && bbox.length === 4) {
+    const pageRect = pageEl.getBoundingClientRect();
+    const pageTop = container.scrollTop + (pageRect.top - containerRect.top);
+    const top = pageTop + pageEl.offsetHeight * (bbox[1] / 1000) - margin;
+    container.scrollTo({
+      top: Math.max(0, top),
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+    return;
+  }
+
+  scrollPaneToPage(container, pdfPage, smooth);
+}
+
 export const PaperTranslationPane = forwardRef<
   PaperTranslationPaneHandle,
   PaperTranslationPaneProps
@@ -898,6 +971,8 @@ export const PaperTranslationPane = forwardRef<
     syncScroll,
     onToggleSyncScroll,
     onCurrentPageChange,
+    onViewportAnchorChange,
+    onUserScrollIntent,
     onTranslateFull,
     onStopFull,
     onRetryBlock,
@@ -910,12 +985,17 @@ export const PaperTranslationPane = forwardRef<
   ref
 ) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lastReportedAnchorRef = useRef<ViewportAnchor | null>(null);
   const onSelectBlockRef = useRef(onSelectBlock);
   const onRetryBlockRef = useRef(onRetryBlock);
   const onPreviewImageRef = useRef(onPreviewImage);
   onSelectBlockRef.current = onSelectBlock;
   onRetryBlockRef.current = onRetryBlock;
   onPreviewImageRef.current = onPreviewImage;
+
+  useEffect(() => {
+    lastReportedAnchorRef.current = null;
+  }, [paperId]);
 
   const stableSelectBlock = useCallback(
     (block: TranslationBlock) => onSelectBlockRef.current(block),
@@ -936,46 +1016,109 @@ export const PaperTranslationPane = forwardRef<
       scrollToPage: (pdfPage: number, smooth = true) => {
         const container = scrollRef.current;
         if (!container) return;
-        const target = container.querySelector<HTMLElement>(
-          `[data-trans-page="${Number(pdfPage)}"]`
-        );
-        if (!target) return;
-        const offsetTop = target.offsetTop - 16;
-        container.scrollTo({
-          top: Math.max(0, offsetTop),
-          behavior: smooth ? 'smooth' : 'auto',
-        });
+        scrollPaneToPage(container, pdfPage, smooth);
+      },
+      scrollToBlock: (
+        pdfPage: number,
+        blockId?: string | null,
+        bbox?: BBox | null,
+        smooth = true
+      ) => {
+        const container = scrollRef.current;
+        if (!container) return;
+        scrollPaneToBlock(container, pdfPage, blockId, bbox, smooth);
       },
     }),
     []
   );
 
   const handlePaneScroll = () => {
-    if (viewMode !== 'only' || !onCurrentPageChange) return;
+    if (viewMode !== 'only') return;
     const container = scrollRef.current;
     if (!container) return;
     const cards = container.querySelectorAll<HTMLElement>('[data-trans-page]');
     if (!cards.length) return;
 
-    const viewTop = container.scrollTop;
+    const containerRect = container.getBoundingClientRect();
+    const viewTop = containerRect.top;
     const viewBottom = viewTop + container.clientHeight;
     let bestPage = 1;
     let bestOverlap = -1;
+    let bestCard: HTMLElement | null = null;
 
-    cards.forEach((card) => {
+    for (const card of Array.from(cards)) {
       const pageNum = Number(card.getAttribute('data-trans-page'));
-      if (!Number.isFinite(pageNum)) return;
-      const top = card.offsetTop;
-      const bottom = top + card.offsetHeight;
+      if (!Number.isFinite(pageNum)) continue;
+      const rect = card.getBoundingClientRect();
+      const top = rect.top;
+      const bottom = rect.bottom;
       const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
       if (overlap > bestOverlap) {
         bestOverlap = overlap;
         bestPage = pageNum;
+        bestCard = card;
       }
-    });
+    }
 
     if (bestOverlap > 0) {
-      onCurrentPageChange(bestPage);
+      onCurrentPageChange?.(bestPage);
+    }
+
+    if (!onViewportAnchorChange) return;
+
+    const probeY = viewTop + container.clientHeight * 0.18;
+    const blockEls = container.querySelectorAll<HTMLElement>('[data-trans-block]');
+    let anchorBlock: HTMLElement | null = null;
+    for (const el of Array.from(blockEls)) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top <= probeY) {
+        anchorBlock = el;
+      } else {
+        break;
+      }
+    }
+
+    let anchorPage = bestPage;
+    let yNorm = 0;
+    if (anchorBlock) {
+      const pageAttr = Number(anchorBlock.getAttribute('data-trans-block-page'));
+      if (Number.isFinite(pageAttr) && pageAttr > 0) {
+        anchorPage = pageAttr;
+      }
+      const y0Attr = anchorBlock.getAttribute('data-trans-block-y0');
+      const y0 = y0Attr !== null && y0Attr !== '' ? Number(y0Attr) : NaN;
+      if (Number.isFinite(y0)) {
+        yNorm = Math.min(1000, Math.max(0, y0));
+      } else {
+        const blockPage = anchorBlock.closest<HTMLElement>('[data-trans-page]');
+        if (blockPage) {
+          const pageRect = blockPage.getBoundingClientRect();
+          yNorm =
+            pageRect.height > 0
+              ? ((probeY - pageRect.top) / pageRect.height) * 1000
+              : 0;
+        }
+      }
+    } else if (bestCard) {
+      const pageRect = bestCard.getBoundingClientRect();
+      yNorm =
+        pageRect.height > 0
+          ? ((probeY - pageRect.top) / pageRect.height) * 1000
+          : 0;
+    }
+
+    const nextAnchor: ViewportAnchor = {
+      page: anchorPage,
+      yNorm: Math.round(Math.min(1000, Math.max(0, yNorm))),
+    };
+    const lastAnchor = lastReportedAnchorRef.current;
+    if (
+      !lastAnchor ||
+      lastAnchor.page !== nextAnchor.page ||
+      Math.abs(lastAnchor.yNorm - nextAnchor.yNorm) >= 15
+    ) {
+      lastReportedAnchorRef.current = nextAnchor;
+      onViewportAnchorChange(nextAnchor);
     }
   };
 
@@ -1044,6 +1187,22 @@ export const PaperTranslationPane = forwardRef<
       <div
         ref={scrollRef}
         onScroll={handlePaneScroll}
+        onWheel={onUserScrollIntent}
+        onTouchStart={onUserScrollIntent}
+        onPointerDown={onUserScrollIntent}
+        onKeyDown={(e) => {
+          if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'PageUp' ||
+            e.key === 'PageDown' ||
+            e.key === 'Home' ||
+            e.key === 'End' ||
+            e.key === ' '
+          ) {
+            onUserScrollIntent?.();
+          }
+        }}
         style={{ '--trans-font-scale': String(transFontScale) } as CSSProperties}
         className="translation-reading-body flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bg-canvas)]"
       >

@@ -786,6 +786,37 @@
   animation: citePulse 1.45s ease-in-out 3;
 }
 
+@keyframes tocTargetPulse {
+  0% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.36);
+  }
+  10% {
+    opacity: 1;
+  }
+  32% {
+    box-shadow: 0 0 0 8px rgba(217, 119, 6, 0);
+  }
+  48% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.3);
+  }
+  68% {
+    box-shadow: 0 0 0 7px rgba(217, 119, 6, 0);
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    box-shadow: 0 0 0 7px rgba(217, 119, 6, 0);
+  }
+}
+
+.toc-target-pulse {
+  animation: tocTargetPulse 2.3s ease-out 1 forwards;
+}
+
 /* PDF.js TextLayer core styling */
 .textLayer {
   color-scheme: only light;

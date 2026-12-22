@@ -1,5 +1,16 @@
 export type BBox = [number, number, number, number];
 
+export interface ViewportAnchor {
+  page: number;
+  yNorm: number;
+}
+
+export interface TocHighlightTarget {
+  pdf_page: number;
+  bbox: BBox;
+  token: number;
+}
+
 export type ReaderTheme = 'paper' | 'sepia' | 'night';
 
 export interface UserProfile {

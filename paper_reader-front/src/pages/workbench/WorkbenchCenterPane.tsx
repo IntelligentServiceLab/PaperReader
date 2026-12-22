@@ -15,8 +15,10 @@ import type {
   PaperTranslationState,
   PdfHighlightItem,
   PendingRegion,
+  TocHighlightTarget,
   TranslationBlock,
   TranslationViewMode,
+  ViewportAnchor,
 } from '../../types/workbench';
 
 interface WorkbenchCenterPaneProps {
@@ -34,6 +36,7 @@ interface WorkbenchCenterPaneProps {
   onOpenUpload: () => void;
   initialPage: number;
   currentPage: number;
+  tocHighlight?: TocHighlightTarget | null;
   scale: number;
   zoomMode: 'fit-width' | 'manual';
   isResizingLayout: boolean;
@@ -59,6 +62,8 @@ interface WorkbenchCenterPaneProps {
   onTotalPagesChange: (total: number) => void;
   onPdfDocChange: (doc: PDFDocumentProxy | null) => void;
   onCurrentPageChange: (page: number) => void;
+  onViewportAnchorChange: (anchor: ViewportAnchor) => void;
+  onUserScrollIntent: () => void;
   onSaveProgress: (paperId: string, page: number) => void;
   onRegionSelected: (region: PendingRegion) => void;
   onAskTextSelection: (region: PendingRegion) => void;
@@ -129,6 +134,7 @@ export function WorkbenchCenterPane({
   onOpenUpload,
   initialPage,
   currentPage,
+  tocHighlight = null,
   scale,
   zoomMode,
   isResizingLayout,
@@ -154,6 +160,8 @@ export function WorkbenchCenterPane({
   onTotalPagesChange,
   onPdfDocChange,
   onCurrentPageChange,
+  onViewportAnchorChange,
+  onUserScrollIntent,
   onSaveProgress,
   onRegionSelected,
   onAskTextSelection,
@@ -234,6 +242,7 @@ export function WorkbenchCenterPane({
           onOpenUpload={onOpenUpload}
           initialPage={initialPage}
           currentPage={currentPage}
+          tocHighlight={tocHighlight}
           scale={scale}
           fitWidthMode={zoomMode === 'fit-width' && translationViewMode !== 'only'}
           isResizingLayout={isResizingLayout}
@@ -259,6 +268,8 @@ export function WorkbenchCenterPane({
           onTotalPagesChange={onTotalPagesChange}
           onPdfDocChange={onPdfDocChange}
           onCurrentPageChange={onCurrentPageChange}
+          onViewportAnchorChange={onViewportAnchorChange}
+          onUserScrollIntent={onUserScrollIntent}
           onSaveProgress={onSaveProgress}
           onRegionSelected={onRegionSelected}
           onAskTextSelection={onAskTextSelection}
@@ -309,6 +320,8 @@ export function WorkbenchCenterPane({
           syncScroll={syncScroll}
           onToggleSyncScroll={onToggleSyncScroll}
           onCurrentPageChange={onCurrentPageChange}
+          onViewportAnchorChange={onViewportAnchorChange}
+          onUserScrollIntent={onUserScrollIntent}
           onTranslateFull={onTranslateFull}
           onStopFull={onStopFull}
           onRetryBlock={onRetryBlock}
