@@ -10,6 +10,7 @@ import { PdfWorkspace, type PdfWorkspaceHandle, type PdfWorkspaceProps } from '.
 import type {
   AiConfigStatus,
   AnnotationItem,
+  AnnotationLayerVisibility,
   BBox,
   CitationHighlight,
   PaperStatusResponse,
@@ -47,7 +48,7 @@ interface WorkbenchCenterPaneProps {
   onAutoFitScale: PdfWorkspaceProps['onAutoFitScale'];
   selectMode: boolean;
   textBoxMode: boolean;
-  showAnnotations: boolean;
+  annotationVisibility: AnnotationLayerVisibility;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
   activeHighlightId: number | null;
@@ -62,6 +63,7 @@ interface WorkbenchCenterPaneProps {
   onCloseSearch: () => void;
   onClearCitation: () => void;
   onClearActiveHighlight: () => void;
+  onClearActiveAnnotation: () => void;
   onFocusCitation: () => void;
   onTotalPagesChange: (total: number) => void;
   onPdfDocChange: (doc: PDFDocumentProxy | null) => void;
@@ -82,7 +84,6 @@ interface WorkbenchCenterPaneProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onSetScale?: (nextScale: number) => void;
-  onOpenAnnotation: (annotationId: string) => void;
 
   translationPaneRef: RefObject<PaperTranslationPaneHandle | null>;
   paperParseStatus: string;
@@ -149,7 +150,7 @@ export function WorkbenchCenterPane({
   onAutoFitScale,
   selectMode,
   textBoxMode,
-  showAnnotations,
+  annotationVisibility,
   annotations,
   highlights,
   activeHighlightId,
@@ -164,6 +165,7 @@ export function WorkbenchCenterPane({
   onCloseSearch,
   onClearCitation,
   onClearActiveHighlight,
+  onClearActiveAnnotation,
   onFocusCitation,
   onTotalPagesChange,
   onPdfDocChange,
@@ -184,7 +186,6 @@ export function WorkbenchCenterPane({
   onZoomIn,
   onZoomOut,
   onSetScale,
-  onOpenAnnotation,
   translationPaneRef,
   paperParseStatus,
   paperIngestStatus,
@@ -288,7 +289,7 @@ export function WorkbenchCenterPane({
           onAutoFitScale={onAutoFitScale}
           selectMode={selectMode}
           textBoxMode={textBoxMode}
-          showAnnotations={showAnnotations}
+          annotationVisibility={annotationVisibility}
           annotations={annotations}
           highlights={highlights}
           equationBBoxesByPage={equationBBoxesByPage}
@@ -305,6 +306,7 @@ export function WorkbenchCenterPane({
           onCloseSearch={onCloseSearch}
           onClearCitation={onClearCitation}
           onClearActiveHighlight={onClearActiveHighlight}
+          onClearActiveAnnotation={onClearActiveAnnotation}
           onFocusCitation={onFocusCitation}
           onTotalPagesChange={onTotalPagesChange}
           onPdfDocChange={onPdfDocChange}
@@ -325,7 +327,6 @@ export function WorkbenchCenterPane({
           onZoomIn={onZoomIn}
           onZoomOut={onZoomOut}
           onSetScale={onSetScale}
-          onOpenAnnotation={onOpenAnnotation}
         />
       </div>
 

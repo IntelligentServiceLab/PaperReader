@@ -4,7 +4,12 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react';
-import type { BBox, CitationHighlight, PdfHighlightItem } from '../../types/workbench';
+import type {
+  AnnotationLayerVisibility,
+  BBox,
+  CitationHighlight,
+  PdfHighlightItem,
+} from '../../types/workbench';
 import { mergeBBoxes } from '../../utils/highlights';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
 import { extractNormalizedLineRects, filterOutEquationRects } from './geometry';
@@ -18,11 +23,13 @@ interface UsePdfSelectionInteractionOptions {
   textBBoxesByPage?: Record<number, BBox[]>;
   selectMode: boolean;
   textBoxMode: boolean;
-  showAnnotations: boolean;
+  annotationVisibility: AnnotationLayerVisibility;
   activeHighlightId: number | null;
+  activeAnnotationId: string | null;
   activeCitationId: string | null;
   activeHighlights: CitationHighlight[];
   onClearActiveHighlight?: () => void;
+  onClearActiveAnnotation?: () => void;
   onClearCitation?: () => void;
 }
 
@@ -35,11 +42,13 @@ export function usePdfSelectionInteraction({
   textBBoxesByPage,
   selectMode,
   textBoxMode,
-  showAnnotations,
+  annotationVisibility,
   activeHighlightId,
+  activeAnnotationId,
   activeCitationId,
   activeHighlights,
   onClearActiveHighlight,
+  onClearActiveAnnotation,
   onClearCitation,
 }: UsePdfSelectionInteractionOptions) {
   const [textSelection, setTextSelection] = useState<TextSelectionState | null>(null);
@@ -48,13 +57,21 @@ export function usePdfSelectionInteraction({
   const [editingTextBoxId, setEditingTextBoxId] = useState<number | null>(null);
   const [draftTextBox, setDraftTextBox] = useState<DraftTextBoxState | null>(null);
 
-  /** 切入纯净阅读时收起高亮编辑浮层与自由文字框选中/编辑/草稿态（保留 textSelection 以便继续翻译/复制）。 */
-  const clearAnnotationInteraction = useCallback(() => {
+  const clearHighlightInteraction = useCallback(() => {
     setEditingHighlight(null);
+  }, []);
+
+  const clearTextBoxInteraction = useCallback(() => {
     setSelectedTextBoxId(null);
     setEditingTextBoxId(null);
     setDraftTextBox(null);
   }, []);
+
+  /** 切入纯净阅读时收起高亮编辑浮层与自由文字框选中/编辑/草稿态（保留 textSelection 以便继续翻译/复制）。 */
+  const clearAnnotationInteraction = useCallback(() => {
+    clearHighlightInteraction();
+    clearTextBoxInteraction();
+  }, [clearHighlightInteraction, clearTextBoxInteraction]);
 
   const resetInteraction = useCallback(() => {
     setTextSelection(null);
@@ -62,7 +79,7 @@ export function usePdfSelectionInteraction({
   }, [clearAnnotationInteraction]);
 
   const tryOpenClickedHighlight = (ev: ReactMouseEvent<HTMLDivElement>): boolean => {
-    if (!showAnnotations) {
+    if (!annotationVisibility.highlights) {
       setEditingHighlight(null);
       return false;
     }
@@ -150,6 +167,9 @@ export function usePdfSelectionInteraction({
         if (!clickedScrollbar) {
           if (activeHighlightId !== null && onClearActiveHighlight) {
             onClearActiveHighlight();
+          }
+          if (activeAnnotationId !== null && onClearActiveAnnotation) {
+            onClearActiveAnnotation();
           }
           if ((activeCitationId || activeHighlights.length > 0) && onClearCitation) {
             onClearCitation();
@@ -260,6 +280,8 @@ export function usePdfSelectionInteraction({
     activeEditingHighlight,
     handleTextMouseUp,
     clearNativeSelection,
+    clearHighlightInteraction,
+    clearTextBoxInteraction,
     clearAnnotationInteraction,
     resetInteraction,
   };

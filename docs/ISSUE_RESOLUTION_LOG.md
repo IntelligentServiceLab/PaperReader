@@ -184,22 +184,17 @@
 - **问题描述**：对某段落创建 AI 标签后，无法再对该段落内的某句话划词进行 AI 提问或高亮，且框选模式下易误触打开旧标签。
 - **根因分析**：持久化 AI 标签框外层 `<div data-annotation-box>` 位于 `z-20` 且直接设置了 `pointer-events-auto`，在浏览器自顶向下的 Hit-Testing 中拦截了底层 `.textLayer` 与高亮命中事件；框选模式拖拽松手触发的 `click` 也会误激活旧标签。
 - **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
-  1. **视觉壳与交互锚点分离（CSS Hit-Testing 与 `pointer-events` 分层）**：
-     - **底层机制**：浏览器派发鼠标事件时按层叠顺序（z-index）自顶向下做 Hit-Testing，首个非 `pointer-events: none` 的元素会拦截事件并阻止其到达下层 `.textLayer`。
-     - **解法**：将覆盖整段正文的琥珀色边框壳设为 `pointer-events-none`（纯装饰视觉层，鼠标事件 100% 透传给正文划词与高亮点击）；仅将左上角小面积 `#xxxxxx` 徽章升级为原生 `<button type="button">` 并赋予 `pointer-events-auto cursor-pointer`，同时获得标准无障碍语义（键盘聚焦与读屏标签）。
-  2. **CSS `:has()` 关系伪类实现零 JS 状态联动**：
-     - **工作原理**：以往实现“鼠标悬停子按钮时高亮父边框”需要维护 React hover 状态或回调；CSS `:has(button:hover)` / `:has(button:focus-visible)` 允许父选择器直接根据后代伪类状态变化重新计算样式，在浏览器渲染引擎内原生完成联动，零额外重渲染开销。
-  3. **事件阶段阻断 + 独占交互模式降级**：
-     - 角标同时阻断 `mousedown`、`mouseup` 与 `click` 冒泡，避免松手事件串扰到 PDF 滚动容器上的全局选区/高亮命中处理器；
-     - 当进入「框选提问」或「添加文字」等独占交互模式时，角标同步降级为 `pointer-events-none` 并移出 Tab 序（`tabIndex={-1}`），确保二次框选拖拽与落笔写字绝不被角标拦截或误触打开旧标签。
-  4. **页顶边界防裁切与工程取舍**：
-     - 归一化坐标靠近页顶（`bbox[1] < 30`）时，外挂在 `-top-[22px]` 的角标会被容器裁切，因此自动内收至框内左上角；
-     - **取舍**：相比“整框可点 + 按住修饰键穿透”的高学习成本方案，默认透传 + 柔和常显角标（非激活态 `opacity-75`）完全优先保障学术阅读最高频的划词与高亮动线，代价仅是打开旧标签需瞄准左上角徽章（左侧栏标签列表仍可兜底直达）。
-- **涉及文件**：`paper_reader-front/src/components/pdf-workspace/PdfPageView.tsx`、`paper_reader-front/src/components/pdf-workspace/usePdfSelectionInteraction.ts`。
+  1. **彻底去除画布文字徽章 + 100% `pointer-events-none` 事件穿透**：
+     - **实测迭代**：初版保留的左上角 `#xxxxxx` 胶囊徽章在 `-top-[22px]` 处仍可能遮挡上方紧邻的行号（如 `182`）或正文；进一步收敛后完全移除画布上的文字徽章，仅保留极细的琥珀色视觉框并设为 `pointer-events-none`（浏览器 Hit-Testing 中 100% 透传给底层 `.textLayer`、高亮命中与框选拖拽）。
+     - **工程取舍**：将“查看/打开具体 AI 标签”的交互入口统一收口至左侧栏标签列表（零画布遮挡、零碰撞计算、零双击/拖拽冲突），优先保证学术阅读画面本身绝对干净。
+  2. **选中态退出闭环（解耦画布高亮态与右侧对话上下文）**：
+     - **根因**：此前点击 PDF 空白处与 `Esc` 退出栈均只清理了 `activeHighlightId` / `activeCitationId`，漏掉了 `activeAnnotationId`，导致标签框一旦选中只能靠点另一个标签切换。
+     - **机制**：补齐点击 PDF 空白处与 `Esc` 键逐层退出栈（置于 `activeHighlightId` 之后）对 `activeAnnotationId` 的清理；并刻意**仅清除画布框高亮态而保留右侧已打开的对话记录**——避免用户在阅读 AI 回答时误点 PDF 空白处把对话内容清空（切换新话题仍由右侧「新建对话」显式触发）。
+- **涉及文件**：`paper_reader-front/src/components/pdf-workspace/PdfPageView.tsx`、`paper_reader-front/src/components/pdf-workspace/usePdfSelectionInteraction.ts`、`paper_reader-front/src/components/pdf-workspace/usePdfEscapeKey.ts`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
 - **验证结果**：
-  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.05s`）；
-  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（0 errors，30 个存量 warnings，无新增警告）；
-  - 已确认 `ENABLE_PPT_STUDIO = false` 未变、`deepagents_lab/` 未被改动；待用户按交接清单在页面手工复测二次划词、框内二次框选、角标联动高亮与页顶防裁切。
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 9.00s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（0 errors，26 个存量 warnings，无新增警告）；
+  - 待用户页面复测：AI 标签框零徽章遮挡、框内划词与二次框选穿透、点击空白 / 按 `Esc` 仅取消框选中态且右侧对话保留。
 
 ---
 
@@ -209,21 +204,19 @@
 - **问题描述**：阅读带大量高亮、批注、AI 标签的论文（尤其是小组共享论文）时，无法一键临时隐藏所有笔记看纯净原文（要求不删除数据）。
 - **根因分析**：现有 `showAnnotations`（工具栏小眼睛按钮）仅隐藏了 AI 标签框与自由文字框，漏掉了 5 色文字高亮/下划线；同时高亮点击并非 DOM 事件，而是基于坐标数组的几何命中测试，未受 `showAnnotations` 控制会产生“幽灵热区”；状态未持久化，也缺少切入清理与显式写入自动解除闭环。
 - **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
-  1. **渲染层与几何 Hit-Testing 双源同步（杜绝“幽灵热区”）**：
-     - **核心原理**：高亮编辑弹层通过点击坐标反查内存中的 `highlights` 数组触发（几何 Hit-Testing），与 DOM 是否渲染脱耦。因此只隐藏渲染层而不拦截命中逻辑，会导致肉眼无高亮、点击空白却误弹窗。
-     - **边界划分**：以 `showAnnotations` 作为单一真源同步控制**渲染过滤**与**几何命中短路**；严格区分**持久化用户笔记**（5 色文字高亮/下划线、自由文字框、AI 标签框 → 随开关隐藏）与**瞬态阅读辅助**（`Ctrl+F` 搜索高亮、目录跳转脉冲、AI 引用回指蓝框、待提问与拖拽预览框 → 始终保留）。
-  2. **事件驱动清理 + 渲染守卫（避免 `useEffect` 同步 `setState` 级联渲染）**：
-     - **工程取舍**：相比在 `useEffect` 内监听 `showAnnotations` 变化并同步调用多个 `setState`（会造成 React 级联渲染、需要用 ref 避免闭包/依赖震荡，且会被 React Compiler/oxlint 告警），改为在切换回调中**事件驱动显式清理**：切入纯净态时一次性退出 `textBoxMode`、通过命令式句柄清理高亮编辑浮层与文字框选中/编辑/草稿态并清空 `activeHighlightId`（保留原生划词浮层以便继续翻译/复制），再在弹层渲染处加 `showAnnotations && ...` 布尔守卫兜底。收益是零额外渲染周期且零新增 Lint 警告。
-  3. **显式意图自愈（Intent-Driven Auto-Reveal）与偏好持久化**：
-     - 纯净模式下若允许执行写入或定位操作却继续隐藏画布反馈，会让用户误以为操作失效。因此在**显式写入/定位意图**（开启「添加文字」、划词创建高亮、从左侧栏点击某条历史高亮或 AI 标签跳转）入口自动恢复 `showAnnotations = true`；而**只读辅助动作**（划词翻译、复制）不打破纯净态，既不删除后端数据又保持心智模型一致。
-     - 开关状态按项目既有键名规范持久化至 `localStorage`（`try/catch` 兜底兼容无痕模式），切换论文或刷新页面均保留个人阅读偏好。
-  4. **克制 UI 与主题一致性**：
-     - 遵循“保持阅读画面绝对干净”的决策，**不新增画布顶部浮动提示条**，直接复用顶部工具栏现有 Eye/EyeOff 按钮；纯净态复用与 `selectMode`/`textBoxMode` 一致的琥珀色激活胶囊样式（经 `index.css` 语义变量适配浅色/护眼/深色三主题），语义属性 `aria-pressed={!showAnnotations}` 对应“纯净阅读是否开启”，且仅在 `2xl` 宽屏展开文字标签以避免窄屏工具栏拥挤。
-- **涉及文件**：`paper_reader-front/src/components/pdf-workspace/PdfPageView.tsx`、`paper_reader-front/src/components/pdf-workspace/usePdfSelectionInteraction.ts`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/components/TopToolbar.tsx`、`paper_reader-front/src/pages/workbench/constants.ts`、`paper_reader-front/src/pages/workbench/storage.ts`、`paper_reader-front/src/pages/workbench/hooks/usePdfViewerState.ts`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
+  1. **状态模型从单一布尔升级为强类型图层集合（`AnnotationLayerVisibility`）**：
+     - 将粗粒度开关拆分为 `{ aiAnnotations, highlights, textBoxes }` 三项独立布尔真源，并按“隐藏数”派生按钮三态（全显中性 / 部分隐藏轻提示+小圆点 / 全隐强激活纯净态），同时平滑兼容读取旧版 `pr_show_annotations` 键并迁移持久化至新键 `pr_annotation_visibility`（`try/catch` 兜底兼容无痕模式）。
+  2. **渲染层与几何 Hit-Testing 按图层精准同步（杜绝“幽灵热区”）**：
+     - 高亮编辑弹层基于坐标反查内存数组触发（几何 Hit-Testing），与 DOM 解耦。按图层独立控制后：隐藏 `highlights` 才短路 `tryOpenClickedHighlight` 并隐藏高亮编辑浮层；隐藏 `textBoxes` 退出 `textBoxMode` 与草稿态；隐藏 `aiAnnotations` 清理 `activeAnnotationId`；而搜索高亮、目录脉冲、AI 引用回指蓝框等**瞬态阅读辅助**始终保留。
+  3. **事件驱动清理 + 精准意图自愈**：
+     - 延续无 `useEffect` 同步 `setState` 的事件驱动清理思路（避免级联渲染与 Lint 告警）；并在显式写入/定位入口**只自动恢复对应的那一个图层**（如新建高亮只恢复 `highlights: true`，不会强行打开用户刻意藏起的 AI 标签或文字框），纯只读操作（翻译/复制）不打破过滤态。
+  4. **悬停多选过滤菜单（替代冗长原生 `title`）**：
+     - 移除按钮上的长文字原生 `title` 提示；点击按钮本身保留“一键全隐 / 一键全显”高频效率；鼠标悬停或键盘聚焦时弹出匹配三套主题的多选菜单（勾选隐藏：**AI 标签 / 高亮·下划线 / 文字框**，附「全部显示 / 全部隐藏」快捷项），采用 `150ms` hover bridge 离开延迟防止鼠标跨缝闪烁，并仅在 `e.relatedTarget` 明确移出容器时触发 `blur` 关闭，避免点击复选框时产生竞态误关。
+- **涉及文件**：`paper_reader-front/src/types/workbench.ts`、`paper_reader-front/src/components/pdf-workspace/PdfPageView.tsx`、`paper_reader-front/src/components/pdf-workspace/usePdfSelectionInteraction.ts`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/components/TopToolbar.tsx`、`paper_reader-front/src/pages/workbench/constants.ts`、`paper_reader-front/src/pages/workbench/storage.ts`、`paper_reader-front/src/pages/workbench/hooks/usePdfViewerState.ts`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
 - **验证结果**：
-  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.05s`）；
-  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（0 errors，30 个存量 warnings，无新增警告；较初版使用 `useEffect`+`ref` 消除全部 3 条新告警）；
-  - 待用户按交接清单在页面手工复测纯净阅读隐藏/恢复、`localStorage` 刷新记忆、无幽灵热区、瞬态辅助保留、显式意图自动恢复及浅色/护眼/深色三套主题对比度。
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 9.00s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（0 errors，26 个存量 warnings，无新增警告）；
+  - 待用户页面复测：悬停无系统白框提示、三项多选过滤独立生效、部分隐藏/全隐按钮态、点击一键全显/全隐、刷新后保留过滤偏好及三套主题对比度。
 
 ---
 

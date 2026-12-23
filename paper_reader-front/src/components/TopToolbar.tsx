@@ -4,6 +4,7 @@ import {
   BarChart3,
   BookOpen,
   BookOpenText,
+  Check,
   CheckCircle2,
   ChevronDown,
   Circle,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { MAX_ZOOM_SCALE } from '../pages/workbench/constants';
 import type {
+  AnnotationLayerVisibility,
   PaperItem,
   ReaderTheme,
   TranslationViewMode,
@@ -70,8 +72,9 @@ interface TopToolbarProps {
   onToggleSelectMode: () => void;
   textBoxMode: boolean;
   onToggleTextBoxMode: () => void;
-  showAnnotations: boolean;
-  onToggleShowAnnotations: () => void;
+  annotationVisibility: AnnotationLayerVisibility;
+  onChangeAnnotationVisibility: (next: AnnotationLayerVisibility) => void;
+  onToggleCleanReading: () => void;
   onOpenSearch: () => void;
   translationViewMode: TranslationViewMode;
   onChangeTranslationViewMode: (mode: TranslationViewMode) => void;
@@ -117,8 +120,9 @@ export function TopToolbar({
   onToggleSelectMode,
   textBoxMode,
   onToggleTextBoxMode,
-  showAnnotations,
-  onToggleShowAnnotations,
+  annotationVisibility,
+  onChangeAnnotationVisibility,
+  onToggleCleanReading,
   onOpenSearch,
   translationViewMode,
   onChangeTranslationViewMode,
@@ -138,15 +142,44 @@ export function TopToolbar({
   const [pageInput, setPageInput] = useState('');
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const removeAnchorRef = useRef<HTMLDivElement | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterCloseTimerRef = useRef<number | null>(null);
+
+  const openFilterMenu = () => {
+    if (filterCloseTimerRef.current !== null) {
+      window.clearTimeout(filterCloseTimerRef.current);
+      filterCloseTimerRef.current = null;
+    }
+    setFilterMenuOpen(true);
+  };
+
+  const scheduleCloseFilterMenu = () => {
+    if (filterCloseTimerRef.current !== null) {
+      window.clearTimeout(filterCloseTimerRef.current);
+    }
+    filterCloseTimerRef.current = window.setTimeout(() => {
+      filterCloseTimerRef.current = null;
+      setFilterMenuOpen(false);
+    }, 150);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (filterCloseTimerRef.current !== null) {
+        window.clearTimeout(filterCloseTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setConfirmRemoveOpen(false);
   }, [activePaperId]);
 
   useEffect(() => {
-    if (!confirmRemoveOpen && !zoomMenuOpen) return;
+    if (!confirmRemoveOpen && !zoomMenuOpen && !filterMenuOpen) return;
     const onDocClick = (ev: MouseEvent) => {
       if (
         confirmRemoveOpen &&
@@ -164,11 +197,20 @@ export function TopToolbar({
       ) {
         setZoomMenuOpen(false);
       }
+      if (
+        filterMenuOpen &&
+        filterMenuRef.current &&
+        ev.target instanceof Node &&
+        !filterMenuRef.current.contains(ev.target)
+      ) {
+        setFilterMenuOpen(false);
+      }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setConfirmRemoveOpen(false);
         setZoomMenuOpen(false);
+        setFilterMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -177,7 +219,7 @@ export function TopToolbar({
       document.removeEventListener('mousedown', onDocClick);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [confirmRemoveOpen, zoomMenuOpen]);
+  }, [confirmRemoveOpen, zoomMenuOpen, filterMenuOpen]);
 
   const startEditPage = () => {
     if (totalPages <= 0) return;
@@ -498,27 +540,127 @@ export function TopToolbar({
           <span className="hidden xl:inline">{textBoxMode ? '添加文字中' : '添加文字'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleShowAnnotations}
-          aria-pressed={!showAnnotations}
-          aria-label={
-            !showAnnotations ? '退出纯净阅读，恢复显示笔记' : '开启纯净阅读'
-          }
-          title={
-            !showAnnotations
-              ? '当前为纯净阅读模式（笔记已临时隐藏，点击恢复显示）'
-              : '开启纯净阅读（临时隐藏高亮、文字框与 AI 标签，不删除任何笔记）'
-          }
-          className={`ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all ${
-            !showAnnotations
-              ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
-              : 'bg-white border-[#E6E4DD] text-[#57606A] hover:bg-[#F5F3EE] hover:text-[#1F2328]'
-          }`}
-        >
-          {showAnnotations ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-          <span className="hidden 2xl:inline">纯净阅读</span>
-        </button>
+        {(() => {
+          const hiddenCount =
+            (annotationVisibility.aiAnnotations ? 0 : 1) +
+            (annotationVisibility.highlights ? 0 : 1) +
+            (annotationVisibility.textBoxes ? 0 : 1);
+          const allHidden = hiddenCount === 3;
+          const partialHidden = hiddenCount > 0 && hiddenCount < 3;
+          const filterOptions: ReadonlyArray<{
+            key: keyof AnnotationLayerVisibility;
+            label: string;
+          }> = [
+            { key: 'aiAnnotations', label: 'AI 标签' },
+            { key: 'highlights', label: '高亮 / 下划线' },
+            { key: 'textBoxes', label: '文字框' },
+          ];
+
+          return (
+            <div
+              ref={filterMenuRef}
+              onMouseEnter={openFilterMenu}
+              onMouseLeave={scheduleCloseFilterMenu}
+              onFocus={openFilterMenu}
+              onBlur={(e) => {
+                if (
+                  e.relatedTarget instanceof Node &&
+                  !filterMenuRef.current?.contains(e.relatedTarget)
+                ) {
+                  setFilterMenuOpen(false);
+                }
+              }}
+              className="relative shrink-0"
+            >
+              <button
+                type="button"
+                onClick={onToggleCleanReading}
+                aria-pressed={hiddenCount > 0}
+                aria-haspopup="menu"
+                aria-expanded={filterMenuOpen}
+                aria-label="纯净阅读"
+                className={`ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all ${
+                  allHidden
+                    ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
+                    : partialHidden
+                      ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309] font-medium'
+                      : 'bg-white border-[#E6E4DD] text-[#57606A] hover:bg-[#F5F3EE] hover:text-[#1F2328]'
+                }`}
+              >
+                {allHidden ? (
+                  <EyeOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden 2xl:inline">纯净阅读</span>
+                {partialHidden && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] shrink-0" />
+                )}
+              </button>
+
+              {filterMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="过滤批注图层"
+                  className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-9.5 z-40 w-[176px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5"
+                >
+                  <div className="px-2 py-1 flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-[#8C959F]">
+                      隐藏图层
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeAnnotationVisibility(
+                          allHidden
+                            ? { aiAnnotations: true, highlights: true, textBoxes: true }
+                            : { aiAnnotations: false, highlights: false, textBoxes: false }
+                        )
+                      }
+                      className="text-[11px] font-medium text-[#B45309] hover:underline cursor-pointer"
+                    >
+                      {allHidden ? '全部显示' : '全部隐藏'}
+                    </button>
+                  </div>
+                  <div className="h-px bg-[#ECEAE4] mx-1 my-0.5" />
+                  {filterOptions.map((opt) => {
+                    const isHidden = !annotationVisibility[opt.key];
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={isHidden}
+                        onClick={() =>
+                          onChangeAnnotationVisibility({
+                            ...annotationVisibility,
+                            [opt.key]: !annotationVisibility[opt.key],
+                          })
+                        }
+                        className={`w-full px-2 py-1.5 rounded-xl text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                          isHidden
+                            ? 'bg-[#FFFBEB] text-[#92400E] font-medium'
+                            : 'text-[#1F2328] hover:bg-[#F5F3EE]'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 transition-colors ${
+                            isHidden
+                              ? 'bg-[#D97706] border-[#D97706] text-white'
+                              : 'bg-white border-[#D1D5DB]'
+                          }`}
+                        >
+                          {isHidden && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <button
           type="button"

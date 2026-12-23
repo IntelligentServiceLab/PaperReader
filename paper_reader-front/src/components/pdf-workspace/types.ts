@@ -2,6 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { TextContent } from 'pdfjs-dist/types/src/display/api';
 import type {
   AnnotationItem,
+  AnnotationLayerVisibility,
   BBox,
   CitationHighlight,
   HighlightColor,
@@ -19,6 +20,8 @@ export interface PdfWorkspaceHandle {
   scrollToPage: (pdfPage: number, smooth?: boolean) => void;
   scrollToHighlight: (pdfPage: number, bbox?: BBox, align?: ScrollAlign) => void;
   computeFitWidthScale: () => Promise<number | null>;
+  clearHighlightInteraction: () => void;
+  clearTextBoxInteraction: () => void;
   clearAnnotationInteraction: () => void;
 }
 
@@ -36,7 +39,7 @@ export interface PdfWorkspaceProps {
   onAutoFitScale?: (nextScale: number) => void;
   selectMode: boolean;
   textBoxMode: boolean;
-  showAnnotations: boolean;
+  annotationVisibility: AnnotationLayerVisibility;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
   equationBBoxesByPage?: Record<number, BBox[]>;
@@ -54,6 +57,7 @@ export interface PdfWorkspaceProps {
   onCloseSearch: () => void;
   onClearCitation?: () => void;
   onClearActiveHighlight?: () => void;
+  onClearActiveAnnotation?: () => void;
   onFocusCitation?: () => void;
   onTotalPagesChange: (total: number) => void;
   onPdfDocChange?: (doc: PDFDocumentProxy | null) => void;
@@ -94,7 +98,6 @@ export interface PdfWorkspaceProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onSetScale?: (nextScale: number) => void;
-  onOpenAnnotation: (annotationId: string) => void;
 }
 
 export interface PageBoxProps {
@@ -108,7 +111,7 @@ export interface PageBoxProps {
   defaultBaseSize: PageSize;
   selectMode: boolean;
   textBoxMode: boolean;
-  showAnnotations: boolean;
+  annotationVisibility: AnnotationLayerVisibility;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
   highlightStyle: HighlightDisplayStyle;
@@ -128,7 +131,6 @@ export interface PageBoxProps {
   getCachedTextContent: (pageNum: number) => Promise<TextContent>;
   onPageMeasured: (pageNum: number, node: HTMLDivElement | null) => void;
   onRegionSelected: (region: PendingRegion) => void;
-  onOpenAnnotation: (annotationId: string) => void;
   onDropDraftTextBox: (pageNum: number, x0: number, y0: number) => void;
   onSelectTextBox: (id: number) => void;
   onStartEditTextBox: (id: number) => void;

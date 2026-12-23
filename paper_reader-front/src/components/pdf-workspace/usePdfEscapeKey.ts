@@ -15,6 +15,8 @@ interface UsePdfEscapeKeyOptions {
   setEditingHighlight: (value: HighlightEditState | null) => void;
   activeHighlightId: number | null;
   onClearActiveHighlight?: () => void;
+  activeAnnotationId: string | null;
+  onClearActiveAnnotation?: () => void;
   textSelection: TextSelectionState | null;
   setTextSelection: (value: TextSelectionState | null) => void;
   selectMode: boolean;
@@ -40,6 +42,8 @@ export function usePdfEscapeKey({
   setEditingHighlight,
   activeHighlightId,
   onClearActiveHighlight,
+  activeAnnotationId,
+  onClearActiveAnnotation,
   textSelection,
   setTextSelection,
   selectMode,
@@ -65,6 +69,8 @@ export function usePdfEscapeKey({
           onClearActiveHighlight?.();
         } else if (activeHighlightId !== null && onClearActiveHighlight) {
           onClearActiveHighlight();
+        } else if (activeAnnotationId !== null && onClearActiveAnnotation) {
+          onClearActiveAnnotation();
         } else if (textSelection) {
           setTextSelection(null);
           window.getSelection()?.removeAllRanges();
@@ -87,6 +93,7 @@ export function usePdfEscapeKey({
     textSelection,
     editingHighlight,
     activeHighlightId,
+    activeAnnotationId,
     draftTextBox,
     editingTextBoxId,
     selectedTextBoxId,
@@ -96,6 +103,7 @@ export function usePdfEscapeKey({
     onExitTextBoxMode,
     onClearCitation,
     onClearActiveHighlight,
+    onClearActiveAnnotation,
     setDraftTextBox,
     setEditingTextBoxId,
     setSelectedTextBoxId,

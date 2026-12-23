@@ -1,6 +1,7 @@
 import type { LeftTabKey } from '../../components/sidebar/types';
-import type { TranslationViewMode } from '../../types/workbench';
+import type { AnnotationLayerVisibility, TranslationViewMode } from '../../types/workbench';
 import {
+  ANNOTATION_VISIBILITY_KEY,
   LEFT_COLLAPSED_KEY,
   LEFT_TAB_KEY,
   RIGHT_COLLAPSED_KEY,
@@ -40,15 +41,38 @@ export function readStoredRightCollapsed(): boolean {
   }
 }
 
-export function readStoredShowAnnotations(): boolean {
+export const ALL_ANNOTATIONS_VISIBLE: AnnotationLayerVisibility = {
+  aiAnnotations: true,
+  highlights: true,
+  textBoxes: true,
+};
+
+export const ALL_ANNOTATIONS_HIDDEN: AnnotationLayerVisibility = {
+  aiAnnotations: false,
+  highlights: false,
+  textBoxes: false,
+};
+
+export function readStoredAnnotationVisibility(): AnnotationLayerVisibility {
   try {
-    const raw = localStorage.getItem(SHOW_ANNOTATIONS_KEY);
-    if (raw === 'false') return false;
-    if (raw === 'true') return true;
+    const raw = localStorage.getItem(ANNOTATION_VISIBILITY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AnnotationLayerVisibility> | null;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          aiAnnotations: parsed.aiAnnotations !== false,
+          highlights: parsed.highlights !== false,
+          textBoxes: parsed.textBoxes !== false,
+        };
+      }
+    }
+    if (localStorage.getItem(SHOW_ANNOTATIONS_KEY) === 'false') {
+      return { ...ALL_ANNOTATIONS_HIDDEN };
+    }
   } catch {
     // ignore storage errors
   }
-  return true;
+  return { ...ALL_ANNOTATIONS_VISIBLE };
 }
 
 export function readStoredTranslationViewMode(): TranslationViewMode {

@@ -23,6 +23,10 @@ import { usePdfViewerState } from './workbench/hooks/usePdfViewerState';
 import { useWorkbenchLayout } from './workbench/hooks/useWorkbenchLayout';
 import { useWorkbenchShell } from './workbench/hooks/useWorkbenchShell';
 import { useWorkbenchShortcuts } from './workbench/hooks/useWorkbenchShortcuts';
+import {
+  ALL_ANNOTATIONS_HIDDEN,
+  ALL_ANNOTATIONS_VISIBLE,
+} from './workbench/storage';
 import { WorkbenchCenterPane } from './workbench/WorkbenchCenterPane';
 import { WorkbenchOverlays } from './workbench/WorkbenchOverlays';
 
@@ -294,18 +298,38 @@ export function WorkbenchPage() {
           viewer.setTextBoxMode(next);
           if (next) {
             viewer.setSelectMode(false);
-            viewer.setShowAnnotations(true);
+            viewer.setAnnotationVisibility((prev) =>
+              prev.textBoxes ? prev : { ...prev, textBoxes: true }
+            );
             notes.clearCitationHighlight();
           }
         }}
-        showAnnotations={viewer.showAnnotations}
-        onToggleShowAnnotations={() => {
-          const next = !viewer.showAnnotations;
-          viewer.setShowAnnotations(next);
-          if (!next) {
+        annotationVisibility={viewer.annotationVisibility}
+        onChangeAnnotationVisibility={(next) => {
+          viewer.setAnnotationVisibility(next);
+          if (!next.highlights) {
+            pdfRef.current?.clearHighlightInteraction();
+            notes.setActiveHighlightId(null);
+          }
+          if (!next.textBoxes) {
+            viewer.setTextBoxMode(false);
+            pdfRef.current?.clearTextBoxInteraction();
+          }
+          if (!next.aiAnnotations) {
+            notes.setActiveAnnotationId(null);
+          }
+        }}
+        onToggleCleanReading={() => {
+          const { aiAnnotations, highlights, textBoxes } = viewer.annotationVisibility;
+          const anyHidden = !aiAnnotations || !highlights || !textBoxes;
+          if (anyHidden) {
+            viewer.setAnnotationVisibility({ ...ALL_ANNOTATIONS_VISIBLE });
+          } else {
+            viewer.setAnnotationVisibility({ ...ALL_ANNOTATIONS_HIDDEN });
             viewer.setTextBoxMode(false);
             pdfRef.current?.clearAnnotationInteraction();
             notes.setActiveHighlightId(null);
+            notes.setActiveAnnotationId(null);
           }
         }}
         onOpenSearch={() => {
@@ -364,11 +388,15 @@ export function WorkbenchPage() {
               onJumpToPage={translation.handleJumpToPage}
               onJumpToTocItem={handleJumpToTocItem}
               onJumpToHighlightRect={(pdfPage, bbox, highlightId) => {
-                viewer.setShowAnnotations(true);
+                viewer.setAnnotationVisibility((prev) =>
+                  prev.highlights ? prev : { ...prev, highlights: true }
+                );
                 notes.handleJumpToHighlightRect(pdfPage, bbox, highlightId);
               }}
               onOpenAnnotation={(id) => {
-                viewer.setShowAnnotations(true);
+                viewer.setAnnotationVisibility((prev) =>
+                  prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
+                );
                 void conversation.handleOpenAnnotation(id);
               }}
               onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
@@ -420,7 +448,7 @@ export function WorkbenchPage() {
           onAutoFitScale={viewer.setScale}
           selectMode={viewer.selectMode}
           textBoxMode={viewer.textBoxMode}
-          showAnnotations={viewer.showAnnotations}
+          annotationVisibility={viewer.annotationVisibility}
           annotations={notes.annotations}
           highlights={notes.highlights}
           activeHighlightId={notes.activeHighlightId}
@@ -435,6 +463,7 @@ export function WorkbenchPage() {
           onCloseSearch={() => viewer.setSearchOpen(false)}
           onClearCitation={notes.clearCitationHighlight}
           onClearActiveHighlight={() => notes.setActiveHighlightId(null)}
+          onClearActiveAnnotation={() => notes.setActiveAnnotationId(null)}
           onFocusCitation={notes.handleFocusCitation}
           onTotalPagesChange={viewer.handleTotalPagesChange}
           onPdfDocChange={viewer.setPdfDoc}
@@ -446,7 +475,9 @@ export function WorkbenchPage() {
           onAskTextSelection={conversation.handleRegionSelected}
           onTranslateTextSelection={conversation.handleTranslateTextSelection}
           onCreateHighlight={async (payload) => {
-            viewer.setShowAnnotations(true);
+            viewer.setAnnotationVisibility((prev) =>
+              prev.highlights ? prev : { ...prev, highlights: true }
+            );
             await notes.handleCreateHighlight(payload);
           }}
           onCreateTextBox={notes.handleCreateTextBox}
@@ -458,7 +489,6 @@ export function WorkbenchPage() {
           onZoomIn={viewer.handleZoomIn}
           onZoomOut={viewer.handleZoomOut}
           onSetScale={handleSetScale}
-          onOpenAnnotation={(id) => void conversation.handleOpenAnnotation(id)}
           translationPaneRef={translationPaneRef}
           paperParseStatus={library.activeParseStatus}
           paperIngestStatus={library.paperIngestStatus}

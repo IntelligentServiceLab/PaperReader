@@ -32,7 +32,7 @@ export const PdfPageView = memo(function PdfPageView({
   defaultBaseSize,
   selectMode,
   textBoxMode,
-  showAnnotations,
+  annotationVisibility,
   annotations,
   highlights,
   highlightStyle,
@@ -52,7 +52,6 @@ export const PdfPageView = memo(function PdfPageView({
   getCachedTextContent,
   onPageMeasured,
   onRegionSelected,
-  onOpenAnnotation,
   onDropDraftTextBox,
   onSelectTextBox,
   onStartEditTextBox,
@@ -62,6 +61,7 @@ export const PdfPageView = memo(function PdfPageView({
   onUpdateTextBox,
   onDeleteTextBox,
 }: PageBoxProps) {
+  const pageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -165,8 +165,16 @@ export const PdfPageView = memo(function PdfPageView({
         });
     };
 
-    // Prioritize current reading page; stagger off-viewport buffer pages without re-triggering on scroll
-    if (isCurrentPageRef.current) {
+    // 当前页或实际位于视口内的跳转目标页立即光栅化（零 100ms 空白延迟），仅视口外预加载页错峰
+    const pageEl = pageRef.current;
+    const scrollerEl = pageEl?.closest('.overflow-y-auto');
+    let inViewportNow = false;
+    if (pageEl && scrollerEl) {
+      const pr = pageEl.getBoundingClientRect();
+      const sr = scrollerEl.getBoundingClientRect();
+      inViewportNow = pr.bottom > sr.top && pr.top < sr.bottom;
+    }
+    if (isCurrentPageRef.current || inViewportNow) {
       startRender();
     } else {
       staggerTimer = window.setTimeout(startRender, 100);
@@ -301,10 +309,10 @@ export const PdfPageView = memo(function PdfPageView({
     onDropDraftTextBox(pageNum, x0, y0);
   };
 
-  const pageAnnotations = showAnnotations
+  const pageAnnotations = annotationVisibility.aiAnnotations
     ? annotations.filter((a) => Number(a.pdf_page) === pageNum)
     : [];
-  const pageTextHighlights = showAnnotations
+  const pageTextHighlights = annotationVisibility.highlights
     ? highlights.filter(
         (h) =>
           Number(h.pdf_page) === pageNum &&
@@ -313,7 +321,7 @@ export const PdfPageView = memo(function PdfPageView({
           h.rects.length > 0
       )
     : [];
-  const pageTextBoxes = showAnnotations
+  const pageTextBoxes = annotationVisibility.textBoxes
     ? highlights.filter(
         (h) =>
           Number(h.pdf_page) === pageNum &&
@@ -329,9 +337,12 @@ export const PdfPageView = memo(function PdfPageView({
 
   return (
     <div
-      ref={(node) => onPageMeasured(pageNum, node)}
+      ref={(node) => {
+        pageRef.current = node;
+        onPageMeasured(pageNum, node);
+      }}
       data-page={pageNum}
-      style={{ width, height, backgroundColor: 'var(--pdf-page-bg)' }}
+      style={{ width, height, backgroundColor: '#FFFFFF' }}
       className="relative mx-auto border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
@@ -438,12 +449,9 @@ export const PdfPageView = memo(function PdfPageView({
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}
         />
-        {/* 1. 持久化琥珀色文档标签框：外框事件穿透，仅左上角徽章作为独立触发器 */}
+        {/* 1. 持久化琥珀色文档标签框：仅保留无遮挡细框，统一从左侧栏查看/打开 AI 标签 */}
         {pageAnnotations.map((ann) => {
           const isActive = ann.annotation_id === activeAnnotationId;
-          const isNearTop = (ann.bbox?.[1] ?? 0) < 30;
-          const triggerDisabled = selectMode || textBoxMode;
-          const shortId = ann.annotation_id.slice(-6);
           return (
             <div
               key={ann.annotation_id}
@@ -452,34 +460,9 @@ export const PdfPageView = memo(function PdfPageView({
               className={`pointer-events-none absolute rounded-[8px] border-[1.5px] transition-all duration-150 ${
                 isActive
                   ? 'border-[#D97706] bg-[rgba(217,119,6,0.04)] shadow-[0_0_0_3px_rgba(217,119,6,0.14)]'
-                  : 'border-[rgba(217,119,6,0.48)] bg-transparent has-[button:hover]:border-[#D97706] has-[button:hover]:bg-[rgba(217,119,6,0.035)] has-[button:hover]:shadow-[0_0_0_2px_rgba(217,119,6,0.10)] has-[button:focus-visible]:border-[#D97706]'
+                  : 'border-[rgba(217,119,6,0.48)] bg-transparent'
               }`}
-            >
-              <button
-                type="button"
-                data-annotation-trigger
-                tabIndex={triggerDisabled ? -1 : undefined}
-                aria-label={`打开 AI 标签 #${shortId}`}
-                title={`打开 AI 标签 [${ann.annotation_id}] ${ann.selected_text || `第 ${ann.pdf_page} 页`}`}
-                onMouseDown={(e) => e.stopPropagation()}
-                onMouseUp={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAnnotation(ann.annotation_id);
-                }}
-                className={`absolute ${
-                  isNearTop ? 'top-1 left-1' : '-top-[22px] left-1'
-                } bg-[#D97706]/95 backdrop-blur-xs text-white text-[10px] font-semibold font-mono px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/45 whitespace-nowrap transition-all duration-150 focus-visible:opacity-100 ${
-                  triggerDisabled ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'
-                } ${
-                  isActive
-                    ? 'opacity-100 ring-white/80 shadow-sm'
-                    : 'opacity-75 hover:opacity-100 hover:shadow-sm'
-                }`}
-              >
-                #{shortId}
-              </button>
-            </div>
+            />
           );
         })}
 

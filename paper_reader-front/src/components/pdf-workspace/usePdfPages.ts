@@ -9,6 +9,23 @@ interface UsePdfPagesOptions {
   initialPage: number;
 }
 
+/** 跨页距离超过该视口倍数时改用 instant 直跳，避免 smooth 扫过沿途页触发光栅化与 textLayer 渲染风暴。 */
+const SMOOTH_SCROLL_MAX_VIEWPORTS = 1.5;
+
+function getPageTopInContainer(container: HTMLElement, pageEl: HTMLElement): number {
+  return container.scrollTop + (pageEl.getBoundingClientRect().top - container.getBoundingClientRect().top);
+}
+
+function resolveScrollBehavior(
+  container: HTMLElement,
+  targetTop: number,
+  preferSmooth: boolean
+): ScrollBehavior {
+  if (!preferSmooth) return 'auto';
+  const distance = Math.abs(targetTop - container.scrollTop);
+  return distance > container.clientHeight * SMOOTH_SCROLL_MAX_VIEWPORTS ? 'auto' : 'smooth';
+}
+
 /** 管理页面节点注册、视口内懒渲染集与按页/高亮滚动定位。 */
 export function usePdfPages({
   scrollRef,
@@ -37,40 +54,66 @@ export function usePdfPages({
     }
   }, []);
 
-  const scrollToPage = useCallback((pdfPage: number, smooth = true) => {
-    const wrap = pageNodesRef.current.get(Number(pdfPage));
-    if (wrap) {
-      wrap.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
-    }
-  }, []);
+  const scrollToPage = useCallback(
+    (pdfPage: number, smooth = true) => {
+      const container = scrollRef.current;
+      const wrap = pageNodesRef.current.get(Number(pdfPage));
+      if (!wrap) return;
+      if (!container) {
+        wrap.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+        return;
+      }
+      const targetTop = Math.max(0, getPageTopInContainer(container, wrap) - 16);
+      container.scrollTo({
+        top: targetTop,
+        behavior: resolveScrollBehavior(container, targetTop, smooth),
+      });
+    },
+    [scrollRef]
+  );
 
   const scrollToHighlight = useCallback(
-    (pdfPage: number, bbox?: BBox, align: 'center' | 'top' = 'center') => {
+    (
+      pdfPage: number,
+      bbox?: BBox,
+      align: 'center' | 'top' = 'center',
+      smooth = true
+    ) => {
       const container = scrollRef.current;
       const wrap = pageNodesRef.current.get(Number(pdfPage));
       if (!container || !wrap) return;
 
       if (!bbox) {
         if (align === 'top') {
-          scrollToPage(pdfPage, true);
+          scrollToPage(pdfPage, smooth);
         } else {
-          wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const pageRect = wrap.getBoundingClientRect();
+          const pageTop = getPageTopInContainer(container, wrap);
+          const targetTop = Math.max(
+            0,
+            pageTop + pageRect.height * 0.5 - container.clientHeight * 0.5
+          );
+          container.scrollTo({
+            top: targetTop,
+            behavior: resolveScrollBehavior(container, targetTop, smooth),
+          });
         }
         return;
       }
 
+      const pageRect = wrap.getBoundingClientRect();
+      const pageTop = getPageTopInContainer(container, wrap);
       const yRatio =
         align === 'top' ? bbox[1] / 1000 : ((bbox[1] + bbox[3]) / 2) / 1000;
       const viewportOffset =
         align === 'top'
           ? Math.max(28, container.clientHeight * 0.12)
           : container.clientHeight * 0.42;
-      const targetTop =
-        wrap.offsetTop + wrap.offsetHeight * yRatio - viewportOffset;
+      const targetTop = Math.max(0, pageTop + pageRect.height * yRatio - viewportOffset);
 
       container.scrollTo({
-        top: Math.max(0, targetTop),
-        behavior: 'smooth',
+        top: targetTop,
+        behavior: resolveScrollBehavior(container, targetTop, smooth),
       });
     },
     [scrollRef, scrollToPage]

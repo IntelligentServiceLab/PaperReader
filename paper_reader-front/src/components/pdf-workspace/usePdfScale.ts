@@ -61,6 +61,8 @@ interface UsePdfScaleOptions {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onSetScale?: (nextScale: number) => void;
+  hasPendingScroll?: () => boolean;
+  onFlushPendingScroll?: () => boolean;
 }
 
 function clearGpuZoomStyles(pagesLayer: HTMLDivElement | null | undefined, container: HTMLDivElement | null | undefined) {
@@ -121,14 +123,19 @@ export function usePdfScale({
   onZoomIn,
   onZoomOut,
   onSetScale,
+  hasPendingScroll,
+  onFlushPendingScroll,
 }: UsePdfScaleOptions) {
   const onZoomInRef = useRef(onZoomIn);
   const onZoomOutRef = useRef(onZoomOut);
   const onSetScaleRef = useRef(onSetScale);
   const onAutoFitScaleRef = useRef(onAutoFitScale);
+  const hasPendingScrollRef = useRef(hasPendingScroll);
+  const onFlushPendingScrollRef = useRef(onFlushPendingScroll);
   const scaleRef = useRef(scale);
   const prevScaleRef = useRef(scale);
   const pendingAnchorRef = useRef<ZoomAnchor | null>(null);
+  const skipAnchorRestoreRef = useRef(false);
   const lastCenterAnchorRef = useRef<ZoomAnchor | null>(null);
   const pendingDeltaYRef = useRef(0);
   const lastPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
@@ -148,9 +155,20 @@ export function usePdfScale({
     onZoomOutRef.current = onZoomOut;
     onSetScaleRef.current = onSetScale;
     onAutoFitScaleRef.current = onAutoFitScale;
+    hasPendingScrollRef.current = hasPendingScroll;
+    onFlushPendingScrollRef.current = onFlushPendingScroll;
     scaleRef.current = scale;
     expectedPdfWidthRef.current = expectedPdfWidth;
-  }, [onZoomIn, onZoomOut, onSetScale, onAutoFitScale, scale, expectedPdfWidth]);
+  }, [
+    onZoomIn,
+    onZoomOut,
+    onSetScale,
+    onAutoFitScale,
+    hasPendingScroll,
+    onFlushPendingScroll,
+    scale,
+    expectedPdfWidth,
+  ]);
 
   const [renderScale, setRenderScale] = useState(scale);
 
@@ -305,12 +323,21 @@ export function usePdfScale({
 
       if (Math.abs(targetScale - scaleRef.current) < 0.0005) {
         pendingGpuCleanupRef.current = false;
+        skipAnchorRestoreRef.current = false;
         clearGpuZoomStyles(pagesLayer, container);
+        onFlushPendingScrollRef.current?.();
         return;
       }
 
-      // 延迟到 useLayoutEffect([scale]) 与真实页面尺寸变更同一帧原子清除 transform，消除 1 帧缩回抖动
-      pendingAnchorRef.current = capturedAnchor;
+      // 若动画期间触发了编程式跳转（如展开右侧栏打开 AI 标签），放弃恢复旧锚点以免把滚动位置拉回原页
+      if (hasPendingScrollRef.current?.()) {
+        pendingAnchorRef.current = null;
+        skipAnchorRestoreRef.current = true;
+      } else {
+        // 延迟到 useLayoutEffect([scale]) 与真实页面尺寸变更同一帧原子清除 transform，消除 1 帧缩回抖动
+        pendingAnchorRef.current = capturedAnchor;
+        skipAnchorRestoreRef.current = false;
+      }
       pendingGpuCleanupRef.current = true;
       onAutoFitScaleRef.current?.(targetScale);
     }, SIDEBAR_ANIM_DURATION_MS + 16);
@@ -421,18 +448,28 @@ export function usePdfScale({
     };
   }, [pdfDoc, fitWidthMode, isResizingLayout, computeFitWidthScale, scrollRef]);
 
-  // 被动监听滚动：为工具栏按钮/快捷键等非滚轮缩放维护零 gap 误差的最新视口中心锚点
+  // 被动监听滚动（rAF 合并）：为非滚轮缩放维护零 gap 误差的最新视口中心锚点，避免每次 scroll 同步重排
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    let rafId: number | null = null;
     const onScroll = () => {
-      const anchor = captureAnchor();
-      if (anchor) {
-        lastCenterAnchorRef.current = anchor;
-      }
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const anchor = captureAnchor();
+        if (anchor) {
+          lastCenterAnchorRef.current = anchor;
+        }
+      });
     };
     el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, [scrollRef, captureAnchor]);
 
   // 在浏览器绘制新尺寸前原子清除过渡 transform 并同步修正 scrollLeft / scrollTop，彻底消除缩放跳帧与收起抖动
@@ -441,6 +478,8 @@ export function usePdfScale({
     prevScaleRef.current = scale;
     const pendingAnchor = pendingAnchorRef.current;
     pendingAnchorRef.current = null;
+    const skipRestore = skipAnchorRestoreRef.current;
+    skipAnchorRestoreRef.current = false;
     const hadGpuCleanup = pendingGpuCleanupRef.current;
     pendingGpuCleanupRef.current = false;
 
@@ -457,6 +496,11 @@ export function usePdfScale({
         }
         lastContainerWidthRef.current = container.clientWidth;
       }
+    }
+
+    if (skipRestore || (hadGpuCleanup && hasPendingScrollRef.current?.())) {
+      onFlushPendingScrollRef.current?.();
+      return;
     }
 
     if (Math.abs(prev - scale) < 0.0005) return;
@@ -564,5 +608,5 @@ export function usePdfScale({
     };
   }, [scrollRef, captureAnchor]);
 
-  return { renderScale, computeFitWidthScale };
+  return { renderScale, computeFitWidthScale, isSidebarAnimatingRef, pendingGpuCleanupRef };
 }

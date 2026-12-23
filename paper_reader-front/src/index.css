@@ -951,6 +951,16 @@
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
+/* 顶部工具栏下拉菜单悬浮在白底 PDF 上：夜间提高至高不透明度磨砂底，避免底层图文透出影响可读性 */
+:root[data-theme="night"] header .ios-popover-enter,
+:root[data-theme="night"] header .ios-modal-enter {
+  background-color: rgba(20, 27, 29, 0.94);
+  border-color: rgba(216, 203, 184, 0.22);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
 /* 三栏工作台：侧栏与译文区提高不透明度，保留隐约杏花氛围同时降低阅读干扰 */
 :root[data-theme="night"] #workbench-left-sidebar,
 :root[data-theme="night"] #workbench-right-panel {

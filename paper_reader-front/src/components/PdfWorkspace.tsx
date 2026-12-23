@@ -2,7 +2,15 @@
  * PDF 阅读区入口组件：组合 ./pdf-workspace 下的页面渲染、文档加载、缩放、搜索、滚动追踪与选区交互模块，
  * 对外保持 PdfWorkspaceHandle 命令式句柄与原有 Props 契约。
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { BookOpen, FileUp, SquareDashedMousePointer, Type, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
@@ -23,6 +31,11 @@ import { usePdfScrollTracking } from './pdf-workspace/usePdfScrollTracking';
 import { usePdfSearch } from './pdf-workspace/usePdfSearch';
 import { usePdfSelectionInteraction } from './pdf-workspace/usePdfSelectionInteraction';
 import type { PdfWorkspaceHandle, PdfWorkspaceProps } from './pdf-workspace/types';
+import type { BBox } from '../types/workbench';
+
+type PendingScrollTarget =
+  | { kind: 'page'; pdfPage: number; smooth: boolean }
+  | { kind: 'highlight'; pdfPage: number; bbox?: BBox; align: 'center' | 'top' };
 
 export type { PdfWorkspaceHandle, PdfWorkspaceProps } from './pdf-workspace/types';
 
@@ -41,7 +54,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onAutoFitScale,
     selectMode,
     textBoxMode,
-    showAnnotations,
+    annotationVisibility,
     annotations,
     highlights,
     equationBBoxesByPage,
@@ -59,6 +72,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onCloseSearch,
     onClearCitation,
     onClearActiveHighlight,
+    onClearActiveAnnotation,
     onFocusCitation,
     onTotalPagesChange,
     onPdfDocChange,
@@ -79,7 +93,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onZoomIn,
     onZoomOut,
     onSetScale,
-    onOpenAnnotation,
   },
   ref
 ) {
@@ -114,21 +127,46 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       initialPage,
     });
 
-  const { renderScale, computeFitWidthScale } = usePdfScale({
-    scrollRef,
-    pagesLayerRef,
-    pageNodesRef,
-    pdfDoc,
-    scale,
-    fitWidthMode,
-    isResizingLayout,
-    layoutTransitionKey,
-    expectedPdfWidth,
-    onAutoFitScale,
-    onZoomIn,
-    onZoomOut,
-    onSetScale,
-  });
+  const pendingScrollRef = useRef<PendingScrollTarget | null>(null);
+  const scrollToPageRef = useRef(scrollToPage);
+  const scrollToHighlightRef = useRef(scrollToHighlight);
+  useLayoutEffect(() => {
+    scrollToPageRef.current = scrollToPage;
+    scrollToHighlightRef.current = scrollToHighlight;
+  }, [scrollToPage, scrollToHighlight]);
+
+  const hasPendingScroll = useCallback(() => pendingScrollRef.current !== null, []);
+  const flushPendingScroll = useCallback((): boolean => {
+    const target = pendingScrollRef.current;
+    if (!target) return false;
+    pendingScrollRef.current = null;
+    // 侧栏动画落稳后直落目标位置，不再叠一次 smooth 长滑行
+    if (target.kind === 'page') {
+      scrollToPageRef.current(target.pdfPage, false);
+    } else {
+      scrollToHighlightRef.current(target.pdfPage, target.bbox, target.align, false);
+    }
+    return true;
+  }, []);
+
+  const { renderScale, computeFitWidthScale, isSidebarAnimatingRef, pendingGpuCleanupRef } =
+    usePdfScale({
+      scrollRef,
+      pagesLayerRef,
+      pageNodesRef,
+      pdfDoc,
+      scale,
+      fitWidthMode,
+      isResizingLayout,
+      layoutTransitionKey,
+      expectedPdfWidth,
+      onAutoFitScale,
+      onZoomIn,
+      onZoomOut,
+      onSetScale,
+      hasPendingScroll,
+      onFlushPendingScroll: flushPendingScroll,
+    });
 
   const {
     searchQuery,
@@ -174,6 +212,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeEditingHighlight,
     handleTextMouseUp,
     clearNativeSelection,
+    clearHighlightInteraction,
+    clearTextBoxInteraction,
     clearAnnotationInteraction,
     resetInteraction,
   } = usePdfSelectionInteraction({
@@ -184,11 +224,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     textBBoxesByPage,
     selectMode,
     textBoxMode,
-    showAnnotations,
+    annotationVisibility,
     activeHighlightId,
+    activeAnnotationId,
     activeCitationId,
     activeHighlights,
     onClearActiveHighlight,
+    onClearActiveAnnotation,
     onClearCitation,
   });
 
@@ -205,6 +247,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     setEditingHighlight,
     activeHighlightId,
     onClearActiveHighlight,
+    activeAnnotationId,
+    onClearActiveAnnotation,
     textSelection,
     setTextSelection,
     selectMode,
@@ -217,6 +261,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   });
 
   useEffect(() => {
+    pendingScrollRef.current = null;
     resetInteraction();
     setSearchMatches([]);
   }, [paperId, resetInteraction, setSearchMatches]);
@@ -224,12 +269,35 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   useImperativeHandle(
     ref,
     () => ({
-      scrollToPage,
-      scrollToHighlight,
+      scrollToPage: (pdfPage, smooth = true) => {
+        if (isSidebarAnimatingRef.current || pendingGpuCleanupRef.current) {
+          pendingScrollRef.current = { kind: 'page', pdfPage, smooth };
+          return;
+        }
+        scrollToPage(pdfPage, smooth);
+      },
+      scrollToHighlight: (pdfPage, bbox, align = 'center') => {
+        if (isSidebarAnimatingRef.current || pendingGpuCleanupRef.current) {
+          pendingScrollRef.current = { kind: 'highlight', pdfPage, bbox, align };
+          return;
+        }
+        scrollToHighlight(pdfPage, bbox, align);
+      },
       computeFitWidthScale: () => computeFitWidthScale(4.0),
+      clearHighlightInteraction,
+      clearTextBoxInteraction,
       clearAnnotationInteraction,
     }),
-    [clearAnnotationInteraction, computeFitWidthScale, scrollToPage, scrollToHighlight]
+    [
+      clearAnnotationInteraction,
+      clearHighlightInteraction,
+      clearTextBoxInteraction,
+      computeFitWidthScale,
+      isSidebarAnimatingRef,
+      pendingGpuCleanupRef,
+      scrollToPage,
+      scrollToHighlight,
+    ]
   );
 
   const handleScroll = () => {
@@ -365,7 +433,10 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       )}
 
       {/* Existing Highlight Edit Popover */}
-      {showAnnotations && activeEditingHighlight && editingHighlight && !selectMode && (
+      {annotationVisibility.highlights &&
+        activeEditingHighlight &&
+        editingHighlight &&
+        !selectMode && (
         <HighlightEditPopover
           highlight={activeEditingHighlight}
           left={editingHighlight.left}
@@ -468,7 +539,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 defaultBaseSize={defaultBaseSize}
                 selectMode={selectMode}
                 textBoxMode={textBoxMode}
-                showAnnotations={showAnnotations}
+                annotationVisibility={annotationVisibility}
                 annotations={annotations}
                 highlights={highlights}
                 highlightStyle={highlightStyle}
@@ -494,7 +565,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 getCachedTextContent={getCachedTextContent}
                 onPageMeasured={registerPageNode}
                 onRegionSelected={onRegionSelected}
-                onOpenAnnotation={onOpenAnnotation}
                 onDropDraftTextBox={(pNum, x0, y0) => {
                   setSelectedTextBoxId(null);
                   setEditingTextBoxId(null);

@@ -11,13 +11,14 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { updatePaperProgressApi } from '../../../api/papers';
 import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
 import type {
+  AnnotationLayerVisibility,
   PaperItem,
   TocHighlightTarget,
   ViewportAnchor,
 } from '../../../types/workbench';
-import { SHOW_ANNOTATIONS_KEY } from '../constants';
+import { ANNOTATION_VISIBILITY_KEY } from '../constants';
 import { stepZoomIn, stepZoomOut } from '../helpers';
-import { readStoredShowAnnotations } from '../storage';
+import { readStoredAnnotationVisibility } from '../storage';
 
 interface UsePdfViewerStateOptions {
   pdfRef: RefObject<PdfWorkspaceHandle | null>;
@@ -40,17 +41,17 @@ export function usePdfViewerState({
   const [currentPage, setCurrentPage] = useState(1);
   const [selectMode, setSelectMode] = useState(false);
   const [textBoxMode, setTextBoxMode] = useState(false);
-  const [showAnnotations, setShowAnnotations] = useState<boolean>(() =>
-    readStoredShowAnnotations()
+  const [annotationVisibility, setAnnotationVisibility] = useState<AnnotationLayerVisibility>(
+    () => readStoredAnnotationVisibility()
   );
 
   useEffect(() => {
     try {
-      localStorage.setItem(SHOW_ANNOTATIONS_KEY, String(showAnnotations));
+      localStorage.setItem(ANNOTATION_VISIBILITY_KEY, JSON.stringify(annotationVisibility));
     } catch {
       // ignore storage errors
     }
-  }, [showAnnotations]);
+  }, [annotationVisibility]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
   const [viewportAnchor, setViewportAnchor] = useState<ViewportAnchor | null>(null);
@@ -151,8 +152,10 @@ export function usePdfViewerState({
     setSelectMode: setSelectMode as Dispatch<SetStateAction<boolean>>,
     textBoxMode,
     setTextBoxMode: setTextBoxMode as Dispatch<SetStateAction<boolean>>,
-    showAnnotations,
-    setShowAnnotations: setShowAnnotations as Dispatch<SetStateAction<boolean>>,
+    annotationVisibility,
+    setAnnotationVisibility: setAnnotationVisibility as Dispatch<
+      SetStateAction<AnnotationLayerVisibility>
+    >,
     searchOpen,
     setSearchOpen: setSearchOpen as Dispatch<SetStateAction<boolean>>,
     searchFocusTrigger,
