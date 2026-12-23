@@ -176,6 +176,11 @@ export function usePaperLifecycle({
     await selectPaper(paperId, true);
   };
 
+  const handleRefreshPapers = useCallback(async () => {
+    const updated = await listPapersApi();
+    setPapers(updated);
+  }, [setPapers]);
+
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -199,6 +204,7 @@ export function usePaperLifecycle({
     selectPaper,
     handleRemovePaper,
     handlePaperUploadedReady,
+    handleRefreshPapers,
     handleLogout,
     handleLogoutAll,
   };

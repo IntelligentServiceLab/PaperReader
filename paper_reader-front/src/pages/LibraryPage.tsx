@@ -429,6 +429,12 @@ export function LibraryPage() {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         onPaperReady={handlePaperUploadedReady}
+        onItemUploaded={() => {
+          void loadPapers(false);
+        }}
+        onBatchComplete={async () => {
+          await loadPapers(false);
+        }}
       />
       <RenamePaperModal
         paper={renameTarget}

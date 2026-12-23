@@ -559,6 +559,18 @@ export function WorkbenchPage() {
         uploadOpen={shell.uploadOpen}
         onCloseUpload={() => shell.setUploadOpen(false)}
         onPaperReady={lifecycle.handlePaperUploadedReady}
+        onItemUploaded={() => {
+          void lifecycle.handleRefreshPapers().catch(() => {
+            // 批量上传途中单次刷新失败不中断队列
+          });
+        }}
+        onBatchComplete={async () => {
+          try {
+            await lifecycle.handleRefreshPapers();
+          } catch (err) {
+            shell.setBannerError(err instanceof Error ? err.message : '刷新论文列表失败');
+          }
+        }}
         usageOpen={shell.usageOpen}
         onCloseUsage={() => shell.setUsageOpen(false)}
         guideOpen={shell.guideOpen}

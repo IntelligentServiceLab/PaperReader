@@ -6,7 +6,7 @@
 > - 严格区分**「已落地实现」**与**「拟定解决方案（尚未落地）」**，不混淆现状与规划。
 
 - **最后更新时间**：2026-12-23
-- **进度总览**：共 **33** 项 ｜ ✅ 已完成 **11** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **22** 项
+- **进度总览**：共 **33** 项 ｜ ✅ 已完成 **13** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **20** 项
 
 ---
 
@@ -22,8 +22,8 @@
 | **A6** | 交互优化 | 阅读器视图 | 缺少「无笔记纯净阅读」临时隐藏开关 | 无 | S | ✅ 已完成 |
 | **A7** | 交互优化 | PDF 缩放 | PDF 放大/缩小未跟随鼠标光标位置 | 与 A8 合并 | S | ✅ 已完成 |
 | **A8** | 体验 Bug | PDF 缩放 | PDF 缩放时画面闪烁、抖动且不够丝滑 | 与 A7 合并 | S | ✅ 已完成 |
-| **A9** | 体验 Bug | AI 配置/额度 | 预设模型版本异常与免费解析次数提示混淆 | 无 | S | ⬜ 待排期 |
-| **A10** | 交互优化 | 论文上传 | 拖拽/选择上传仅支持单篇，缺少多篇批量上传 | 无 | S | ⬜ 待排期 |
+| **A9** | 体验 Bug | AI 配置/额度 | 预设模型版本异常与免费解析次数提示混淆 | 无 | S | ✅ 已完成 |
+| **A10** | 交互优化 | 论文上传 | 拖拽/选择上传仅支持单篇，缺少多篇批量上传 | 无 | S | ✅ 已完成 |
 | **A11** | 交互优化 | AI 提问 | AI 对话框不支持粘贴/上传截图提问 | 无 | M | ⬜ 待排期 |
 | **A12** | 体验 Bug | 全文翻译 | 跨页翻译对应中英文框选不对称/错位 | 无 | S | ⬜ 待排期 |
 | **A13** | 体验 Bug | 表格翻译 | 表格翻译单元格文字粘连重叠 | 无 | S | ⬜ 待排期 |
@@ -266,17 +266,53 @@
 ---
 
 ### A9. 预设模型版本异常与免费解析次数提示混淆
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #3）
-- **所属模块**：`paper_reader-front`（AI 配置弹窗）+ `paper_reader-backed`（配置与额度校验）
-- **问题描述**：用户配置了 DeepSeek API 后仍看到消耗平台免费解析次数，且预设下拉模型名（`deepseek-flash`、`deepseek-v4-pro`）疑似与官方可用版本不符导致无法正常调用。
-- **待排查方向**：核实各主流厂商默认预设模型列表；在 UI 与提示文案中明确区分「大模型 API Key（用于问答/翻译）」与「MinerU Token（用于 PDF 解析，未配时消耗平台免费解析额度）」。
+- **状态**：✅ 已完成（2026-12-23，与 A10 合并落地）
+- **所属模块**：`paper_reader-front`（AI 配置弹窗）+ `paper_reader-backed`（模型多模态关键词同步核对）
+- **问题描述**：用户配置了 DeepSeek API 后仍看到消耗平台免费解析次数，且预设默认模型名（`deepseek-flash`、`deepseek-v4-pro`、`gpt-6.2-sol`）为虚构/未发布型号导致无法正常调用。
+- **根因分析**：
+  1. `AiSettingsModal.tsx` 的厂商预设将 DeepSeek 默认值写为 `deepseek-flash`、OpenAI 默认值写为 `gpt-6.2-sol`，反而将真实可用的 `deepseek-chat`、`gpt-4o` 放进了历史预设集合 `LEGACY_PRESET_MODELS`，导致新用户直接踩雷、老用户切预设无法自动纠偏；
+  2. 多模态能力启发式识别表（`MULTIMODAL_KEYWORDS`）混入了虚构型号词，容易误导用户选错模型；
+  3. 弹窗顶部笼统表述“不消耗公共额度”，把**直连服务商的大模型 API Key** 与 **PDF 版面解析服务 MinerU Token** 混为一谈，导致用户误以为填了大模型 Key 就不该消耗平台赠送的 PDF 免费解析次数。
+- **具体解决方式（已落地实现，核心机制与工程取舍）**：
+  1. **厂商预设真相源校准 + 历史默认平滑迁移机制**：
+     - 将全部厂商预设校准为真实稳定的官方模型 ID（DeepSeek → `deepseek-chat`；OpenAI → `gpt-4o`；阿里云百炼 → `qwen3-vl-plus`；硅基流动 → `Qwen/Qwen3-VL-32B-Instruct`）；
+     - **平滑迁移设计**：把此前误写的虚构型号迁入 `LEGACY_PRESET_MODELS`，而将真实型号移出。当用户切换厂商预设时，前端仅在输入框仍是“空白 / 当前默认 / 已知历史默认”时才自动覆写，既能帮误选了虚构型号的老用户无感纠偏，又**绝不覆盖用户手动输入过的自定义模型名**。
+     - 同步清理前端 `MULTIMODAL_KEYWORDS` 中的虚构关键词，并核对后端 `UserAiConfigService.java` 的同名常量确认已仅含真实视觉标识，消除前后端分类语义漂移。
+  2. **BYOK 双轨密钥心智模型拆解（降低计费误解）**：
+     - 在现代 AI 文档系统中，“对话/翻译推理”与“PDF 版面/公式 OCR 解析”属于两条独立调用链、两个独立供应商计费体系。弹窗顶部副标题与两个配置分区显式拆解职责：**大模型 API Key** 直连用户服务商、仅用于问答与翻译、不包含解析额度；**MinerU Token** 独立负责新论文版面解析（全站 SHA-256 秒传命中不扣次；未填个人 Token 时消耗平台免费解析次数，填入官网免费申请的个人 Token 后即切换到个人额度）。
+- **涉及文件**：`paper_reader-front/src/components/AiSettingsModal.tsx`（并已核对 `paper_reader-backed/src/main/java/com/workbench/service/UserAiConfigService.java`，其 `MULTIMODAL_KEYWORDS` 本身不含虚构词，无需改动 Java 代码）。
+- **验证结果**：
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.73s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 未修改 Java 文件，故无需重跑 Maven 单测；已确认 `ENABLE_PPT_STUDIO = false` 未变、`deepagents_lab/` 无变动。待用户在界面手工复测切换 DeepSeek/OpenAI 预设及三套主题下的对比度。
 
 ---
 
 ### A10. 拖拽/选择上传仅支持单篇，缺少多篇 PDF 批量上传
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #1）
-- **所属模块**：`paper_reader-front`（上传弹窗）+ `paper_reader-backed`
+- **状态**：✅ 已完成（2026-12-23，与 A9 合并落地）
+- **所属模块**：`paper_reader-front`（上传弹窗与书架/工作台回调）
 - **问题描述**：上传弹窗拖拽与文件选择目前一次仅支持 1 篇 PDF，批量导入文献操作繁琐，建议支持多篇批量队列上传与独立进度展示。
+- **根因分析**：`UploadPaperModal.tsx` 仅维护单个 `file` 状态且 `<input type="file">` 未开启 `multiple`；与 A4（短字符串 ID 批量共享）不同，大体积二进制 PDF 打包进单个后端 `/batch` 接口会撞穿 Nginx/Spring Boot 请求体上限并在 2C2G 服务器引发内存峰值/OOM，且无法做单篇独立进度与部分失败重试。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **复用单文件端点 + 前端受控串行队列（`concurrency = 1`）——对比后端 `/batch` 的工程取舍**：
+     - **为何不新增后端 `/upload/batch`**：单篇 PDF 可达数 MB～数十 MB，多篇打包为单次 `multipart/form-data` 请求极易突破请求体上限，且 Spring Boot 同步读入字节流在 2C2G 服务器上会放大瞬时内存峰值导致 OOM；更关键的是，单请求无法呈现逐篇进度，且一旦某篇失败容易造成整批重试的重复传输。
+     - **为何采用串行（`concurrency = 1`）而非并发 `Promise.all`**：一方面将服务器瞬时上传内存开销稳定压在“1 篇”水平；另一方面避免多篇同时上传触发平台 MinerU 免费解析额度计数的并发竞态；同时天然支持单篇独立状态机（`pending → uploading → ready / processing / local_only / error`）与细粒度失败隔离。
+  2. **输入边界防护与幂等去重（Client-Side Guardrails）**：
+     - 开启 `<input multiple>` 并在每次 `onChange` 后重置 `e.target.value = ''`（解决浏览器对“移除后重选同一文件”不触发 `change` 事件的经典陷阱）；
+     - 统一入口处理多选与多次拖拽追加，自动过滤非 PDF 文件并给出明确跳过提示，基于复合指纹（`name + size + lastModified`）做客户端去重，并设置单批上限 **20 篇**，防止误拖整个文件夹卡死浏览器或撑爆队列。
+  3. **单篇/多篇自适应状态机与部分失败隔离重试（Partial Failure Isolation）**：
+     - `items.length === 1` 时保持原有轻量单篇表单（可编辑论文显示标题，上传完自动关闭并打开阅读器），同时支持继续拖入/点击追加无缝升级为批量队列；
+     - `items.length >= 2` 时切换为可滚动队列视图，逐篇 `try/catch` 包裹上传调用，单篇异常仅标记该项 `error` 与原因并继续推进后续文件；
+     - 批量统计汇总从队列条目本身**派生计算**（而非维护独立计数副本），确保点击「仅重试失败项」时只重传 `status === 'error'` 的条目、绝不重复上传已成功论文，且重试结束后汇总状态自动收敛更新。
+     - 兼容后端双字段命名（`instantHit ?? instant_hit`、`mineruQuotaExceeded ?? mineru_quota_exceeded`），将 `READY`/秒传、`PROCESSING`、`LOCAL_ONLY`（含免费额度耗尽引导）以语义化徽章清晰区分。
+  4. **方案 A 完成态留停与解耦回调契约**：
+     - 批量模式下完成后**弹窗保持打开展示导入汇总**，由用户点击「完成」清空队列并关闭，避免强行跳转进其中某 1 篇打断批量心智；上传进行中锁定遮罩点击、`×` 与 `Esc` 防止误关中断队列；
+     - 通过可选的 `onItemUploaded` 与 `onBatchComplete` 回调解耦父页面行为：书架页在每篇成功及整批完成后静默刷新列表，让 `PROCESSING` 论文立即入架并交由既有的 2.5s 轮询追踪解析进度（不弹单篇 Toast 刷屏）；工作台页仅刷新列表，绝不在循环中连续切换当前阅读论文引发阅读器反复重载。
+- **涉及文件**：`paper_reader-front/src/components/UploadPaperModal.tsx`、`paper_reader-front/src/pages/LibraryPage.tsx`、`paper_reader-front/src/pages/workbench/WorkbenchOverlays.tsx`、`paper_reader-front/src/pages/workbench/hooks/usePaperLifecycle.ts`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
+- **验证结果**：
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.73s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 已确认 `ENABLE_PPT_STUDIO = false` 未变、`deepagents_lab/` 无变动。已修复批量队列行在夜间模式下的发白问题（将未纳入主题映射的 `bg-white/80` 与 `divide-[#ECEAE4]` 改为已映射的 `bg-white` + `border-b border-[#ECEAE4] last:border-b-0`，与三套主题变量统一）。待用户在页面手工复测：单篇模式、3～5 篇混合非 PDF 拖拽、批量完成汇总留停、模拟单篇失败后「仅重试失败项」以及书架实时轮询。
 
 ---
 

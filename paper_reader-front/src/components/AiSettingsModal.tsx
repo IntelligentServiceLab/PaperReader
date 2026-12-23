@@ -50,15 +50,15 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-flash',
-    modelPlaceholder: '例如 deepseek-flash / deepseek-v4-pro',
+    defaultModel: 'deepseek-chat',
+    modelPlaceholder: '例如 deepseek-chat / deepseek-reasoner',
   },
   {
     id: 'openai',
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-6.2-sol',
-    modelPlaceholder: '例如 gpt-6.2-sol / gpt-6.2-astra',
+    defaultModel: 'gpt-4o',
+    modelPlaceholder: '例如 gpt-4o / gpt-4o-mini',
   },
   {
     id: 'siliconflow',
@@ -78,9 +78,11 @@ const PROVIDER_PRESETS: readonly ProviderPreset[] = [
 
 const LEGACY_PRESET_MODELS = new Set([
   'qwen-vl-max',
-  'deepseek-chat',
-  'gpt-4o',
   'Qwen/Qwen2.5-VL-72B-Instruct',
+  'deepseek-flash',
+  'deepseek-v4-pro',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
 ]);
 
 const MULTIMODAL_KEYWORDS = [
@@ -92,8 +94,6 @@ const MULTIMODAL_KEYWORDS = [
   'gemini',
   'glm-4v',
   'gpt-5',
-  'gpt-6',
-  'deepseek-flash',
 ];
 
 function isMultimodalModel(modelId: string): boolean {
@@ -415,7 +415,7 @@ export function AiSettingsModal({
                 AI 模型与解析密钥配置
               </h2>
               <p className="text-[11.5px] text-[#78716C]">
-                BYOK 个人私有加密存储 · 不消耗公共额度
+                个人私有加密存储 · 大模型 Key 与 PDF 解析 Token 相互独立
               </p>
             </div>
           </div>
@@ -454,7 +454,7 @@ export function AiSettingsModal({
                   大模型（LLM / VLM）配置
                 </span>
                 <span className="px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] text-[10.5px] font-medium">
-                  必填 · 解锁 AI 问答
+                  必填 · 用于 AI 问答与全文翻译
                 </span>
               </div>
               {loadingConfig ? (
@@ -471,6 +471,10 @@ export function AiSettingsModal({
                 </span>
               )}
             </div>
+
+            <p className="text-[11.5px] text-[#57606A] leading-relaxed">
+              大模型 API Key 仅直连你的服务商用于问答与翻译，不经过平台计费，也不包含 PDF 版面解析额度。
+            </p>
 
             {/* Provider Presets */}
             <div className="flex flex-wrap gap-1.5">
@@ -731,7 +735,7 @@ export function AiSettingsModal({
                   MinerU 文档解析 Token
                 </span>
                 <span className="px-1.5 py-0.5 rounded-md bg-[#EFECE5] text-[#57606A] text-[10.5px] font-medium">
-                  选填
+                  选填 · 与大模型 Key 独立
                 </span>
               </div>
 
@@ -759,7 +763,11 @@ export function AiSettingsModal({
             )}
 
             <p className="text-[11.5px] text-[#57606A] leading-relaxed">
-              MinerU 官网每日免费 5000 页，配置个人 Token 后可直接调用您的个人账号额度解析新论文。
+              上传新论文提取公式、图表与排版需调用 MinerU 解析引擎。
+              <strong className="font-medium text-[#1C1917]">
+                即使已配置大模型 API Key，未配置个人 MinerU Token 时，新解析论文仍会消耗平台赠送的免费解析额度
+              </strong>
+              （全站秒传论文不扣次）；前往 MinerU 官网免费申请个人 Token（每日免费 5000 页）填入后，即使用个人额度，不再消耗平台免费次数。
             </p>
 
             <div className="space-y-1.5">

@@ -3,7 +3,7 @@ import { AccountSecurityModal } from '../../components/AccountSecurityModal';
 import { AiSettingsModal } from '../../components/AiSettingsModal';
 import { ImagePreviewModal } from '../../components/ImagePreviewModal';
 import { PptStudioModal } from '../../components/PptStudioModal';
-import { UploadPaperModal } from '../../components/UploadPaperModal';
+import { UploadPaperModal, type BatchUploadSummary } from '../../components/UploadPaperModal';
 import { UsageModal } from '../../components/UsageModal';
 import { UserGuideModal } from '../../components/UserGuideModal';
 import type { AiConfigStatus } from '../../types/workbench';
@@ -12,6 +12,11 @@ interface WorkbenchOverlaysProps {
   uploadOpen: boolean;
   onCloseUpload: () => void;
   onPaperReady: (paperId: string) => void | Promise<void>;
+  onItemUploaded?: (
+    paperId: string,
+    meta: { parseStatus: string; instantHit: boolean; mineruQuotaExceeded: boolean }
+  ) => void | Promise<void>;
+  onBatchComplete?: (summary: BatchUploadSummary) => void | Promise<void>;
   usageOpen: boolean;
   onCloseUsage: () => void;
   guideOpen: boolean;
@@ -41,6 +46,8 @@ export function WorkbenchOverlays({
   uploadOpen,
   onCloseUpload,
   onPaperReady,
+  onItemUploaded,
+  onBatchComplete,
   usageOpen,
   onCloseUsage,
   guideOpen,
@@ -71,6 +78,8 @@ export function WorkbenchOverlays({
         open={uploadOpen}
         onClose={onCloseUpload}
         onPaperReady={onPaperReady}
+        onItemUploaded={onItemUploaded}
+        onBatchComplete={onBatchComplete}
       />
       <UsageModal open={usageOpen} onClose={onCloseUsage} />
       <UserGuideModal open={guideOpen} onClose={onCloseGuide} />
