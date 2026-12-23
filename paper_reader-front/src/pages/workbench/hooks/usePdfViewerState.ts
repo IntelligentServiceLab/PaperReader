@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -14,7 +15,9 @@ import type {
   TocHighlightTarget,
   ViewportAnchor,
 } from '../../../types/workbench';
+import { SHOW_ANNOTATIONS_KEY } from '../constants';
 import { stepZoomIn, stepZoomOut } from '../helpers';
+import { readStoredShowAnnotations } from '../storage';
 
 interface UsePdfViewerStateOptions {
   pdfRef: RefObject<PdfWorkspaceHandle | null>;
@@ -37,7 +40,17 @@ export function usePdfViewerState({
   const [currentPage, setCurrentPage] = useState(1);
   const [selectMode, setSelectMode] = useState(false);
   const [textBoxMode, setTextBoxMode] = useState(false);
-  const [showAnnotations, setShowAnnotations] = useState(true);
+  const [showAnnotations, setShowAnnotations] = useState<boolean>(() =>
+    readStoredShowAnnotations()
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SHOW_ANNOTATIONS_KEY, String(showAnnotations));
+    } catch {
+      // ignore storage errors
+    }
+  }, [showAnnotations]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocusTrigger, setSearchFocusTrigger] = useState(0);
   const [viewportAnchor, setViewportAnchor] = useState<ViewportAnchor | null>(null);

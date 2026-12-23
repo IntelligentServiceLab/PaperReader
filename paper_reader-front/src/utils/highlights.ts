@@ -5,6 +5,8 @@ export type HighlightDisplayStyle = 'fill' | 'underline';
 
 /** 单条高亮组容器统一透明度，配合 mix-blend-mode: multiply 杜绝内部二次叠加。 */
 export const HIGHLIGHT_GROUP_OPACITY = 0.38;
+/** 高亮被选中聚焦时的组容器透明度（略微提亮，视觉层次更克制）。 */
+export const HIGHLIGHT_FOCUS_GROUP_OPACITY = 0.5;
 
 const HIGHLIGHT_STYLE_STORAGE_KEY = 'pr_highlight_display_style';
 

@@ -245,17 +245,24 @@ export function WorkbenchPage() {
         }}
         textBoxMode={viewer.textBoxMode}
         onToggleTextBoxMode={() => {
-          viewer.setTextBoxMode((v) => {
-            const next = !v;
-            if (next) {
-              viewer.setSelectMode(false);
-              notes.clearCitationHighlight();
-            }
-            return next;
-          });
+          const next = !viewer.textBoxMode;
+          viewer.setTextBoxMode(next);
+          if (next) {
+            viewer.setSelectMode(false);
+            viewer.setShowAnnotations(true);
+            notes.clearCitationHighlight();
+          }
         }}
         showAnnotations={viewer.showAnnotations}
-        onToggleShowAnnotations={() => viewer.setShowAnnotations((v) => !v)}
+        onToggleShowAnnotations={() => {
+          const next = !viewer.showAnnotations;
+          viewer.setShowAnnotations(next);
+          if (!next) {
+            viewer.setTextBoxMode(false);
+            pdfRef.current?.clearAnnotationInteraction();
+            notes.setActiveHighlightId(null);
+          }
+        }}
         onOpenSearch={() => {
           viewer.setSearchOpen(true);
           viewer.setSearchFocusTrigger((v) => v + 1);
@@ -297,8 +304,14 @@ export function WorkbenchPage() {
           exportingNotes={notes.exportingNotes}
           onJumpToPage={translation.handleJumpToPage}
           onJumpToTocItem={handleJumpToTocItem}
-          onJumpToHighlightRect={notes.handleJumpToHighlightRect}
-          onOpenAnnotation={(id) => void conversation.handleOpenAnnotation(id)}
+          onJumpToHighlightRect={(pdfPage, bbox, highlightId) => {
+            viewer.setShowAnnotations(true);
+            notes.handleJumpToHighlightRect(pdfPage, bbox, highlightId);
+          }}
+          onOpenAnnotation={(id) => {
+            viewer.setShowAnnotations(true);
+            void conversation.handleOpenAnnotation(id);
+          }}
           onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
           onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)}
           onUpdateHighlightComment={(id, comment) =>
@@ -367,7 +380,10 @@ export function WorkbenchPage() {
           onRegionSelected={conversation.handleRegionSelected}
           onAskTextSelection={conversation.handleRegionSelected}
           onTranslateTextSelection={conversation.handleTranslateTextSelection}
-          onCreateHighlight={notes.handleCreateHighlight}
+          onCreateHighlight={async (payload) => {
+            viewer.setShowAnnotations(true);
+            await notes.handleCreateHighlight(payload);
+          }}
           onCreateTextBox={notes.handleCreateTextBox}
           onUpdateHighlight={notes.handleUpdateHighlight}
           onDeleteHighlight={notes.handleDeleteHighlight}

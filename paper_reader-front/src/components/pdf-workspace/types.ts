@@ -19,6 +19,7 @@ export interface PdfWorkspaceHandle {
   scrollToPage: (pdfPage: number, smooth?: boolean) => void;
   scrollToHighlight: (pdfPage: number, bbox?: BBox, align?: ScrollAlign) => void;
   computeFitWidthScale: () => Promise<number | null>;
+  clearAnnotationInteraction: () => void;
 }
 
 export interface PdfWorkspaceProps {

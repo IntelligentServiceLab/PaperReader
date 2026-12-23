@@ -11,6 +11,7 @@ import type { RenderTask } from 'pdfjs-dist';
 import { X } from 'lucide-react';
 import {
   getHighlightColorMeta,
+  HIGHLIGHT_FOCUS_GROUP_OPACITY,
   HIGHLIGHT_GROUP_OPACITY,
 } from '../../utils/highlights';
 import { bindTextLayerSelection } from '../../utils/pdfTextSelection';
@@ -302,13 +303,15 @@ export const PdfPageView = memo(function PdfPageView({
   const pageAnnotations = showAnnotations
     ? annotations.filter((a) => Number(a.pdf_page) === pageNum)
     : [];
-  const pageTextHighlights = highlights.filter(
-    (h) =>
-      Number(h.pdf_page) === pageNum &&
-      (h.kind ?? 'highlight') === 'highlight' &&
-      Array.isArray(h.rects) &&
-      h.rects.length > 0
-  );
+  const pageTextHighlights = showAnnotations
+    ? highlights.filter(
+        (h) =>
+          Number(h.pdf_page) === pageNum &&
+          (h.kind ?? 'highlight') === 'highlight' &&
+          Array.isArray(h.rects) &&
+          h.rects.length > 0
+      )
+    : [];
   const pageTextBoxes = showAnnotations
     ? highlights.filter(
         (h) =>
@@ -361,8 +364,10 @@ export const PdfPageView = memo(function PdfPageView({
           return (
             <Fragment key={hl.id}>
               <div
-                style={{ opacity: HIGHLIGHT_GROUP_OPACITY }}
-                className="pdf-highlight-group absolute inset-0 pointer-events-none"
+                style={{
+                  opacity: isFocused ? HIGHLIGHT_FOCUS_GROUP_OPACITY : HIGHLIGHT_GROUP_OPACITY,
+                }}
+                className="pdf-highlight-group absolute inset-0 pointer-events-none transition-opacity"
               >
                 {renderRects.map((r, idx) => (
                   <div
@@ -382,7 +387,7 @@ export const PdfPageView = memo(function PdfPageView({
                       key={`${hl.id}-focus-${idx}`}
                       style={{
                         ...bboxToStyle(r),
-                        boxShadow: `0 0 0 2px ${meta.stripe}`,
+                        boxShadow: `0 0 0 1.5px ${meta.stripe}`,
                       }}
                       className="absolute rounded-[2px]"
                     />
@@ -432,32 +437,47 @@ export const PdfPageView = memo(function PdfPageView({
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}
         />
-        {/* 1. 持久化琥珀色文档标签框 */}
+        {/* 1. 持久化琥珀色文档标签框：外框事件穿透，仅左上角徽章作为独立触发器 */}
         {pageAnnotations.map((ann) => {
           const isActive = ann.annotation_id === activeAnnotationId;
+          const isNearTop = (ann.bbox?.[1] ?? 0) < 30;
+          const triggerDisabled = selectMode || textBoxMode;
+          const shortId = ann.annotation_id.slice(-6);
           return (
             <div
               key={ann.annotation_id}
               data-annotation-box
               style={bboxToStyle(ann.bbox)}
-              title={`[${ann.annotation_id}] ${ann.selected_text || `第 ${ann.pdf_page} 页标签`}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenAnnotation(ann.annotation_id);
-              }}
-              className={`group pointer-events-auto absolute rounded-[8px] border-[1.5px] cursor-pointer transition-all duration-150 ${
+              className={`pointer-events-none absolute rounded-[8px] border-[1.5px] transition-all duration-150 ${
                 isActive
                   ? 'border-[#D97706] bg-[rgba(217,119,6,0.04)] shadow-[0_0_0_3px_rgba(217,119,6,0.14)]'
-                  : 'border-[rgba(217,119,6,0.48)] bg-transparent hover:border-[#D97706] hover:bg-[rgba(217,119,6,0.035)] hover:shadow-[0_0_0_2px_rgba(217,119,6,0.10)]'
+                  : 'border-[rgba(217,119,6,0.48)] bg-transparent has-[button:hover]:border-[#D97706] has-[button:hover]:bg-[rgba(217,119,6,0.035)] has-[button:hover]:shadow-[0_0_0_2px_rgba(217,119,6,0.10)] has-[button:focus-visible]:border-[#D97706]'
               }`}
             >
-              <span
-                className={`absolute -top-[22px] left-1 bg-[#D97706]/95 backdrop-blur-xs text-white text-[10px] font-semibold font-mono px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/45 whitespace-nowrap pointer-events-none transition-all duration-150 ${
-                  isActive ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0'
+              <button
+                type="button"
+                data-annotation-trigger
+                tabIndex={triggerDisabled ? -1 : undefined}
+                aria-label={`打开 AI 标签 #${shortId}`}
+                title={`打开 AI 标签 [${ann.annotation_id}] ${ann.selected_text || `第 ${ann.pdf_page} 页`}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenAnnotation(ann.annotation_id);
+                }}
+                className={`absolute ${
+                  isNearTop ? 'top-1 left-1' : '-top-[22px] left-1'
+                } bg-[#D97706]/95 backdrop-blur-xs text-white text-[10px] font-semibold font-mono px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/45 whitespace-nowrap transition-all duration-150 focus-visible:opacity-100 ${
+                  triggerDisabled ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer'
+                } ${
+                  isActive
+                    ? 'opacity-100 ring-white/80 shadow-sm'
+                    : 'opacity-75 hover:opacity-100 hover:shadow-sm'
                 }`}
               >
-                #{ann.annotation_id.slice(-6)}
-              </span>
+                #{shortId}
+              </button>
             </div>
           );
         })}

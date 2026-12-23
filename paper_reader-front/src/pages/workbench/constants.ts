@@ -5,6 +5,7 @@ export const RIGHT_WIDTH_KEY = 'pr_right_width';
 export const LEFT_COLLAPSED_KEY = 'pr_left_collapsed';
 export const RIGHT_COLLAPSED_KEY = 'pr_right_collapsed';
 export const LEFT_TAB_KEY = 'pr_left_tab';
+export const SHOW_ANNOTATIONS_KEY = 'pr_show_annotations';
 export const TRANSLATION_VIEW_KEY = 'pr_translation_view_mode';
 export const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
 // 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手

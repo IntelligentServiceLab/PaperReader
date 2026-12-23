@@ -4,6 +4,7 @@ import {
   LEFT_COLLAPSED_KEY,
   LEFT_TAB_KEY,
   RIGHT_COLLAPSED_KEY,
+  SHOW_ANNOTATIONS_KEY,
   TRANSLATION_SPLIT_KEY,
   TRANSLATION_VIEW_KEY,
 } from './constants';
@@ -37,6 +38,17 @@ export function readStoredRightCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+export function readStoredShowAnnotations(): boolean {
+  try {
+    const raw = localStorage.getItem(SHOW_ANNOTATIONS_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
 }
 
 export function readStoredTranslationViewMode(): TranslationViewMode {

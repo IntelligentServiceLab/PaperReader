@@ -18,6 +18,7 @@ interface UsePdfSelectionInteractionOptions {
   textBBoxesByPage?: Record<number, BBox[]>;
   selectMode: boolean;
   textBoxMode: boolean;
+  showAnnotations: boolean;
   activeHighlightId: number | null;
   activeCitationId: string | null;
   activeHighlights: CitationHighlight[];
@@ -34,6 +35,7 @@ export function usePdfSelectionInteraction({
   textBBoxesByPage,
   selectMode,
   textBoxMode,
+  showAnnotations,
   activeHighlightId,
   activeCitationId,
   activeHighlights,
@@ -46,15 +48,25 @@ export function usePdfSelectionInteraction({
   const [editingTextBoxId, setEditingTextBoxId] = useState<number | null>(null);
   const [draftTextBox, setDraftTextBox] = useState<DraftTextBoxState | null>(null);
 
-  const resetInteraction = useCallback(() => {
-    setTextSelection(null);
+  /** 切入纯净阅读时收起高亮编辑浮层与自由文字框选中/编辑/草稿态（保留 textSelection 以便继续翻译/复制）。 */
+  const clearAnnotationInteraction = useCallback(() => {
     setEditingHighlight(null);
     setSelectedTextBoxId(null);
     setEditingTextBoxId(null);
     setDraftTextBox(null);
   }, []);
 
+  const resetInteraction = useCallback(() => {
+    setTextSelection(null);
+    clearAnnotationInteraction();
+  }, [clearAnnotationInteraction]);
+
   const tryOpenClickedHighlight = (ev: ReactMouseEvent<HTMLDivElement>): boolean => {
+    if (!showAnnotations) {
+      setEditingHighlight(null);
+      return false;
+    }
+
     const target = ev.target;
     const pageEl =
       target instanceof Element ? target.closest<HTMLElement>('[data-page]') : null;
@@ -126,7 +138,7 @@ export function usePdfSelectionInteraction({
         !textBoxMode &&
         !(
           ev.target instanceof Element &&
-          ev.target.closest('[data-annotation-box], [data-citation-badge], textarea, input, button')
+          ev.target.closest('[data-annotation-trigger], [data-annotation-box], [data-citation-badge], textarea, input, button')
         )
       ) {
         const scroller = scrollRef.current;
@@ -248,6 +260,7 @@ export function usePdfSelectionInteraction({
     activeEditingHighlight,
     handleTextMouseUp,
     clearNativeSelection,
+    clearAnnotationInteraction,
     resetInteraction,
   };
 }

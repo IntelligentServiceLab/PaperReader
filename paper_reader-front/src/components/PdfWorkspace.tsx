@@ -165,6 +165,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeEditingHighlight,
     handleTextMouseUp,
     clearNativeSelection,
+    clearAnnotationInteraction,
     resetInteraction,
   } = usePdfSelectionInteraction({
     containerRef,
@@ -174,6 +175,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     textBBoxesByPage,
     selectMode,
     textBoxMode,
+    showAnnotations,
     activeHighlightId,
     activeCitationId,
     activeHighlights,
@@ -216,8 +218,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       scrollToPage,
       scrollToHighlight,
       computeFitWidthScale: () => computeFitWidthScale(4.0),
+      clearAnnotationInteraction,
     }),
-    [computeFitWidthScale, scrollToPage, scrollToHighlight]
+    [clearAnnotationInteraction, computeFitWidthScale, scrollToPage, scrollToHighlight]
   );
 
   const handleScroll = () => {
@@ -353,7 +356,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       )}
 
       {/* Existing Highlight Edit Popover */}
-      {activeEditingHighlight && editingHighlight && !selectMode && (
+      {showAnnotations && activeEditingHighlight && editingHighlight && !selectMode && (
         <HighlightEditPopover
           highlight={activeEditingHighlight}
           left={editingHighlight.left}

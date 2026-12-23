@@ -500,16 +500,23 @@ export function TopToolbar({
         <button
           type="button"
           onClick={onToggleShowAnnotations}
-          aria-pressed={showAnnotations}
-          aria-label={showAnnotations ? '隐藏画布上的文档标签框' : '显示画布上的文档标签框'}
-          title={showAnnotations ? '隐藏画布上的文档标签框' : '显示画布上的文档标签框'}
-          className={`ios-press h-8 w-8 rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors ${
-            showAnnotations
-              ? 'bg-white border-[#E6E4DD] text-[#57606A] hover:bg-[#F5F3EE] hover:text-[#1F2328]'
-              : 'bg-[#F5F3EE] border-[#D1D5DB] text-[#8C959F]'
+          aria-pressed={!showAnnotations}
+          aria-label={
+            !showAnnotations ? '退出纯净阅读，恢复显示笔记' : '开启纯净阅读'
+          }
+          title={
+            !showAnnotations
+              ? '当前为纯净阅读模式（笔记已临时隐藏，点击恢复显示）'
+              : '开启纯净阅读（临时隐藏高亮、文字框与 AI 标签，不删除任何笔记）'
+          }
+          className={`ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all ${
+            !showAnnotations
+              ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
+              : 'bg-white border-[#E6E4DD] text-[#57606A] hover:bg-[#F5F3EE] hover:text-[#1F2328]'
           }`}
         >
           {showAnnotations ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          <span className="hidden 2xl:inline">纯净阅读</span>
         </button>
 
         <button

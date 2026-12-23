@@ -21,15 +21,48 @@ const MAX_TRIM_HEIGHT_RATIO = 0.25;
 const MIN_ROW_STAGGER = 2;
 /** 忽略极窄水平擦边（如斜体字距溢出），避免无关相邻公式块互相裁剪。 */
 const MIN_HORIZ_OVERLAP = 1.5;
+/** 同行水平合并最大允许间隙（覆盖词间距与 LaTeX 行内公式关系符留白，同时避免桥接双栏中缝）。 */
+const INTRA_LINE_MAX_GAP = 18;
+/** 判定两个宽主文本片段属于同一视觉行的最小垂直重合比例。 */
+const ROW_ANCHOR_OVERLAP_RATIO = 0.45;
+/** 窄离群片段（如上标 N、I、G 或下标）被主行吸收时的水平贴合容差。 */
+const OUTLIER_HORIZ_PAD = 12;
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+/** 按宽度加权计算中位数，用于提取整行的“稳态基线/行高”，天然免疫窄上标/下标尖刺。 */
+function weightedMedian(pairs: Array<{ value: number; weight: number }>): number {
+  if (pairs.length === 0) return 0;
+  if (pairs.length === 1) return pairs[0].value;
+  const sorted = [...pairs].sort((a, b) => a.value - b.value);
+  const totalWeight = sorted.reduce((sum, item) => sum + item.weight, 0);
+  const half = totalWeight / 2;
+  let acc = 0;
+  for (const item of sorted) {
+    acc += item.weight;
+    if (acc >= half) return item.value;
+  }
+  return sorted[sorted.length - 1].value;
+}
+
+interface LineCluster {
+  /** 由主文本片段维护的稳态纵向锚点（不被窄上标/下标拉高拉低）。 */
+  anchorY0: number;
+  anchorY1: number;
+  /** 当前行簇已覆盖的水平包络（用于判断窄上标是否落在该行内部）。 */
+  minX: number;
+  maxX: number;
+  rects: BBox[];
+}
+
 /**
- * 渲染层非破坏性高亮规范化：
- * 仅对“真正水平相交 + 纵向错行 + 浅度重叠”的矩形对做中点微切并限制最大裁剪比例，
- * 既去除普通正文行间的多余贴合，又彻底保护多级公式、分式、上下标不被腰斩。
+ * 参考 Zotero / 小绿鲸的整行归一化：
+ * 1. 主锚点优先聚类：按宽度降序先用正文主片段建立视觉行基线，再吸收窄上标/下标离群尖刺；
+ * 2. 同栏同行水平合并：将碎成多块的 `[F^N, F^I, F^G]` 或行内公式连成平滑连续矩形，
+ *    并用“按宽度加权中位数”确定稳态 `[y0, y1]`，彻底消除上标捅进上一行与内部竖线；
+ * 3. 非破坏性浅度重叠微切：仅对真正水平相交、纵向错行且重叠 ≤ 35% 的行对做双遍微切，保护分式。
  */
 export function normalizeHighlightRectsForRender(rects: BBox[]): BBox[] {
   const valid: BBox[] = [];
@@ -51,25 +84,124 @@ export function normalizeHighlightRectsForRender(rects: BBox[]): BBox[] {
     return [[round1(x0), round1(y0 + inset), round1(x1), round1(y1 - inset)]];
   }
 
-  valid.sort((a, b) => (Math.abs(a[1] - b[1]) < 4 ? a[0] - b[0] : a[1] - b[1]));
+  // 第一阶段：按宽度降序聚类，让宽主文本片段先定下每一行的稳态基线
+  const byWidthDesc = [...valid].sort((a, b) => b[2] - b[0] - (a[2] - a[0]));
+  const clusters: LineCluster[] = [];
 
-  // 双遍计算：先基于原始坐标逐对记录目标边界，再统一应用，避免同行多片段因顺序修改导致高度不齐
-  const trimTop = valid.map((r) => r[1]);
-  const trimBottom = valid.map((r) => r[3]);
+  for (const rect of byWidthDesc) {
+    const [rx0, ry0, rx1, ry1] = rect;
+    const rw = rx1 - rx0;
+    const rh = ry1 - ry0;
+
+    let bestCluster: LineCluster | null = null;
+    let bestScore = -1;
+
+    for (const cluster of clusters) {
+      const overlapY = Math.min(cluster.anchorY1, ry1) - Math.max(cluster.anchorY0, ry0);
+      if (overlapY <= 0) continue;
+
+      const anchorH = cluster.anchorY1 - cluster.anchorY0;
+      const minH = Math.min(anchorH, rh);
+      const overlapRatio = minH > 0 ? overlapY / minH : 0;
+
+      if (overlapRatio >= ROW_ANCHOR_OVERLAP_RATIO) {
+        if (overlapRatio > bestScore) {
+          bestScore = overlapRatio;
+          bestCluster = cluster;
+        }
+        continue;
+      }
+
+      // 针对窄且被拉高的上标/下标尖刺（如 N、I、G）：只要水平落在当前行包络内且纵向上有交集即吸收
+      const isNarrowSpike = rw < 28 && rx0 >= cluster.minX - OUTLIER_HORIZ_PAD && rx1 <= cluster.maxX + OUTLIER_HORIZ_PAD;
+      if (isNarrowSpike) {
+        const horizContained = rx0 >= cluster.minX && rx1 <= cluster.maxX;
+        const spikeScore = (horizContained ? 0.35 : 0.2) + overlapY / Math.max(anchorH, 1) * 0.1;
+        if (spikeScore > bestScore) {
+          bestScore = spikeScore;
+          bestCluster = cluster;
+        }
+      }
+    }
+
+    if (bestCluster) {
+      bestCluster.rects.push(rect);
+      bestCluster.minX = Math.min(bestCluster.minX, rx0);
+      bestCluster.maxX = Math.max(bestCluster.maxX, rx1);
+      // 仅在常规宽度与常规高度的片段加入时更新锚点，防止尖刺污染基线
+      const anchorH = bestCluster.anchorY1 - bestCluster.anchorY0;
+      if (rw >= 20 && rh >= anchorH * 0.7 && rh <= anchorH * 1.35) {
+        bestCluster.anchorY0 = weightedMedian(
+          bestCluster.rects.map((item) => ({ value: item[1], weight: Math.max(1, item[2] - item[0]) }))
+        );
+        bestCluster.anchorY1 = weightedMedian(
+          bestCluster.rects.map((item) => ({ value: item[3], weight: Math.max(1, item[2] - item[0]) }))
+        );
+      }
+    } else {
+      clusters.push({
+        anchorY0: ry0,
+        anchorY1: ry1,
+        minX: rx0,
+        maxX: rx1,
+        rects: [rect],
+      });
+    }
+  }
+
+  // 第二阶段：行簇内按水平间距切分连续段（防跨栏桥接），并用按宽加权中位数统一行高
+  const mergedLines: BBox[] = [];
+  for (const cluster of clusters) {
+    cluster.rects.sort((a, b) => a[0] - b[0]);
+
+    const segments: BBox[][] = [];
+    for (const rect of cluster.rects) {
+      const lastSeg = segments[segments.length - 1];
+      if (!lastSeg) {
+        segments.push([rect]);
+        continue;
+      }
+      const prevMaxX = lastSeg[lastSeg.length - 1][2];
+      if (rect[0] <= prevMaxX + INTRA_LINE_MAX_GAP) {
+        lastSeg.push(rect);
+      } else {
+        segments.push([rect]);
+      }
+    }
+
+    for (const seg of segments) {
+      const segX0 = Math.min(...seg.map((item) => item[0]));
+      const segX1 = Math.max(...seg.map((item) => item[2]));
+      const segY0 = weightedMedian(
+        seg.map((item) => ({ value: item[1], weight: Math.max(1, item[2] - item[0]) }))
+      );
+      const segY1 = weightedMedian(
+        seg.map((item) => ({ value: item[3], weight: Math.max(1, item[2] - item[0]) }))
+      );
+      if (segX1 > segX0 && segY1 > segY0) {
+        mergedLines.push([segX0, segY0, segX1, segY1]);
+      }
+    }
+  }
+
+  if (mergedLines.length === 0) return [];
+  mergedLines.sort((a, b) => (Math.abs(a[1] - b[1]) < 4 ? a[0] - b[0] : a[1] - b[1]));
+
+  // 第三阶段：双遍非破坏性浅度重叠微切（保留普通正文行间呼吸缝，不误切公式）
+  const trimTop = mergedLines.map((r) => r[1]);
+  const trimBottom = mergedLines.map((r) => r[3]);
   const halfGap = HIGHLIGHT_LINE_GAP / 2;
 
-  for (let i = 0; i < valid.length; i += 1) {
-    const p = valid[i];
+  for (let i = 0; i < mergedLines.length; i += 1) {
+    const p = mergedLines[i];
     const pH = p[3] - p[1];
-    for (let j = i + 1; j < valid.length; j += 1) {
-      const c = valid[j];
-      // 按 y0 升序排列后，一旦 c 顶部已低于 p 底部，后续矩形不可能再与 p 垂直重叠
+    for (let j = i + 1; j < mergedLines.length; j += 1) {
+      const c = mergedLines[j];
       if (c[1] >= p[3]) break;
 
       const horizOverlap = Math.min(p[2], c[2]) - Math.max(p[0], c[0]);
       if (horizOverlap < MIN_HORIZ_OVERLAP) continue;
 
-      // 必须是真正上下错开的两行（排除同行碎片段、行内上标/下标等嵌套情况）
       const isStaggeredRows =
         c[1] > p[1] + MIN_ROW_STAGGER && c[3] > p[3] + MIN_ROW_STAGGER;
       if (!isStaggeredRows) continue;
@@ -77,26 +209,22 @@ export function normalizeHighlightRectsForRender(rects: BBox[]): BBox[] {
       const cH = c[3] - c[1];
       const overlapY = p[3] - c[1];
       const minH = Math.min(pH, cH);
-      // 深度重叠通常是公式分子/分母或 pdf.js 异常行盒，交给合成组隔离防叠色，不做破坏性裁剪
       if (minH <= 0 || overlapY / minH > MAX_SHALLOW_OVERLAP_RATIO) continue;
 
       const mid = (p[3] + c[1]) / 2;
       const pMinBottom = Math.max(p[1] + HIGHLIGHT_MIN_HEIGHT, p[3] - pH * MAX_TRIM_HEIGHT_RATIO);
       const cMaxTop = Math.min(c[3] - HIGHLIGHT_MIN_HEIGHT, c[1] + cH * MAX_TRIM_HEIGHT_RATIO);
 
-      const candidatePrevBottom = Math.max(pMinBottom, mid - halfGap);
-      const candidateCurTop = Math.min(cMaxTop, mid + halfGap);
-
-      trimBottom[i] = Math.min(trimBottom[i], candidatePrevBottom);
-      trimTop[j] = Math.max(trimTop[j], candidateCurTop);
+      trimBottom[i] = Math.min(trimBottom[i], Math.max(pMinBottom, mid - halfGap));
+      trimTop[j] = Math.max(trimTop[j], Math.min(cMaxTop, mid + halfGap));
     }
   }
 
-  // 轻微上下内收（约 3%，上限 0.8），剥离多余 line-height 空白
+  // 第四阶段：轻微上下内收（约 3%，上限 0.8），剥离多余 line-height 空白
   const result: BBox[] = [];
-  for (let i = 0; i < valid.length; i += 1) {
-    const x0 = valid[i][0];
-    const x1 = valid[i][2];
+  for (let i = 0; i < mergedLines.length; i += 1) {
+    const x0 = mergedLines[i][0];
+    const x1 = mergedLines[i][2];
     const y0 = trimTop[i];
     const y1 = trimBottom[i];
     const h = y1 - y0;

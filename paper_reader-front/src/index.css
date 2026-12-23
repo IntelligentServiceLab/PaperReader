@@ -670,8 +670,13 @@
   }
 
   :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-white:hover,
-  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .focus\:bg-white:focus {
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .focus\:bg-white:focus,
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .focus-within\:bg-white:focus-within {
     background-color: var(--bg-surface);
+  }
+
+  :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .focus-within\:border-\[\#D97706\]:focus-within {
+    border-color: var(--amber-accent);
   }
 
   :where(:is(.themed-shell, .workbench-root, .paper-dot-bg)) .hover\:bg-black\/5:hover {
