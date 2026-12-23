@@ -41,6 +41,9 @@ interface WorkbenchCenterPaneProps {
   scale: number;
   zoomMode: 'fit-width' | 'manual';
   isResizingLayout: boolean;
+  layoutTransitionKey?: string;
+  expectedPdfWidth?: number;
+  expectedTransWidth?: number;
   onAutoFitScale: PdfWorkspaceProps['onAutoFitScale'];
   selectMode: boolean;
   textBoxMode: boolean;
@@ -140,6 +143,9 @@ export function WorkbenchCenterPane({
   scale,
   zoomMode,
   isResizingLayout,
+  layoutTransitionKey,
+  expectedPdfWidth,
+  expectedTransWidth,
   onAutoFitScale,
   selectMode,
   textBoxMode,
@@ -277,6 +283,8 @@ export function WorkbenchCenterPane({
           scale={scale}
           fitWidthMode={zoomMode === 'fit-width' && translationViewMode !== 'only'}
           isResizingLayout={isResizingLayout}
+          layoutTransitionKey={layoutTransitionKey}
+          expectedPdfWidth={expectedPdfWidth}
           onAutoFitScale={onAutoFitScale}
           selectMode={selectMode}
           textBoxMode={textBoxMode}
@@ -343,6 +351,8 @@ export function WorkbenchCenterPane({
           enablingAi={enablingAi}
           viewMode={translationViewMode}
           scale={scale}
+          layoutTransitionKey={layoutTransitionKey}
+          expectedTransWidth={expectedTransWidth}
           totalPages={totalPages}
           currentPage={currentPage}
           translation={translation}
@@ -372,7 +382,7 @@ export function WorkbenchCenterPane({
           type="button"
           onClick={onExpandRight}
           title="展开右侧 AI 助手 (Ctrl+J)"
-          className="ios-press ios-modal-enter absolute right-5 bottom-5 z-30 h-10 px-4 rounded-full bg-white/88 backdrop-blur-xl border border-black/10 shadow-[0_10px_28px_rgba(28,25,23,0.14)] hover:border-[#D97706]/50 text-[13px] font-medium text-[#1F2328] inline-flex items-center gap-2 cursor-pointer transition-all"
+          className="ios-press ios-popover-enter absolute right-5 bottom-5 z-30 h-10 px-4 rounded-full bg-white/88 backdrop-blur-xl border border-black/10 shadow-[0_10px_28px_rgba(28,25,23,0.14)] hover:border-[#D97706]/50 text-[13px] font-medium text-[#1F2328] inline-flex items-center gap-2 cursor-pointer transition-all"
         >
           <Sparkles className="w-4 h-4 text-[#D97706]" />
           <span>

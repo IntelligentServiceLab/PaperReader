@@ -62,8 +62,9 @@ export function HighlightEditPopover({
       }}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className="ios-modal-enter absolute z-30 w-[312px] p-3 rounded-[18px] bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_14px_34px_rgba(0,0,0,0.32)] border border-white/15"
+      className="absolute z-30 w-[312px]"
     >
+      <div className="ios-popover-enter w-full p-3 rounded-[18px] bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_14px_34px_rgba(0,0,0,0.32)] border border-white/15">
       {/* Top row: 5 colors + actions */}
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
         <div className="inline-flex items-center gap-1.5">
@@ -180,6 +181,7 @@ export function HighlightEditPopover({
             )}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

@@ -18,6 +18,22 @@ const ZOOM_SENSITIVITY = 0.0018;
 // 单次滚轮事件像素限幅，避免高惯性甩动产生极端跳变
 const MAX_WHEEL_DELTA_PX = 160;
 const RENDER_SCALE_DEBOUNCE_MS = 200;
+// 与 CSS .sidebar-shell 完全一致的时长与 Apple/macOS 原生缓动曲线，全程走 GPU transform 零 React 重渲染
+const SIDEBAR_ANIM_DURATION_MS = 360;
+const SIDEBAR_EASING_CSS = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
+function calcFitScaleForWidth(
+  clientWidth: number,
+  basePageWidth: number,
+  maxAutoScale = MAX_AUTO_FIT_SCALE
+): number {
+  const horizontalPad = clientWidth < 640 ? 20 : 28;
+  const avail = Math.max(240, clientWidth - horizontalPad);
+  return Math.max(
+    MIN_SCALE,
+    Math.min(maxAutoScale, Number((avail / basePageWidth).toFixed(3)))
+  );
+}
 
 interface ZoomAnchor {
   pageNum: number;
@@ -33,15 +49,49 @@ interface ZoomAnchor {
 
 interface UsePdfScaleOptions {
   scrollRef: RefObject<HTMLDivElement | null>;
+  pagesLayerRef?: RefObject<HTMLDivElement | null>;
   pageNodesRef: RefObject<Map<number, HTMLDivElement>>;
   pdfDoc: PDFDocumentProxy | null;
   scale: number;
   fitWidthMode: boolean;
   isResizingLayout: boolean;
+  layoutTransitionKey?: string;
+  expectedPdfWidth?: number;
   onAutoFitScale?: (nextScale: number) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onSetScale?: (nextScale: number) => void;
+}
+
+function clearGpuZoomStyles(pagesLayer: HTMLDivElement | null | undefined, container: HTMLDivElement | null | undefined) {
+  if (pagesLayer) {
+    pagesLayer.style.transition = '';
+    pagesLayer.style.transform = '';
+    pagesLayer.style.transformOrigin = '';
+    pagesLayer.style.willChange = '';
+  }
+  if (container) {
+    container.style.overflowX = '';
+  }
+}
+
+function applyGpuZoomStyles(
+  pagesLayer: HTMLDivElement,
+  container: HTMLDivElement,
+  originY: number,
+  dx: number,
+  ratio: number
+) {
+  // 动画期间暂隐水平滚动条，防止缩小时闪烁滚动条
+  container.style.overflowX = 'hidden';
+  pagesLayer.style.transformOrigin = `50% ${originY.toFixed(1)}px`;
+  pagesLayer.style.willChange = 'transform';
+  // 先锁定起始帧，强制同步一次样式后触发纯 GPU 合成层过渡，与侧栏 CSS 动画同时起步
+  pagesLayer.style.transition = 'none';
+  pagesLayer.style.transform = 'translateX(0px) scale(1)';
+  void pagesLayer.offsetWidth;
+  pagesLayer.style.transition = `transform ${SIDEBAR_ANIM_DURATION_MS}ms ${SIDEBAR_EASING_CSS}`;
+  pagesLayer.style.transform = `translateX(${dx.toFixed(2)}px) scale(${ratio.toFixed(5)})`;
 }
 
 function normalizeWheelDeltaY(ev: WheelEvent): number {
@@ -59,11 +109,14 @@ function normalizeWheelDeltaY(ev: WheelEvent): number {
 /** 管理缩放渲染防抖、适应宽度计算、双轴页内锚定与 rAF 帧合并指数连续缩放。 */
 export function usePdfScale({
   scrollRef,
+  pagesLayerRef,
   pageNodesRef,
   pdfDoc,
   scale,
   fitWidthMode,
   isResizingLayout,
+  layoutTransitionKey,
+  expectedPdfWidth,
   onAutoFitScale,
   onZoomIn,
   onZoomOut,
@@ -81,6 +134,13 @@ export function usePdfScale({
   const lastPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const wheelRafRef = useRef<number | null>(null);
   const lastContainerWidthRef = useRef(0);
+  const basePageWidthRef = useRef<number | null>(null);
+  const expectedPdfWidthRef = useRef(expectedPdfWidth);
+  const fitAnimTimerRef = useRef<number | null>(null);
+  const isSidebarAnimatingRef = useRef(false);
+  const pendingGpuCleanupRef = useRef(false);
+  const prevLayoutTransitionKeyRef = useRef(layoutTransitionKey);
+  const lastSettledOverheadRef = useRef(0);
 
   // 在 layout 阶段同步最新回调与缩放倍率，避免 render 期写 ref 触发 React Compiler 警告
   useLayoutEffect(() => {
@@ -89,7 +149,8 @@ export function usePdfScale({
     onSetScaleRef.current = onSetScale;
     onAutoFitScaleRef.current = onAutoFitScale;
     scaleRef.current = scale;
-  }, [onZoomIn, onZoomOut, onSetScale, onAutoFitScale, scale]);
+    expectedPdfWidthRef.current = expectedPdfWidth;
+  }, [onZoomIn, onZoomOut, onSetScale, onAutoFitScale, scale, expectedPdfWidth]);
 
   const [renderScale, setRenderScale] = useState(scale);
 
@@ -147,12 +208,133 @@ export function usePdfScale({
     [scrollRef, pageNodesRef]
   );
 
-  // 切换文档时清理旧论文残留的缩放锚点与滚轮脉冲
+  // 切换文档时清理旧论文残留的缩放锚点、滚轮脉冲与动画
   useEffect(() => {
     pendingAnchorRef.current = null;
     lastCenterAnchorRef.current = null;
     pendingDeltaYRef.current = 0;
-  }, [pdfDoc]);
+    basePageWidthRef.current = null;
+    if (fitAnimTimerRef.current !== null) {
+      window.clearTimeout(fitAnimTimerRef.current);
+      fitAnimTimerRef.current = null;
+    }
+    clearGpuZoomStyles(pagesLayerRef?.current, scrollRef.current);
+    pendingGpuCleanupRef.current = false;
+    isSidebarAnimatingRef.current = false;
+
+    if (!pdfDoc) return;
+    let cancelled = false;
+    void pdfDoc
+      .getPage(1)
+      .then((page) => {
+        if (cancelled) return;
+        const baseVp = page.getViewport({ scale: 1.0 });
+        if (baseVp.width > 0) {
+          basePageWidthRef.current = baseVp.width;
+        }
+      })
+      .catch(() => {
+        // ignore page fetch errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pagesLayerRef, scrollRef]);
+
+  // 侧栏折叠/展开时，用纯 GPU CSS transform 同步缩放 PDF（动画期间 0 React 重渲染、0 Layout 抖动、锁满 60/120fps）
+  useLayoutEffect(() => {
+    const prevKey = prevLayoutTransitionKeyRef.current;
+    prevLayoutTransitionKeyRef.current = layoutTransitionKey;
+
+    if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
+      return;
+    }
+    if (!pdfDoc || !fitWidthMode || isResizingLayout || !expectedPdfWidth) {
+      return;
+    }
+
+    const baseWidth = basePageWidthRef.current;
+    const container = scrollRef.current;
+    const pagesLayer = pagesLayerRef?.current;
+    if (!baseWidth || baseWidth <= 0 || !container || !pagesLayer) return;
+
+    if (fitAnimTimerRef.current !== null) {
+      window.clearTimeout(fitAnimTimerRef.current);
+      fitAnimTimerRef.current = null;
+    }
+    clearGpuZoomStyles(pagesLayer, container);
+
+    const predictedClientW = Math.max(240, expectedPdfWidth - lastSettledOverheadRef.current);
+    const targetScale = calcFitScaleForWidth(predictedClientW, baseWidth, MAX_AUTO_FIT_SCALE);
+    const startScale = scaleRef.current;
+
+    if (Math.abs(targetScale - startScale) < 0.005) {
+      return;
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced) {
+      onAutoFitScaleRef.current?.(targetScale);
+      return;
+    }
+
+    const ratio = targetScale / Math.max(0.1, startScale);
+    const capturedAnchor = captureAnchor();
+    const containerRect = container.getBoundingClientRect();
+    const layerRect = pagesLayer.getBoundingClientRect();
+    const centerClientY = containerRect.top + container.clientHeight * 0.5;
+    const originY = Math.max(0, centerClientY - layerRect.top);
+
+    // 缩小时（展开侧栏），页面暂时宽于目标容器，通过 translateX 让视觉中心同步滑向新视口中心
+    let dx = 0;
+    if (ratio < 1 && layerRect.width > 0) {
+      const currentVisualCenterX = layerRect.left - containerRect.left + layerRect.width * 0.5;
+      const targetVisualCenterX = predictedClientW * 0.5;
+      dx = targetVisualCenterX - currentVisualCenterX;
+    }
+
+    isSidebarAnimatingRef.current = true;
+    applyGpuZoomStyles(pagesLayer, container, originY, dx, ratio);
+
+    fitAnimTimerRef.current = window.setTimeout(() => {
+      fitAnimTimerRef.current = null;
+      isSidebarAnimatingRef.current = false;
+
+      if (Math.abs(targetScale - scaleRef.current) < 0.0005) {
+        pendingGpuCleanupRef.current = false;
+        clearGpuZoomStyles(pagesLayer, container);
+        return;
+      }
+
+      // 延迟到 useLayoutEffect([scale]) 与真实页面尺寸变更同一帧原子清除 transform，消除 1 帧缩回抖动
+      pendingAnchorRef.current = capturedAnchor;
+      pendingGpuCleanupRef.current = true;
+      onAutoFitScaleRef.current?.(targetScale);
+    }, SIDEBAR_ANIM_DURATION_MS + 16);
+
+    return () => {
+      if (fitAnimTimerRef.current !== null) {
+        window.clearTimeout(fitAnimTimerRef.current);
+        fitAnimTimerRef.current = null;
+      }
+      if (!pendingGpuCleanupRef.current) {
+        clearGpuZoomStyles(pagesLayer, container);
+      }
+      isSidebarAnimatingRef.current = false;
+    };
+  }, [
+    layoutTransitionKey,
+    pdfDoc,
+    fitWidthMode,
+    isResizingLayout,
+    expectedPdfWidth,
+    scrollRef,
+    pagesLayerRef,
+    captureAnchor,
+  ]);
 
   // 两阶段缩放：连续缩放与拖拽期间暂停 Canvas 光栅化，停手 200ms 后由双缓冲无感替换为高清栅格
   useEffect(() => {
@@ -171,17 +353,15 @@ export function usePdfScale({
       if (clientW <= 0) return null;
       const page = await pdfDoc.getPage(1);
       const baseVp = page.getViewport({ scale: 1.0 });
-      const horizontalPad = clientW < 640 ? 20 : 28;
-      const avail = Math.max(240, clientW - horizontalPad);
-      return Math.max(
-        MIN_SCALE,
-        Math.min(maxAutoScale, Number((avail / baseVp.width).toFixed(2)))
-      );
+      if (baseVp.width > 0) {
+        basePageWidthRef.current = baseVp.width;
+      }
+      return calcFitScaleForWidth(clientW, baseVp.width, maxAutoScale);
     },
     [pdfDoc, scrollRef]
   );
 
-  // 自适应宽度模式：容器宽度变化稳定后重新计算倍率
+  // 自适应宽度模式：容器宽度变化稳定后重新计算倍率（侧栏同步动画期间跳过防打架）
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !pdfDoc || !fitWidthMode || isResizingLayout) return;
@@ -189,12 +369,23 @@ export function usePdfScale({
     let timer: number | null = null;
     let cancelled = false;
 
+    const recordOverhead = () => {
+      const expected = expectedPdfWidthRef.current;
+      if (!expected || isSidebarAnimatingRef.current) return;
+      const overhead = expected - el.clientWidth;
+      if (overhead >= 0 && overhead <= 32) {
+        lastSettledOverheadRef.current = overhead;
+      }
+    };
+
     const scheduleFit = () => {
+      if (isSidebarAnimatingRef.current) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        if (cancelled) return;
+        if (cancelled || isSidebarAnimatingRef.current) return;
+        recordOverhead();
         void computeFitWidthScale(MAX_AUTO_FIT_SCALE).then((nextScale) => {
-          if (cancelled || nextScale === null) return;
+          if (cancelled || nextScale === null || isSidebarAnimatingRef.current) return;
           if (Math.abs(nextScale - scaleRef.current) >= 0.02) {
             onAutoFitScaleRef.current?.(nextScale);
           }
@@ -203,6 +394,7 @@ export function usePdfScale({
     };
 
     lastContainerWidthRef.current = el.clientWidth;
+    recordOverhead();
     scheduleFit();
 
     if (typeof ResizeObserver === 'undefined') {
@@ -213,6 +405,7 @@ export function usePdfScale({
     }
 
     const ro = new ResizeObserver((entries) => {
+      if (isSidebarAnimatingRef.current) return;
       const width = entries[0]?.contentRect.width ?? el.clientWidth;
       if (width <= 0) return;
       if (Math.abs(width - lastContainerWidthRef.current) < 2) return;
@@ -242,15 +435,31 @@ export function usePdfScale({
     return () => el.removeEventListener('scroll', onScroll);
   }, [scrollRef, captureAnchor]);
 
-  // 在浏览器绘制新尺寸前同步修正 scrollLeft / scrollTop，彻底消除缩放跳帧与闪烁
+  // 在浏览器绘制新尺寸前原子清除过渡 transform 并同步修正 scrollLeft / scrollTop，彻底消除缩放跳帧与收起抖动
   useLayoutEffect(() => {
     const prev = prevScaleRef.current;
     prevScaleRef.current = scale;
     const pendingAnchor = pendingAnchorRef.current;
     pendingAnchorRef.current = null;
+    const hadGpuCleanup = pendingGpuCleanupRef.current;
+    pendingGpuCleanupRef.current = false;
+
+    const container = scrollRef.current;
+    if (hadGpuCleanup) {
+      clearGpuZoomStyles(pagesLayerRef?.current, container);
+      if (container) {
+        const expected = expectedPdfWidthRef.current;
+        if (expected) {
+          const overhead = expected - container.clientWidth;
+          if (overhead >= 0 && overhead <= 32) {
+            lastSettledOverheadRef.current = overhead;
+          }
+        }
+        lastContainerWidthRef.current = container.clientWidth;
+      }
+    }
 
     if (Math.abs(prev - scale) < 0.0005) return;
-    const container = scrollRef.current;
     if (!container || container.scrollHeight <= 0) return;
 
     const anchor = pendingAnchor ?? lastCenterAnchorRef.current;
@@ -296,7 +505,7 @@ export function usePdfScale({
     if (refreshed) {
       lastCenterAnchorRef.current = refreshed;
     }
-  }, [scale, scrollRef, pageNodesRef, captureAnchor]);
+  }, [scale, scrollRef, pagesLayerRef, pageNodesRef, captureAnchor]);
 
   // Ctrl/Cmd + 滚轮 / 触控板捏合：rAF 帧合并 + 指数连续 60fps 缩放
   useEffect(() => {

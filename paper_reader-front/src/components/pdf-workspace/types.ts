@@ -31,6 +31,8 @@ export interface PdfWorkspaceProps {
   scale: number;
   fitWidthMode?: boolean;
   isResizingLayout?: boolean;
+  layoutTransitionKey?: string;
+  expectedPdfWidth?: number;
   onAutoFitScale?: (nextScale: number) => void;
   selectMode: boolean;
   textBoxMode: boolean;

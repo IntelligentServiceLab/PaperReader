@@ -46,6 +46,13 @@
     --pdf-page-bg: #FFFFFF;
     --card-shadow: 0 1px 2px rgba(28, 25, 23, 0.04), 0 8px 24px rgba(28, 25, 23, 0.04);
     --card-shadow-hover: 0 4px 10px rgba(28, 25, 23, 0.06), 0 14px 32px rgba(28, 25, 23, 0.07);
+    /* Unified motion design tokens (Apple Books / Linear calm academic feel) */
+    --ease-smooth: cubic-bezier(0.32, 0.72, 0, 1);
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-fast: 150ms;
+    --dur-base: 220ms;
+    --dur-panel: 360ms;
   }
 
   :root[data-theme="sepia"] {
@@ -167,8 +174,8 @@
 /* iOS / Apple Books craft components */
 .ios-glass-bar {
   background-color: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -177,9 +184,9 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--card-shadow);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.2s ease;
+  transition: transform var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out),
+    border-color var(--dur-fast) ease;
 }
 
 .ios-card-interactive:hover {
@@ -198,13 +205,16 @@
   background-color: var(--segment-active-bg);
   color: var(--text-main);
   box-shadow: 0 1px 3px rgba(28, 25, 23, 0.08), 0 1px 1px rgba(28, 25, 23, 0.04);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .ios-press {
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    opacity 0.15s ease;
+  transition: transform 140ms var(--ease-press),
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease,
+    opacity var(--dur-fast) ease;
 }
 
 .ios-press:active:not(:disabled) {
@@ -226,20 +236,20 @@
   background-color: var(--glass-bg);
   color: var(--text-sub);
   cursor: pointer;
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  backdrop-filter: blur(6px) saturate(120%);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
   box-shadow: 0 4px 14px rgba(28, 25, 23, 0.1);
   opacity: 0;
   pointer-events: none;
   transform: translateY(-50%);
   transition:
-    width 0.16s ease,
-    opacity 0.28s ease,
-    transform 0.28s ease,
-    background-color 0.16s ease,
-    border-color 0.16s ease,
-    color 0.16s ease,
-    box-shadow 0.16s ease;
+    width 180ms var(--ease-out),
+    opacity 240ms var(--ease-out),
+    transform 240ms var(--ease-out),
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
 }
 
 .edge-handle-left {
@@ -344,25 +354,103 @@
 @keyframes iosModalIn {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translateY(0);
   }
 }
 
+@keyframes iosPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes iosSearchIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes iosPillIn {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes iosTabIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes iosMsgIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 全屏遮罩不做 opacity 动画与高半径模糊，避免触发整屏逐帧重模糊导致掉帧 */
 .ios-modal-backdrop {
-  background-color: rgba(0, 0, 0, 0.26);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background-color: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .ios-modal-enter {
   border-radius: 22px;
   border: 1px solid var(--border-subtle);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.06);
-  animation: iosModalIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: iosModalIn 180ms var(--ease-out) both;
+}
+
+/* 轻量浮层/气泡入场：不强写 border-radius，不做 scale 以避免 backdrop-filter 逐帧重算核半径 */
+.ios-popover-enter {
+  animation: iosPopoverIn 150ms var(--ease-out) both;
+}
+
+.ios-search-enter {
+  animation: iosSearchIn 160ms var(--ease-out) both;
+}
+
+/* 使用独立 translate 属性，兼容 Tailwind -translate-x-1/2 居中不冲突 */
+.ios-pill-enter {
+  animation: iosPillIn 160ms var(--ease-out) both;
+}
+
+.ios-tab-enter {
+  animation: iosTabIn 150ms var(--ease-out) both;
+}
+
+.ios-msg-enter {
+  animation: iosMsgIn 180ms var(--ease-out) both;
 }
 
 .ios-input {
@@ -791,11 +879,16 @@
   box-shadow: none;
 }
 
-/* 论文卡片 / 译文页卡片：轻透烟熏玻璃 + 顶边微光 */
-:root[data-theme="night"] .ios-card,
-:root[data-theme="night"] [data-trans-page] {
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
+/* 论文卡片：轻透烟熏玻璃（译文页卡片位于已模糊的译文容器内，避免双层叠糊） */
+:root[data-theme="night"] .ios-card {
+  backdrop-filter: blur(6px) saturate(120%);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
+}
+
+/* 侧栏/译文区内的子卡片、输入框与按钮不再重复触发内层 backdrop-filter，消除多层模糊掉帧 */
+:root[data-theme="night"] :where(#workbench-left-sidebar, #workbench-right-panel, [aria-label="全文译文阅读区"]) :where(.ios-card, .ios-input, button.bg-\[\#D97706\], button.bg-\[\#B45309\], button.glass-cta) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-theme="night"] .ios-card {
@@ -846,15 +939,15 @@
 }
 
 :root[data-theme="night"] .ios-modal-backdrop {
-  background-color: rgba(8, 11, 12, 0.48);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background-color: rgba(8, 11, 12, 0.50);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
 }
 
 :root[data-theme="night"] .ios-modal-backdrop .ios-modal-enter {
-  background-color: rgba(18, 26, 27, 0.62);
-  backdrop-filter: blur(10px) saturate(125%);
-  -webkit-backdrop-filter: blur(10px) saturate(125%);
+  background-color: rgba(18, 26, 27, 0.72);
+  backdrop-filter: blur(6px) saturate(120%);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
@@ -1466,6 +1559,16 @@
   transform: translateY(0.5px);
 }
 
+/* 离屏译文页跳过 Layout/Style/Paint，彻底消除多页表格与 KaTeX 在分栏/侧栏缩放时的全篇重排卡顿 */
+[aria-label="全文译文阅读区"] {
+  contain: layout style;
+}
+
+[data-trans-page] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
+}
+
 /* Translated HTML tables rendered via DOMPurify inside PaperTranslationPane */
 .translation-table-wrap {
   width: 100%;
@@ -1473,6 +1576,7 @@
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-surface);
+  contain: layout style;
 }
 
 .translation-table-wrap table {
@@ -1550,6 +1654,64 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* 桌面端三栏推挤式侧边栏过渡：采用统一 Apple/macOS 原生曲线，与合成层 PDF 缩放同步 360ms */
+.sidebar-shell {
+  transition: width var(--dur-panel) var(--ease-smooth);
+  contain: layout style;
+}
+
+.sidebar-inner {
+  /* 隔离内层布局/绘制，展开时内容随空间打开柔和浮现 */
+  contain: layout style paint;
+  transition: opacity 240ms var(--ease-smooth) 30ms;
+}
+
+.sidebar-inner-collapsed {
+  /* 收起时内容略早柔和淡出，避免像断头台一样硬切 */
+  opacity: 0;
+  transition: opacity 150ms ease-out 0ms;
+}
+
+.sidebar-resizer {
+  transition:
+    width var(--dur-panel) var(--ease-smooth),
+    opacity var(--dur-base) ease;
+}
+
+.sidebar-resizer-collapsed {
+  width: 0 !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-shell-resizing {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-shell,
+  .sidebar-inner,
+  .sidebar-resizer,
+  .ios-card,
+  .ios-press,
+  .edge-handle,
+  .ios-segment-active {
+    transition: none !important;
+  }
+
+  .ios-modal-backdrop,
+  .ios-modal-enter,
+  .ios-popover-enter,
+  .ios-search-enter,
+  .ios-pill-enter,
+  .ios-tab-enter,
+  .ios-msg-enter,
+  .cite-highlight-pulse,
+  .toc-target-pulse {
+    animation: none !important;
+  }
 }
 
 @media (-webkit-min-device-pixel-ratio: 1.25), (min-resolution: 1.25dppx) {

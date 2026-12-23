@@ -636,7 +636,7 @@ export function RightChatPanel({
               return (
                 <div
                   key={msg.message_id ?? `sys-${idx}`}
-                  className="px-3 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[12px]"
+                  className="ios-msg-enter px-3 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[12px]"
                 >
                   <MarkdownContent content={msg.content} className="markdown-body-system" />
                 </div>
@@ -647,7 +647,7 @@ export function RightChatPanel({
               return (
                 <div
                   key={msg.message_id ?? `usr-${idx}`}
-                  className="ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs"
+                  className="ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs"
                 >
                   <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
                 </div>
@@ -672,7 +672,7 @@ export function RightChatPanel({
             return (
               <div
                 key={msg.message_id ?? `ast-${idx}`}
-                className="px-3.5 py-3 rounded-2xl border border-[#E6E4DD] bg-white text-[13px] text-[#1F2328] shadow-[0_2px_8px_rgba(28,25,23,0.03)]"
+                className="ios-msg-enter px-3.5 py-3 rounded-2xl border border-[#E6E4DD] bg-white text-[13px] text-[#1F2328] shadow-[0_2px_8px_rgba(28,25,23,0.03)]"
               >
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-[11px] font-semibold tracking-wide text-[#8C959F]">

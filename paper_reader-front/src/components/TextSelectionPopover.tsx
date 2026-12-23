@@ -57,8 +57,9 @@ export function TextSelectionPopover({
         transform: placeBelow ? 'translate(-50%, 8px)' : 'translate(-50%, calc(-100% - 8px))',
       }}
       onMouseDown={(e) => e.preventDefault()}
-      className="absolute z-30 inline-flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] border border-white/15 select-none"
+      className="absolute z-30 select-none"
     >
+      <div className="ios-popover-enter inline-flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] border border-white/15">
       {canHighlight ? (
         <>
           {/* 5-color Zotero-style highlight dots */}
@@ -173,6 +174,7 @@ export function TextSelectionPopover({
           </>
         )}
       </button>
+      </div>
     </div>
   );
 }

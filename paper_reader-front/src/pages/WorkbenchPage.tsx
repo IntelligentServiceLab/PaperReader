@@ -215,6 +215,44 @@ export function WorkbenchPage() {
     translationViewMode: translation.translationViewMode,
   });
 
+  // 折叠动画期间保持内层面板为展开态目标宽度，避免文字随外层 width 过渡被挤压换行
+  const leftRenderWidth = layout.leftCollapsed
+    ? computeEffectiveSidebarWidths({
+        leftCollapsed: false,
+        rightCollapsed: layout.rightCollapsed,
+        leftWidth: layout.leftWidth,
+        rightWidth: layout.rightWidth,
+        viewportWidth: layout.viewportWidth,
+        translationViewMode: translation.translationViewMode,
+      }).effectiveLeftWidth
+    : effectiveLeftWidth;
+
+  const rightRenderWidth = layout.rightCollapsed
+    ? computeEffectiveSidebarWidths({
+        leftCollapsed: layout.leftCollapsed,
+        rightCollapsed: false,
+        leftWidth: layout.leftWidth,
+        rightWidth: layout.rightWidth,
+        viewportWidth: layout.viewportWidth,
+        translationViewMode: translation.translationViewMode,
+      }).effectiveRightWidth
+    : effectiveRightWidth;
+
+  // 预测侧栏动画落稳后的 PDF 容器宽度，驱动 PDF 自适应缩放与侧栏同步平滑过渡
+  const reservedSidebarPx =
+    (layout.leftCollapsed ? 0 : effectiveLeftWidth + 8) +
+    (layout.rightCollapsed ? 0 : effectiveRightWidth + 8);
+  const settledCenterWidth = Math.max(240, layout.viewportWidth - reservedSidebarPx);
+  const expectedPdfWidth =
+    translation.translationViewMode === 'split'
+      ? Math.max(240, settledCenterWidth * (translation.splitLeftPct / 100))
+      : settledCenterWidth;
+  const expectedTransWidth =
+    translation.translationViewMode === 'split'
+      ? Math.max(240, settledCenterWidth - expectedPdfWidth - 8)
+      : settledCenterWidth;
+  const layoutTransitionKey = `${layout.leftCollapsed ? '1' : '0'}-${layout.rightCollapsed ? '1' : '0'}`;
+
   return (
     <div className="workbench-root h-screen w-screen flex flex-col bg-[#F3F1EC] overflow-hidden">
       <TopToolbar
@@ -290,56 +328,73 @@ export function WorkbenchPage() {
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        <LeftSidebar
-          collapsed={layout.leftCollapsed}
-          width={effectiveLeftWidth}
-          currentPage={viewer.currentPage}
-          totalPages={viewer.totalPages}
-          pdfDoc={viewer.pdfDoc}
-          activeTab={layout.leftTab}
-          onTabChange={layout.handleLeftTabChange}
-          toc={notes.toc}
-          viewportAnchor={viewer.viewportAnchor}
-          scrollIntentVersion={scrollIntentVersion}
-          annotations={notes.annotations}
-          highlights={notes.highlights}
-          threads={notes.threads}
-          activeAnnotationId={notes.activeAnnotationId}
-          activeHighlightId={notes.activeHighlightId}
-          activeThreadId={notes.activeThreadId}
-          busy={conversation.busy}
-          exportingNotes={notes.exportingNotes}
-          onJumpToPage={translation.handleJumpToPage}
-          onJumpToTocItem={handleJumpToTocItem}
-          onJumpToHighlightRect={(pdfPage, bbox, highlightId) => {
-            viewer.setShowAnnotations(true);
-            notes.handleJumpToHighlightRect(pdfPage, bbox, highlightId);
-          }}
-          onOpenAnnotation={(id) => {
-            viewer.setShowAnnotations(true);
-            void conversation.handleOpenAnnotation(id);
-          }}
-          onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
-          onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)}
-          onUpdateHighlightComment={(id, comment) =>
-            notes.handleUpdateHighlight(id, { comment })
-          }
-          onChangeHighlightColor={(id, color) => notes.handleUpdateHighlight(id, { color })}
-          onDeleteHighlight={notes.handleDeleteHighlight}
-          onOpenThread={(id) => void conversation.handleOpenThread(id)}
-          onExportNotes={() => void notes.handleExportNotes()}
-        />
-
-        {!layout.leftCollapsed && (
+        <div
+          aria-hidden={layout.leftCollapsed}
+          inert={layout.leftCollapsed}
+          style={{ width: layout.leftCollapsed ? 0 : effectiveLeftWidth }}
+          className={`sidebar-shell shrink-0 min-h-0 flex justify-end overflow-hidden ${
+            layout.isResizingLayout ? 'sidebar-shell-resizing' : ''
+          }`}
+        >
           <div
-            role="separator"
-            aria-orientation="vertical"
-            title="拖拽调整左栏宽度（双击恢复默认）"
-            onMouseDown={(e) => layout.startResizeLeft(e.clientX)}
-            onDoubleClick={layout.resetLeftWidth}
-            className="pane-resizer w-2 shrink-0"
-          />
-        )}
+            style={{ width: leftRenderWidth }}
+            className={`sidebar-inner sidebar-inner-left h-full min-h-0 flex shrink-0 ${
+              layout.leftCollapsed ? 'sidebar-inner-collapsed' : ''
+            } ${layout.isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+          >
+            <LeftSidebar
+              collapsed={false}
+              width={leftRenderWidth}
+              currentPage={viewer.currentPage}
+              totalPages={viewer.totalPages}
+              pdfDoc={viewer.pdfDoc}
+              activeTab={layout.leftTab}
+              onTabChange={layout.handleLeftTabChange}
+              toc={notes.toc}
+              viewportAnchor={viewer.viewportAnchor}
+              scrollIntentVersion={scrollIntentVersion}
+              annotations={notes.annotations}
+              highlights={notes.highlights}
+              threads={notes.threads}
+              activeAnnotationId={notes.activeAnnotationId}
+              activeHighlightId={notes.activeHighlightId}
+              activeThreadId={notes.activeThreadId}
+              busy={conversation.busy}
+              exportingNotes={notes.exportingNotes}
+              onJumpToPage={translation.handleJumpToPage}
+              onJumpToTocItem={handleJumpToTocItem}
+              onJumpToHighlightRect={(pdfPage, bbox, highlightId) => {
+                viewer.setShowAnnotations(true);
+                notes.handleJumpToHighlightRect(pdfPage, bbox, highlightId);
+              }}
+              onOpenAnnotation={(id) => {
+                viewer.setShowAnnotations(true);
+                void conversation.handleOpenAnnotation(id);
+              }}
+              onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
+              onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)}
+              onUpdateHighlightComment={(id, comment) =>
+                notes.handleUpdateHighlight(id, { comment })
+              }
+              onChangeHighlightColor={(id, color) => notes.handleUpdateHighlight(id, { color })}
+              onDeleteHighlight={notes.handleDeleteHighlight}
+              onOpenThread={(id) => void conversation.handleOpenThread(id)}
+              onExportNotes={() => void notes.handleExportNotes()}
+            />
+          </div>
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-hidden={layout.leftCollapsed}
+          title="拖拽调整左栏宽度（双击恢复默认）"
+          onMouseDown={(e) => layout.startResizeLeft(e.clientX)}
+          onDoubleClick={layout.resetLeftWidth}
+          className={`pane-resizer shrink-0 sidebar-resizer ${
+            layout.leftCollapsed ? 'sidebar-resizer-collapsed' : 'w-2'
+          } ${layout.isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+        />
 
         <WorkbenchCenterPane
           centerSplitAreaRef={layout.centerSplitAreaRef}
@@ -359,6 +414,9 @@ export function WorkbenchPage() {
           scale={viewer.scale}
           zoomMode={viewer.zoomMode}
           isResizingLayout={layout.isResizingLayout}
+          layoutTransitionKey={layoutTransitionKey}
+          expectedPdfWidth={expectedPdfWidth}
+          expectedTransWidth={expectedTransWidth}
           onAutoFitScale={viewer.setScale}
           selectMode={viewer.selectMode}
           textBoxMode={viewer.textBoxMode}
@@ -440,19 +498,34 @@ export function WorkbenchPage() {
           onRightHandleMouseLeave={layout.handleRightHandleMouseLeave}
         />
 
-        {!layout.rightCollapsed && (
-          <>
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              title="拖拽调整右栏宽度（双击恢复默认）"
-              onMouseDown={(e) => layout.startResizeRight(e.clientX)}
-              onDoubleClick={layout.resetRightWidth}
-              className="pane-resizer w-2 shrink-0"
-            />
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-hidden={layout.rightCollapsed}
+          title="拖拽调整右栏宽度（双击恢复默认）"
+          onMouseDown={(e) => layout.startResizeRight(e.clientX)}
+          onDoubleClick={layout.resetRightWidth}
+          className={`pane-resizer shrink-0 sidebar-resizer ${
+            layout.rightCollapsed ? 'sidebar-resizer-collapsed' : 'w-2'
+          } ${layout.isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+        />
 
+        <div
+          aria-hidden={layout.rightCollapsed}
+          inert={layout.rightCollapsed}
+          style={{ width: layout.rightCollapsed ? 0 : effectiveRightWidth }}
+          className={`sidebar-shell shrink-0 min-h-0 flex justify-start overflow-hidden ${
+            layout.isResizingLayout ? 'sidebar-shell-resizing' : ''
+          }`}
+        >
+          <div
+            style={{ width: rightRenderWidth }}
+            className={`sidebar-inner sidebar-inner-right h-full min-h-0 flex shrink-0 ${
+              layout.rightCollapsed ? 'sidebar-inner-collapsed' : ''
+            } ${layout.isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+          >
             <RightChatPanel
-              width={effectiveRightWidth}
+              width={rightRenderWidth}
               paperId={library.activePaperId}
               paperParseStatus={library.activeParseStatus}
               paperIngestStatus={library.paperIngestStatus}
@@ -478,8 +551,8 @@ export function WorkbenchPage() {
               onCitationClick={notes.handleCitationClick}
               onPreviewImage={(src, caption) => shell.setPreviewImg({ src, caption })}
             />
-          </>
-        )}
+          </div>
+        </div>
       </div>
 
       <WorkbenchOverlays

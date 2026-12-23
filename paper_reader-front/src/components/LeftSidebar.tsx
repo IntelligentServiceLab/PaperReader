@@ -209,8 +209,12 @@ export function LeftSidebar({
       {/* Scrollable Tab Content */}
       <div
         ref={thumbScrollRef}
-        className="flex-1 overflow-y-auto p-2.5 space-y-1.5"
+        className="flex-1 overflow-y-auto p-2.5"
       >
+        <div
+          key={`${activeTab}-${activeTab === 'toc' ? tocSubTab : ''}`}
+          className="ios-tab-enter space-y-1.5"
+        >
         {activeTab === 'toc' && tocSubTab === 'outline' && (
           <OutlinePanel
             toc={toc}
@@ -257,6 +261,7 @@ export function LeftSidebar({
             onOpenThread={onOpenThread}
           />
         )}
+        </div>
       </div>
     </aside>
   );

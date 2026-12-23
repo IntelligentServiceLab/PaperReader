@@ -41,7 +41,7 @@ export function PdfSearchBar({
   if (!open) return null;
 
   return (
-    <div className="absolute top-3 right-5 z-30 bg-white border border-[#D1D5DB] rounded-xl shadow-[0_6px_22px_rgba(31,35,40,0.12)] px-2.5 py-1.5 flex items-center gap-1.5">
+    <div className="ios-search-enter absolute top-3 right-5 z-30 bg-white border border-[#D1D5DB] rounded-xl shadow-[0_6px_22px_rgba(31,35,40,0.12)] px-2.5 py-1.5 flex items-center gap-1.5">
       <Search className="w-3.5 h-3.5 text-[#8C959F] shrink-0" />
       <input
         ref={inputRef}

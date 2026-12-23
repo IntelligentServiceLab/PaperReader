@@ -6,7 +6,7 @@
 > - 严格区分**「已落地实现」**与**「拟定解决方案（尚未落地）」**，不混淆现状与规划。
 
 - **最后更新时间**：2026-12-23
-- **进度总览**：共 **32** 项 ｜ ✅ 已完成 **10** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **22** 项
+- **进度总览**：共 **33** 项 ｜ ✅ 已完成 **11** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **22** 项
 
 ---
 
@@ -31,6 +31,7 @@
 | **A15** | 体验 Bug | 算法块翻译 | 算法伪代码块（Algorithm）整块未被翻译 | 无 | S | ⬜ 待排期 |
 | **A16** | 体验 Bug | 前端顶栏 | 窄屏/高缩放倍率下顶栏导航与右侧按钮重叠 | 无 | S | ✅ 已完成 |
 | **A17** | 体验 Bug | 前端主题 | 夜间模式对话输入框聚焦时变纯白发亮 | A1 | S | ✅ 已完成 |
+| **A18** | 体验优化 | 前端动效与性能 | 工作台侧栏平滑开合、PDF 同频适配、全站动效与中英对照防卡顿 | A7, A8 | M | ✅ 已完成 |
 | **B1** | 功能演进 | 书架管理 | 缺少合集/文件夹与整篇论文标签 | 无 | M | ⬜ 待排期 |
 | **B2** | 功能演进 | 文献元数据 | 上传仅有 PDF，缺少自动解析文章名与结构化元数据 | 无（底座） | M | ⬜ 待排期 |
 | **B3** | 功能演进 | 文献采集 | 缺少 DOI/PMID/标题检索入库与浏览器插件 | B2 | L | ⬜ 待排期 |
@@ -366,6 +367,50 @@
   - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`；
   - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（0 errors，30 个存量 warnings，无新增警告）；
   - **待办**：该 CSS 修复目前位于本地工作区，待用户页面复测确认后一并提交 git 并推送。
+
+---
+
+### A18. 工作台侧栏平滑开合、PDF 同频适配、全站动效体系与中英对照防卡顿
+- **状态**：✅ 已完成（2026-12-23，经用户实测验收通过）
+- **所属模块**：`paper_reader-front`（三栏工作台、PDF 缩放、全文译文面板、全局动效样式）
+- **问题描述**：
+  1. 折叠/展开左右侧栏时为硬切（直接销毁/重建 DOM），缺少平滑过渡；
+  2. 初始加上侧栏宽度动画后出现四个连锁体验问题：
+     - 侧栏滑完后 PDF 才突然跳变适配宽度，存在明显“两段式割裂感”，且默认曲线 `240ms` 手感偏硬；
+     - 用 `rAF` 逐帧 `setScale` 驱动同步缩放时掉帧严重（整棵工作台树每帧重渲染）；
+     - 改用合成层 `transform` 后，收起侧栏尾帧出现 1 帧缩回抖动；
+     - 全站存在多重 `backdrop-filter: blur(...)` 叠加、居中弹层横向跳动、非弹窗组件圆角被覆盖，且**中英对照模式下再拉出 AI 助手时卡顿严重**。
+- **根因分析**：
+  1. **DOM 卸载无插值态**：`LeftSidebar` 原先 `if (collapsed) return null`，`RightChatPanel` 由条件渲染卸载，CSS `transition` 没有起止帧可供插值。
+  2. **逐帧 `setState` 与强制同步布局（Layout Thrash）**：`rAF` 每 16ms 调一次 `viewer.setScale` 会让 `TopToolbar`、所有挂载的 `PdfPageView` 及含大量 KaTeX 公式的 `PaperTranslationPane` 在 `360ms` 内整树重渲染约 22 次，并叠加 `useLayoutEffect` 里的 `getBoundingClientRect()` 阻塞主线程。
+  3. **跨帧交接竞争**：动画计时器回调里先同步清除 `transform`（退回旧尺寸），再异步调用 `setScale(targetScale)`，导致浏览器在两步之间绘制出 1 帧“缩回再弹大”。
+  4. **多重 `backdrop-filter` 嵌套重模糊**：全屏遮罩 `blur(12px)` 叠加透明度动画、顶栏 `blur(20px)`，以及夜间模式侧栏/译文容器内子卡片与输入框的重复模糊，都会在动画期间触发浏览器反复重跑大面积高斯模糊；此外在模糊层上动画 `scale()` 会逐帧重算高斯核半径。
+  5. **译文面板缺少离屏虚拟化**：20 页论文（含大型 `Table 2` / `Table 3` HTML 表格与几十个 KaTeX 公式）全部同时参与实时布局，中英对照分栏宽度在 `360ms` 内逐帧变化时，浏览器被迫每帧把整篇 20 页表格重新排版 1 次（合计约 22 次全量重排）。
+  6. **弹层 `transform` 与层叠覆盖**：`HighlightEditPopover` 等居中浮层同时写了内联 `translate(-50%, ...)` 和动画 `@keyframes transform`，后者在动画期会覆盖居中平移造成横向偏跳；Tailwind v4 下非分层 `.ios-modal-enter { border-radius: 22px }` 也会覆盖 `rounded-full / rounded-2xl`。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **常驻裁剪外壳 + 定宽内层（推挤式侧栏动画）**：
+     - 侧栏改为常驻 DOM，外层 `.sidebar-shell` 动画 `width`（`0 ↔ 目标宽度`）并配 `overflow-hidden`、`contain: layout style`；左栏 `justify-end`、右栏 `justify-start`，确保分隔边框全程紧贴 PDF 画布边缘滑出/收回，无文字逐帧折行、无间隙。
+     - 内层面板通过 `computeEffectiveSidebarWidths` 固定展开态宽度（收起时保留目录滚动位置与输入框草稿），并赋予原生 `inert` 与 `aria-hidden` 隔离键盘 Tab 焦点；拖拽栏宽期间（`isResizingLayout`）通过 `.sidebar-shell-resizing` 即时关闭过渡避免“橡皮筋延迟感”。
+     - 曲线采用 Apple/macOS 原生侧栏缓动 **`360ms cubic-bezier(0.32, 0.72, 0, 1)`**，透明度采用**非对称过渡**（收起 `150ms ease-out` 略早淡出防边缘硬切，展开延迟 `30ms` 后 `240ms` 柔和浮现）。
+  2. **合成层 `transform` 同步 PDF 自适应缩放 + `useLayoutEffect` 同帧原子交接**：
+     - **澄清关键概念**：CSS `transform` / 合成层动画完全运行在**用户自己的浏览器**里（调用用户本机核显/显卡，即便纯软件渲染也比 22 次 React 整树重渲染快一个数量级），**不依赖部署服务器是否配备 GPU**（服务器零额外算力消耗）。
+     - 在 `PdfWorkspace` 页面列表外包一层 `w-fit min-w-full` 的 `pagesLayerRef` 容器，文档加载时预缓存第 1 页基准宽度；侧栏开合时在 `t = 0ms` 直接计算目标倍率 `ratio = targetScale / startScale` 并施加纯 CSS `transform: translateX(dx) scale(ratio)` 过渡（`ratio < 1` 时用 `dx` 补齐中心偏移），动画全程 **0 次 React 重渲染、0 次每帧 `getBoundingClientRect()`**。
+     - 计时器到期时**不提前清 `transform`**，而是标记 `pendingGpuCleanupRef = true` 并写入 `t = 0ms` 采样锚点后触发 `setScale(targetScale)`；在 `useLayoutEffect([scale])` 中（真实页面尺寸已更新、浏览器尚未 Paint 前）**同帧原子清除 `transform` 并还原滚动锚点**，彻底根治 1 帧缩回抖动。
+  3. **离屏虚拟化（`content-visibility: auto`）+ 动画期内容宽锁定（根治中英对照卡顿）**：
+     - 给 `[data-trans-page]` 启用 CSS 原生 **`content-visibility: auto; contain-intrinsic-size: auto 900px;`**，浏览器自动跳过屏幕外页面（如 20 页中约 18 页）的 Layout / Style / Paint，并记忆真实访问高度以保持滚动条准确；同时给译文容器与 `.translation-table-wrap` 加 `contain: layout style` 隔离重排边界。
+     - 侧栏开合 `360ms` 期间，将译文内层容器宽度锁在 `Math.max(当前宽, 目标宽)`：拉出 AI 助手（变窄）时 0 次中途重排、抽屉平滑盖过边缘，停稳后重排 1 次；收起 AI 助手（变宽）时起步预排 1 次、滑动期平滑揭示宽表格（两侧均无白条），将 **22 次大型表格/KaTeX 全量重排压成 1 次**。
+  4. **毛玻璃减负（消除合成层重模糊掉帧）**：
+     - 移除 `.ios-modal-backdrop` 的整屏透明度动画并收敛模糊半径（浅色 `12px → 4px`，夜间 `10px → 5px`）；顶栏 `.ios-glass-bar`（`20px → 10px`）与 `.edge-handle`（`14px → 6px`）降为流畅半径；
+     - 在夜间模式中剔除侧栏、右面板和译文区**内部子卡片/输入框/按钮的重复 `backdrop-filter`**（父容器已模糊），`.sidebar-inner` 增加 `contain: layout style paint`。
+  5. **统一动效令牌体系与局部动效 Bug 修复**：
+     - 在 `index.css` 统一收口 `--ease-smooth / --ease-out / --ease-press` 与 `--dur-fast / --dur-base / --dur-panel`，全局扩展 `@media (prefers-reduced-motion: reduce)`；
+     - 将 `HighlightEditPopover` / `TextSelectionPopover` 拆分为“外层定位 + 内层 `.ios-popover-enter` 动画”，并用轻量 `opacity + translateY` 替代模糊层上的 `scale()`；新增独立属性（`translate`）的 `.ios-pill-enter` 兼容 `-translate-x-1/2` 居中，并补齐 `.ios-search-enter`（搜索条）、`.ios-tab-enter`（侧栏 Tab）、`.ios-msg-enter`（对话消息气泡，流式不重触发）；
+     - 缩放下拉菜单与右下角「AI 助手」浮窗由 `.ios-modal-enter` 切至 `.ios-popover-enter`，恢复精确 `rounded-2xl / rounded-full` 圆角。
+- **涉及文件**：`paper_reader-front/src/index.css`、`paper_reader-front/src/pages/WorkbenchPage.tsx`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/pdf-workspace/usePdfScale.ts`、`paper_reader-front/src/components/PaperTranslationPane.tsx`、`paper_reader-front/src/components/LeftSidebar.tsx`、`paper_reader-front/src/components/RightChatPanel.tsx`、`paper_reader-front/src/components/TopToolbar.tsx`、`paper_reader-front/src/components/PdfSearchBar.tsx`、`paper_reader-front/src/components/HighlightEditPopover.tsx`、`paper_reader-front/src/components/TextSelectionPopover.tsx`。
+- **验证结果**：
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 7.17s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 用户已实测确认：原文模式与中英对照模式下反复拉出/收起 AI 助手与左侧栏均已丝滑流畅、无收尾抖动。
 
 ---
 

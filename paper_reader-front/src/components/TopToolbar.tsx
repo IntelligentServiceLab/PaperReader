@@ -380,7 +380,7 @@ export function TopToolbar({
             </button>
 
             {zoomMenuOpen && (
-              <div className="ios-modal-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[124px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
+              <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[124px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
                 {ZOOM_PRESETS.map((preset) => {
                   const active = Math.abs(scale - preset) < 0.02;
                   return (

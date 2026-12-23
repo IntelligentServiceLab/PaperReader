@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -63,6 +64,8 @@ interface PaperTranslationPaneProps {
   enablingAi?: boolean;
   viewMode: Exclude<TranslationViewMode, 'off'>;
   scale?: number;
+  layoutTransitionKey?: string;
+  expectedTransWidth?: number;
   totalPages: number;
   currentPage: number;
   translation: PaperTranslationState | null;
@@ -949,6 +952,20 @@ function scrollPaneToBlock(
   scrollPaneToPage(container, pdfPage, smooth);
 }
 
+const SIDEBAR_TRANS_LOCK_MS = 380;
+
+function setElementWidthLock(el: HTMLDivElement | null, widthPx: number | null) {
+  if (!el) return;
+  if (widthPx === null) {
+    el.style.width = '';
+    el.style.minWidth = '';
+  } else {
+    const px = `${Math.round(widthPx)}px`;
+    el.style.width = px;
+    el.style.minWidth = px;
+  }
+}
+
 export const PaperTranslationPane = forwardRef<
   PaperTranslationPaneHandle,
   PaperTranslationPaneProps
@@ -962,6 +979,8 @@ export const PaperTranslationPane = forwardRef<
     enablingAi = false,
     viewMode,
     scale = 1.25,
+    layoutTransitionKey,
+    expectedTransWidth,
     totalPages,
     currentPage,
     translation,
@@ -987,6 +1006,9 @@ export const PaperTranslationPane = forwardRef<
   ref
 ) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentInnerRef = useRef<HTMLDivElement | null>(null);
+  const prevLayoutKeyRef = useRef(layoutTransitionKey);
+  const widthLockTimerRef = useRef<number | null>(null);
   const lastReportedAnchorRef = useRef<ViewportAnchor | null>(null);
   const onSelectBlockRef = useRef(onSelectBlock);
   const onRetryBlockRef = useRef(onRetryBlock);
@@ -998,6 +1020,55 @@ export const PaperTranslationPane = forwardRef<
   useEffect(() => {
     lastReportedAnchorRef.current = null;
   }, [paperId]);
+
+  // 侧栏折叠/展开动画期间锁定译文内容宽为 max(当前宽, 目标宽)，把 22 次表格/KaTeX 全量重排压到 1 次
+  useLayoutEffect(() => {
+    const prevKey = prevLayoutKeyRef.current;
+    prevLayoutKeyRef.current = layoutTransitionKey;
+
+    if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
+      return;
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    const scrollEl = scrollRef.current;
+    const innerEl = contentInnerRef.current;
+    if (!scrollEl || !innerEl) return;
+
+    if (widthLockTimerRef.current !== null) {
+      window.clearTimeout(widthLockTimerRef.current);
+      widthLockTimerRef.current = null;
+    }
+
+    const currentScrollW = scrollEl.clientWidth;
+    const currentInnerW = innerEl.getBoundingClientRect().width;
+    if (currentScrollW <= 0 || currentInnerW <= 0) return;
+
+    const paddingDelta = Math.max(0, currentScrollW - currentInnerW);
+    const predictedTargetInnerW = expectedTransWidth
+      ? Math.max(240, expectedTransWidth - paddingDelta)
+      : currentInnerW;
+    const lockW = Math.max(currentInnerW, predictedTargetInnerW);
+
+    setElementWidthLock(innerEl, lockW);
+
+    widthLockTimerRef.current = window.setTimeout(() => {
+      widthLockTimerRef.current = null;
+      setElementWidthLock(innerEl, null);
+    }, SIDEBAR_TRANS_LOCK_MS);
+
+    return () => {
+      if (widthLockTimerRef.current !== null) {
+        window.clearTimeout(widthLockTimerRef.current);
+        widthLockTimerRef.current = null;
+      }
+      setElementWidthLock(innerEl, null);
+    };
+  }, [layoutTransitionKey, expectedTransWidth]);
 
   const stableSelectBlock = useCallback(
     (block: TranslationBlock) => onSelectBlockRef.current(block),
@@ -1419,7 +1490,7 @@ export const PaperTranslationPane = forwardRef<
             )}
           </div>
         ) : (
-          <div className="w-full space-y-4">
+          <div ref={contentInnerRef} className="w-full space-y-4">
             {!llmConfigured && (
               <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-[12.5px] text-[#92400E]">
