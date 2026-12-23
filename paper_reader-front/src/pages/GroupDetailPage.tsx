@@ -604,9 +604,22 @@ export function GroupDetailPage() {
             group={group}
             existingPaperIds={existingPaperIds}
             onClose={() => setShareOpen(false)}
-            onShared={(created) => {
-              setPapers((prev) => [created, ...prev.filter((p) => p.paper_id !== created.paper_id)]);
-              setGroup((prev) => (prev ? { ...prev, paper_count: prev.paper_count + 1 } : prev));
+            onShared={(createdList) => {
+              if (createdList.length === 0) return;
+              const existingIds = new Set(papers.map((p) => p.paper_id));
+              const addedCount = createdList.filter(
+                (item) => !existingIds.has(item.paper_id)
+              ).length;
+              const createdMap = new Map(createdList.map((item) => [item.paper_id, item]));
+              const merged = [
+                ...createdList,
+                ...papers.filter((p) => !createdMap.has(p.paper_id)),
+              ];
+              setPapers(merged);
+              setGroup((prev) => (prev ? { ...prev, paper_count: merged.length } : prev));
+              showSuccessToast(
+                addedCount > 0 ? `已共享 ${addedCount} 篇论文到本组` : '所选论文已在小组共享库中'
+              );
             }}
           />
           <EditGroupRecommendModal

@@ -2,6 +2,7 @@ package com.workbench.controller;
 
 import com.workbench.common.ApiResult;
 import com.workbench.config.SecurityUtils;
+import com.workbench.dto.BatchShareGroupPapersRequest;
 import com.workbench.dto.CreateGroupRequest;
 import com.workbench.dto.GroupDetailResp;
 import com.workbench.dto.GroupPaperResp;
@@ -79,6 +80,13 @@ public class GroupController {
             @PathVariable("groupId") Long groupId,
             @Valid @RequestBody ShareGroupPaperRequest request) {
         return ApiResult.ok(groupService.sharePaperToGroup(SecurityUtils.currentUserId(), groupId, request));
+    }
+
+    @PostMapping("/{groupId}/papers/batch")
+    public ApiResult<List<GroupPaperResp>> sharePapersToGroupBatch(
+            @PathVariable("groupId") Long groupId,
+            @Valid @RequestBody BatchShareGroupPapersRequest request) {
+        return ApiResult.ok(groupService.sharePapersToGroupBatch(SecurityUtils.currentUserId(), groupId, request));
     }
 
     @PatchMapping("/{groupId}/papers/{paperId}")

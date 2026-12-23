@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.dto.BatchShareGroupPapersRequest;
 import com.workbench.dto.CreateGroupRequest;
 import com.workbench.dto.GroupCompletedReaderResp;
 import com.workbench.dto.GroupDetailResp;
@@ -61,6 +62,7 @@ public class GroupService {
     private static final String GROUP_CODE_PREFIX = "GRP-";
     private static final String GROUP_CODE_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
     private static final int GROUP_CODE_RANDOM_LEN = 8;
+    private static final int MAX_BATCH_SHARE_SIZE = 50;
     private static final TypeReference<List<Long>> LONG_LIST_TYPE = new TypeReference<List<Long>>() {
     };
 
@@ -362,6 +364,106 @@ public class GroupService {
         groupPaperMapper.insert(entity);
 
         return buildSingleGroupPaperResp(userId, entity, members);
+    }
+
+    /**
+     * 批量幂等将个人书架多篇论文共享到指定科研小组。
+     * <p>
+     * 仅执行一次小组/成员/组长权限校验、一次批量论文归属 IN 校验以及一次已有共享记录 IN 查询；
+     * 任一论文缺失或越权即整批事务回滚，已共享论文自动跳过（组长提交推荐/导读变更时按补丁更新）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public List<GroupPaperResp> sharePapersToGroupBatch(Long userId,
+                                                        Long groupId,
+                                                        BatchShareGroupPapersRequest request) {
+        if (request == null || request.getPaperIds() == null || request.getPaperIds().isEmpty()) {
+            throw BizException.badRequest("paper_ids 不能为空");
+        }
+        Set<String> uniquePaperIds = new LinkedHashSet<>();
+        for (String rawId : request.getPaperIds()) {
+            if (StringUtils.hasText(rawId)) {
+                uniquePaperIds.add(rawId.trim());
+            }
+        }
+        if (uniquePaperIds.isEmpty()) {
+            throw BizException.badRequest("paper_ids 不能为空");
+        }
+        if (uniquePaperIds.size() > MAX_BATCH_SHARE_SIZE) {
+            throw BizException.badRequest("单次最多批量共享 " + MAX_BATCH_SHARE_SIZE + " 篇论文");
+        }
+
+        ResearchGroup group = requireGroup(groupId);
+        GroupMember me = requireMembership(groupId, userId);
+
+        boolean wantsRecommendOrGuide = Boolean.TRUE.equals(request.getIsRecommended())
+                || (request.getRecommendedUserIds() != null && !request.getRecommendedUserIds().isEmpty())
+                || StringUtils.hasText(request.getGuideNote());
+        boolean isLeader = isLeaderMember(group, me);
+        if (wantsRecommendOrGuide && !isLeader) {
+            throw BizException.forbidden("仅组长可设置推荐论文与导读笔记");
+        }
+
+        // 批量 IN 校验论文存在性与当前用户归属，避免循环查库；任一越权整批回滚
+        paperService.assertUserHasPaperDocs(userId, uniquePaperIds);
+
+        List<GroupMember> members = listGroupMembers(groupId);
+        Set<Long> memberIds = members.stream().map(GroupMember::getUserId).collect(Collectors.toSet());
+
+        // 一次 IN 查询本组已共享的对应记录，避免 N+1 查询
+        List<GroupPaper> existingRows = groupPaperMapper.selectList(
+                Wrappers.<GroupPaper>lambdaQuery()
+                        .eq(GroupPaper::getGroupId, groupId)
+                        .in(GroupPaper::getPaperId, uniquePaperIds)
+        );
+        Map<String, GroupPaper> existingMap = new HashMap<>();
+        if (existingRows != null) {
+            for (GroupPaper row : existingRows) {
+                existingMap.put(row.getPaperId(), row);
+            }
+        }
+
+        boolean leaderRequestedChange = isLeader && (request.getIsRecommended() != null
+                || request.getRecommendedUserIds() != null
+                || request.getGuideNote() != null);
+        boolean hasNewPaper = uniquePaperIds.stream().anyMatch(pid -> !existingMap.containsKey(pid));
+        boolean recommended = isLeader && Boolean.TRUE.equals(request.getIsRecommended());
+        String recJson = hasNewPaper
+                ? serializeRecommendedUserIds(recommended, request.getRecommendedUserIds(), memberIds)
+                : null;
+        String guideNote = (hasNewPaper && isLeader) ? normalizeGuideNote(request.getGuideNote()) : null;
+        LocalDateTime now = LocalDateTime.now();
+
+        List<GroupPaper> resultEntities = new ArrayList<>(uniquePaperIds.size());
+        for (String paperId : uniquePaperIds) {
+            GroupPaper existing = existingMap.get(paperId);
+            if (existing != null) {
+                if (leaderRequestedChange) {
+                    existing = applyRecommendationPatch(
+                            existing,
+                            memberIds,
+                            request.getIsRecommended(),
+                            request.getRecommendedUserIds(),
+                            request.getGuideNote()
+                    );
+                }
+                resultEntities.add(existing);
+                continue;
+            }
+
+            GroupPaper entity = new GroupPaper();
+            entity.setGroupId(groupId);
+            entity.setPaperId(paperId);
+            entity.setSharedByUserId(userId);
+            entity.setIsRecommended(recommended);
+            entity.setRecommendedUserIdsJson(recJson);
+            entity.setGuideNote(guideNote);
+            entity.setCreatedAt(now);
+            entity.setUpdatedAt(now);
+            groupPaperMapper.insert(entity);
+            resultEntities.add(entity);
+        }
+
+        return buildGroupPaperResponses(userId, resultEntities, members);
     }
 
     @Transactional(rollbackFor = Exception.class)

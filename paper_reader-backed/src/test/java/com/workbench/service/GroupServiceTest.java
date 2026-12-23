@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.dto.BatchShareGroupPapersRequest;
 import com.workbench.dto.CreateGroupRequest;
 import com.workbench.dto.GroupDetailResp;
 import com.workbench.dto.GroupPaperResp;
@@ -370,6 +371,99 @@ class GroupServiceTest {
         verify(groupMemberMapper).delete(any());
         verify(groupPaperMapper).delete(any());
         verify(researchGroupMapper).deleteById(eq(10L));
+    }
+
+    @Test
+    void batchShareNormalDedupIdempotentAndLeaderPatch() {
+        ResearchGroup group = makeGroup(10L, 1L);
+        GroupMember leader = makeMember(1L, 10L, 1L, "LEADER");
+        GroupMember bob = makeMember(2L, 10L, 2L, "MEMBER");
+        when(researchGroupMapper.selectById(10L)).thenReturn(group);
+        when(groupMemberMapper.selectOne(any())).thenReturn(leader);
+        when(groupMemberMapper.selectList(any())).thenReturn(Arrays.asList(leader, bob));
+
+        // 含重复、首尾空格与空白项；其中 p1 已在小组中，p2/p3 为新共享
+        GroupPaper existingP1 = makeGroupPaper(101L, 10L, "p1", 2L, false, null, null,
+                LocalDateTime.of(2026, 12, 20, 10, 0));
+        when(groupPaperMapper.selectList(any())).thenReturn(Collections.singletonList(existingP1));
+        when(paperDocMapper.selectList(any())).thenReturn(Arrays.asList(
+                makeDoc("p1", "Paper 1"),
+                makeDoc("p2", "Paper 2"),
+                makeDoc("p3", "Paper 3")
+        ));
+        when(sysUserMapper.selectList(any())).thenReturn(Arrays.asList(
+                makeUser(1L, "alice"),
+                makeUser(2L, "bob")
+        ));
+        when(userPaperRelMapper.selectList(any())).thenReturn(Collections.emptyList());
+
+        BatchShareGroupPapersRequest req = new BatchShareGroupPapersRequest();
+        req.setPaperIds(Arrays.asList(" p1 ", "p2", "p1", "   ", "p3"));
+        req.setIsRecommended(true);
+        req.setRecommendedUserIds(Collections.singletonList(2L));
+        req.setGuideNote("本周精读");
+
+        List<GroupPaperResp> res = groupService.sharePapersToGroupBatch(1L, 10L, req);
+        assertEquals(3, res.size());
+
+        // 批量归属校验只调用一次（IN 查询），不再逐篇调用 assertUserHasPaperDoc
+        verify(paperService, times(1)).assertUserHasPaperDocs(eq(1L), any());
+        verify(paperService, never()).assertUserHasPaperDoc(any(), any());
+
+        // p1 幂等跳过插入，仅执行组长推荐更新；仅插入 p2 和 p3
+        verify(groupPaperMapper, times(1)).update(eq(null), any());
+        verify(groupPaperMapper, times(2)).insert(any(GroupPaper.class));
+        assertTrue(existingP1.getIsRecommended());
+        assertEquals("[2]", existingP1.getRecommendedUserIdsJson());
+        assertEquals("本周精读", existingP1.getGuideNote());
+        assertTrue(res.stream().allMatch(GroupPaperResp::isRecommended));
+        assertTrue(res.stream().allMatch(r -> "SPECIFIC".equals(r.getRecommendScope())));
+    }
+
+    @Test
+    void batchShareRejectsInvalidRequestsAtomicallyWithoutPartialInsert() {
+        ResearchGroup group = makeGroup(10L, 1L);
+        GroupMember bob = makeMember(2L, 10L, 2L, "MEMBER");
+
+        // 1. 清洗后为空列表 -> 400
+        BatchShareGroupPapersRequest blankReq = new BatchShareGroupPapersRequest();
+        blankReq.setPaperIds(Arrays.asList("", "   "));
+        BizException emptyEx = assertThrows(BizException.class,
+                () -> groupService.sharePapersToGroupBatch(2L, 10L, blankReq));
+        assertEquals(400, emptyEx.getCode());
+
+        // 2. 超过单次 50 篇上限 -> 400
+        List<String> tooMany = new java.util.ArrayList<>();
+        for (int i = 1; i <= 51; i++) {
+            tooMany.add("p" + i);
+        }
+        BatchShareGroupPapersRequest overLimitReq = new BatchShareGroupPapersRequest();
+        overLimitReq.setPaperIds(tooMany);
+        BizException limitEx = assertThrows(BizException.class,
+                () -> groupService.sharePapersToGroupBatch(2L, 10L, overLimitReq));
+        assertEquals(400, limitEx.getCode());
+
+        // 3. 普通成员携带推荐/导读参数 -> 403，零插入
+        when(researchGroupMapper.selectById(10L)).thenReturn(group);
+        when(groupMemberMapper.selectOne(any())).thenReturn(bob);
+        BatchShareGroupPapersRequest forbiddenRecReq = new BatchShareGroupPapersRequest();
+        forbiddenRecReq.setPaperIds(Arrays.asList("p1", "p2"));
+        forbiddenRecReq.setIsRecommended(true);
+        BizException recEx = assertThrows(BizException.class,
+                () -> groupService.sharePapersToGroupBatch(2L, 10L, forbiddenRecReq));
+        assertEquals(403, recEx.getCode());
+
+        // 4. 含非本人书架论文 -> 批量归属校验抛出 403，整批零插入
+        BatchShareGroupPapersRequest unownedReq = new BatchShareGroupPapersRequest();
+        unownedReq.setPaperIds(Arrays.asList("p1", "p_other"));
+        when(paperService.assertUserHasPaperDocs(eq(2L), any()))
+                .thenThrow(BizException.forbidden("当前用户未拥有该论文的访问权限: p_other"));
+        BizException unownedEx = assertThrows(BizException.class,
+                () -> groupService.sharePapersToGroupBatch(2L, 10L, unownedReq));
+        assertEquals(403, unownedEx.getCode());
+
+        verify(groupPaperMapper, never()).insert(any(GroupPaper.class));
+        verify(groupPaperMapper, never()).update(any(), any());
     }
 
     private SysUser makeUser(Long id, String username) {

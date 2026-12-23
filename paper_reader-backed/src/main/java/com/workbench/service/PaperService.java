@@ -38,11 +38,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -689,6 +693,61 @@ public class PaperService {
         PaperDoc doc = assertPaperExists(paperId);
         requireUserPaperRel(userId, paperId);
         return doc;
+    }
+
+    /**
+     * 批量校验论文是否存在且均属于指定用户书架（2 次 IN 查询，避免 N+1）。
+     *
+     * @param userId   当前用户 ID
+     * @param paperIds 待校验的论文 ID 集合
+     * @return 以 paperId 为键的论文元数据映射
+     */
+    public Map<String, PaperDoc> assertUserHasPaperDocs(Long userId, Collection<String> paperIds) {
+        if (paperIds == null || paperIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Set<String> uniqueIds = new LinkedHashSet<>();
+        for (String rawId : paperIds) {
+            if (StringUtils.hasText(rawId)) {
+                uniqueIds.add(rawId.trim());
+            }
+        }
+        if (uniqueIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        List<PaperDoc> docs = paperDocMapper.selectList(
+                Wrappers.<PaperDoc>lambdaQuery().in(PaperDoc::getPaperId, uniqueIds)
+        );
+        Map<String, PaperDoc> docMap = new HashMap<>();
+        if (docs != null) {
+            for (PaperDoc doc : docs) {
+                docMap.put(doc.getPaperId(), doc);
+            }
+        }
+        for (String paperId : uniqueIds) {
+            if (!docMap.containsKey(paperId)) {
+                throw BizException.notFound("论文不存在: " + paperId);
+            }
+        }
+
+        List<UserPaperRel> rels = userPaperRelMapper.selectList(
+                Wrappers.<UserPaperRel>lambdaQuery()
+                        .eq(UserPaperRel::getUserId, userId)
+                        .in(UserPaperRel::getPaperId, uniqueIds)
+        );
+        Set<String> ownedIds = new HashSet<>();
+        if (rels != null) {
+            for (UserPaperRel rel : rels) {
+                ownedIds.add(rel.getPaperId());
+            }
+        }
+        for (String paperId : uniqueIds) {
+            if (!ownedIds.contains(paperId)) {
+                throw BizException.forbidden("当前用户未拥有该论文的访问权限: " + paperId);
+            }
+        }
+        return docMap;
     }
 
     private PaperDoc assertPaperExists(String paperId) {

@@ -26,6 +26,13 @@ export interface ShareGroupPaperPayload {
   guide_note?: string;
 }
 
+export interface BatchShareGroupPapersPayload {
+  paper_ids: string[];
+  is_recommended?: boolean;
+  recommended_user_ids?: number[];
+  guide_note?: string;
+}
+
 export interface UpdateGroupPaperPayload {
   is_recommended?: boolean;
   recommended_user_ids?: number[];
@@ -216,6 +223,21 @@ export async function sharePaperToGroupApi(
     }
   );
   return normalizeGroupPaper(res);
+}
+
+export async function sharePapersToGroupBatchApi(
+  groupId: number | string,
+  payload: BatchShareGroupPapersPayload
+): Promise<GroupPaperItem[]> {
+  const res = await apiJson<unknown[] | { papers?: unknown[] }>(
+    `/api/v1/groups/${encodeURIComponent(String(groupId))}/papers/batch`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  const rawList = Array.isArray(res) ? res : Array.isArray(res?.papers) ? res.papers : [];
+  return rawList.map(normalizeGroupPaper);
 }
 
 export async function updateGroupPaperApi(

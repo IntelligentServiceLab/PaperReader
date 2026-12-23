@@ -1,18 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   Crown,
   FileText,
   Loader2,
+  Search,
   Share2,
   Sparkles,
   Users,
   X,
 } from 'lucide-react';
 import {
-  sharePaperToGroupApi,
+  sharePapersToGroupBatchApi,
   updateGroupPaperApi,
-  type ShareGroupPaperPayload,
+  type BatchShareGroupPapersPayload,
   type UpdateGroupPaperPayload,
 } from '../api/groups';
 import { listPapersApi } from '../api/papers';
@@ -263,12 +264,14 @@ function LeaderRecommendationFields({
   );
 }
 
+const MAX_BATCH_SHARE_COUNT = 50;
+
 interface ShareGroupPaperModalProps {
   open: boolean;
   group: GroupDetail;
   existingPaperIds: Set<string>;
   onClose: () => void;
-  onShared: (paper: GroupPaperItem) => void;
+  onShared: (papers: GroupPaperItem[]) => void;
 }
 
 export function ShareGroupPaperModal({
@@ -280,7 +283,9 @@ export function ShareGroupPaperModal({
 }: ShareGroupPaperModalProps) {
   const [myPapers, setMyPapers] = useState<PaperItem[]>([]);
   const [loadingShelf, setLoadingShelf] = useState(false);
-  const [selectedPaperId, setSelectedPaperId] = useState('');
+  const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectionHint, setSelectionHint] = useState<string | null>(null);
   const [isRecommended, setIsRecommended] = useState(false);
   const [recommendScope, setRecommendScope] = useState<GroupRecommendScope>('ALL');
   const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
@@ -293,7 +298,9 @@ export function ShareGroupPaperModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setSelectedPaperId('');
+    setSelectionHint(null);
+    setSearchQuery('');
+    setSelectedPaperIds([]);
     setIsRecommended(false);
     setRecommendScope('ALL');
     setSelectedUserIds([]);
@@ -306,9 +313,6 @@ export function ShareGroupPaperModal({
         if (cancelled) return;
         const available = list.filter((p) => !existingPaperIds.has(p.paper_id));
         setMyPapers(available);
-        if (available.length > 0) {
-          setSelectedPaperId(available[0].paper_id);
-        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -333,6 +337,28 @@ export function ShareGroupPaperModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, submitting, onClose]);
 
+  const filteredPapers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return myPapers;
+    return myPapers.filter((p) => {
+      const hay = [p.title, p.alias_title, p.original_title, p.file_name, p.paper_id]
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [myPapers, searchQuery]);
+
+  const selectedIdSet = useMemo(() => new Set(selectedPaperIds), [selectedPaperIds]);
+
+  const visibleSelectedCount = useMemo(
+    () => filteredPapers.reduce((acc, p) => acc + (selectedIdSet.has(p.paper_id) ? 1 : 0), 0),
+    [filteredPapers, selectedIdSet]
+  );
+
+  const allVisibleSelected =
+    filteredPapers.length > 0 && visibleSelectedCount === filteredPapers.length;
+
   if (!open) return null;
 
   const toggleUserId = (uid: number) => {
@@ -341,13 +367,59 @@ export function ShareGroupPaperModal({
     );
   };
 
+  const togglePaperId = (paperId: string) => {
+    setSelectedPaperIds((prev) => {
+      if (prev.includes(paperId)) {
+        setSelectionHint(null);
+        return prev.filter((id) => id !== paperId);
+      }
+      if (prev.length >= MAX_BATCH_SHARE_COUNT) {
+        setSelectionHint(`单次最多选择 ${MAX_BATCH_SHARE_COUNT} 篇论文，请分批共享`);
+        return prev;
+      }
+      setSelectionHint(null);
+      return [...prev, paperId];
+    });
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    if (filteredPapers.length === 0) return;
+    if (allVisibleSelected) {
+      const visibleIds = new Set(filteredPapers.map((p) => p.paper_id));
+      setSelectedPaperIds((prev) => prev.filter((id) => !visibleIds.has(id)));
+      setSelectionHint(null);
+      return;
+    }
+
+    const next = [...selectedPaperIds];
+    const nextSet = new Set(next);
+    let truncated = false;
+    for (const paper of filteredPapers) {
+      if (nextSet.has(paper.paper_id)) continue;
+      if (next.length >= MAX_BATCH_SHARE_COUNT) {
+        truncated = true;
+        break;
+      }
+      next.push(paper.paper_id);
+      nextSet.add(paper.paper_id);
+    }
+    setSelectedPaperIds(next);
+    setSelectionHint(
+      truncated ? `单次最多选择 ${MAX_BATCH_SHARE_COUNT} 篇论文，已为你勾选前 ${MAX_BATCH_SHARE_COUNT} 篇` : null
+    );
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     setError(null);
 
-    if (!selectedPaperId) {
-      setError('请选择一篇需要共享的论文');
+    if (selectedPaperIds.length === 0) {
+      setError('请至少选择一篇需要共享的论文');
+      return;
+    }
+    if (selectedPaperIds.length > MAX_BATCH_SHARE_COUNT) {
+      setError(`单次最多批量共享 ${MAX_BATCH_SHARE_COUNT} 篇论文，请分批操作`);
       return;
     }
     if (isLeader && isRecommended && recommendScope === 'SPECIFIC' && selectedUserIds.length === 0) {
@@ -355,7 +427,7 @@ export function ShareGroupPaperModal({
       return;
     }
 
-    const payload: ShareGroupPaperPayload = { paper_id: selectedPaperId };
+    const payload: BatchShareGroupPapersPayload = { paper_ids: selectedPaperIds };
     if (isLeader) {
       payload.is_recommended = isRecommended;
       if (isRecommended) {
@@ -369,8 +441,8 @@ export function ShareGroupPaperModal({
 
     setSubmitting(true);
     try {
-      const created = await sharePaperToGroupApi(group.id, payload);
-      onShared(created);
+      const createdList = await sharePapersToGroupBatchApi(group.id, payload);
+      onShared(createdList);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '共享论文失败，请稍后重试');
@@ -387,7 +459,7 @@ export function ShareGroupPaperModal({
       }}
     >
       <div
-        className="ios-modal-enter w-full max-w-[520px] max-h-[88vh] flex flex-col bg-white overflow-hidden"
+        className="ios-modal-enter w-full max-w-[540px] max-h-[88vh] flex flex-col bg-white overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between shrink-0">
@@ -398,7 +470,7 @@ export function ShareGroupPaperModal({
             <div>
               <h2 className="text-[15px] font-semibold text-[#1F2328]">共享我的论文</h2>
               <p className="text-[11.5px] text-[#57606A]">
-                将个人书架中的论文同步分享给「{group.name}」
+                多选或全选个人书架中的论文，批量分享给「{group.name}」
               </p>
             </div>
           </div>
@@ -420,10 +492,57 @@ export function ShareGroupPaperModal({
             </div>
           )}
 
-          <div className="space-y-2">
-            <label className="block text-[12.5px] font-medium text-[#57534E]">
-              选择尚未共享到本组的论文
-            </label>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[12.5px] font-medium text-[#57534E]">
+                选择尚未共享到本组的论文
+              </label>
+              {!loadingShelf && myPapers.length > 0 && (
+                <div className="flex items-center gap-2 text-[12px]">
+                  <span className="text-[#57606A]">
+                    已选 <strong className="font-semibold text-[#D97706]">{selectedPaperIds.length}</strong> / 共 {myPapers.length} 篇
+                  </span>
+                  <button
+                    type="button"
+                    disabled={submitting || filteredPapers.length === 0}
+                    onClick={handleToggleSelectAllVisible}
+                    className="ios-press px-2.5 py-1 rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] hover:border-[#D97706]/60 hover:bg-[#FFFBEB] text-[#1F2328] disabled:opacity-40 cursor-pointer text-[11.5px] font-medium"
+                  >
+                    {allVisibleSelected ? '取消全选' : '全选'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!loadingShelf && myPapers.length > 0 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#8C959F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  disabled={submitting}
+                  placeholder="搜索书架论文标题…"
+                  className="w-full h-8.5 pl-8.5 pr-8 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] focus:bg-white focus:border-[#D97706] focus:outline-none text-[12.5px] text-[#1F2328] placeholder:text-[#8C959F]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="清空搜索"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8C959F] hover:text-[#1F2328] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {selectionHint && (
+              <div className="px-3 py-1.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] text-[11.5px]">
+                {selectionHint}
+              </div>
+            )}
 
             {loadingShelf ? (
               <div className="py-8 flex items-center justify-center gap-2 text-[12.5px] text-[#57606A]">
@@ -439,40 +558,53 @@ export function ShareGroupPaperModal({
                   你可以先在「我的书架」上传新的 PDF 论文后再来分享
                 </p>
               </div>
+            ) : filteredPapers.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E6E4DD] text-center text-[12.5px] text-[#57606A]">
+                未找到匹配「{searchQuery.trim()}」的未共享论文
+              </div>
             ) : (
-              <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
-                {myPapers.map((p) => {
-                  const selected = selectedPaperId === p.paper_id;
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+                {filteredPapers.map((p) => {
+                  const selected = selectedIdSet.has(p.paper_id);
                   const title = p.title || p.alias_title || p.original_title || p.file_name || p.paper_id;
                   return (
                     <button
                       key={p.paper_id}
                       type="button"
+                      role="checkbox"
+                      aria-checked={selected}
                       disabled={submitting}
-                      onClick={() => setSelectedPaperId(p.paper_id)}
-                      className={`w-full text-left px-3 py-2.5 rounded-xl border transition-colors flex items-start justify-between gap-2.5 cursor-pointer ${
+                      onClick={() => togglePaperId(p.paper_id)}
+                      className={`w-full text-left px-3 py-2.5 rounded-xl border transition-colors flex items-start gap-2.5 cursor-pointer ${
                         selected
                           ? 'bg-[#FFFBEB] border-[#D97706] shadow-2xs'
                           : 'bg-[#FAF9F6] border-[#E6E4DD] hover:border-[#D97706]/50'
                       }`}
                     >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <FileText
-                          className={`w-4 h-4 shrink-0 mt-0.5 ${
-                            selected ? 'text-[#D97706]' : 'text-[#8C959F]'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-[13px] font-medium text-[#1F2328] line-clamp-1">
-                            {title}
-                          </div>
-                          <div className="text-[11px] text-[#8C959F] mt-0.5">
-                            {p.total_pages ? `${p.total_pages} 页` : 'PDF 论文'}
-                            {p.parse_status ? ` · ${p.parse_status === 'READY' ? 'AI 已就绪' : p.parse_status}` : ''}
-                          </div>
+                      <span
+                        aria-hidden="true"
+                        className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+                          selected
+                            ? 'bg-[#D97706] border-[#D97706] text-white'
+                            : 'bg-white border-[#D1D5DB]'
+                        }`}
+                      >
+                        {selected && <Check className="w-3 h-3 stroke-[2.6]" />}
+                      </span>
+                      <FileText
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          selected ? 'text-[#D97706]' : 'text-[#8C959F]'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[#1F2328] line-clamp-1">
+                          {title}
+                        </div>
+                        <div className="text-[11px] text-[#8C959F] mt-0.5">
+                          {p.total_pages ? `${p.total_pages} 页` : 'PDF 论文'}
+                          {p.parse_status ? ` · ${p.parse_status === 'READY' ? 'AI 已就绪' : p.parse_status}` : ''}
                         </div>
                       </div>
-                      {selected && <Check className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />}
                     </button>
                   );
                 })}
@@ -495,23 +627,32 @@ export function ShareGroupPaperModal({
             />
           )}
 
-          <div className="pt-2 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={onClose}
-              className="ios-press h-9 px-4 rounded-xl border border-[#D1D5DB] bg-white hover:bg-[#F5F3EE] text-[12.5px] text-[#57606A] cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || !selectedPaperId}
-              className="ios-press h-9 px-4 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>确认共享</span>
-            </button>
+          <div className="pt-2 flex items-center justify-between gap-2">
+            <span className="text-[11.5px] text-[#8C959F]">
+              单次最多共享 {MAX_BATCH_SHARE_COUNT} 篇
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="ios-press h-9 px-4 rounded-xl border border-[#D1D5DB] bg-white hover:bg-[#F5F3EE] text-[12.5px] text-[#57606A] cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || selectedPaperIds.length === 0}
+                className="ios-press h-9 px-4 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {selectedPaperIds.length > 0
+                    ? `确认共享（${selectedPaperIds.length} 篇）`
+                    : '确认共享'}
+                </span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

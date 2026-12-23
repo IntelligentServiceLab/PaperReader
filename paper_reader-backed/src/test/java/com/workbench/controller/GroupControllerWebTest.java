@@ -172,5 +172,24 @@ class GroupControllerWebTest {
                 .andExpect(jsonPath("$.data.paper_id").value("paper_abc123"))
                 .andExpect(jsonPath("$.data.in_my_shelf").value(true))
                 .andExpect(jsonPath("$.data.already_in_shelf").value(false));
+
+        when(groupService.sharePapersToGroupBatch(eq(2L), eq(11L), any()))
+                .thenReturn(Collections.singletonList(paperResp));
+
+        mockMvc.perform(post("/api/v1/groups/11/papers/batch")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paper_ids\":[\"paper_abc123\"],\"is_recommended\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].paper_id").value("paper_abc123"))
+                .andExpect(jsonPath("$.data[0].is_recommended").value(true));
+
+        // 空数组触发 @NotEmpty 参数校验 -> 400
+        mockMvc.perform(post("/api/v1/groups/11/papers/batch")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paper_ids\":[]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 }
