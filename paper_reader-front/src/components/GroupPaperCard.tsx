@@ -329,7 +329,7 @@ export function GroupPaperCard({
               type="button"
               disabled={opening}
               onClick={() => onOpen(paper)}
-              className="ios-press h-8 px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] disabled:opacity-60 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
+              className="ios-press glass-cta h-8 px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] disabled:opacity-60 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
             >
               {opening ? (
                 <>

@@ -479,6 +479,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         data-trans-block={block.block_id}
         data-trans-block-page={block.pdf_page}
         data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
+        data-trans-block-active={isActive ? 'true' : undefined}
         onClick={() => onSelect(block)}
         className={`group/block rounded-xl border transition-colors cursor-pointer ${
           isActive
@@ -745,6 +746,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
       data-trans-block={block.block_id}
       data-trans-block-page={block.pdf_page}
       data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
+      data-trans-block-active={isActive ? 'true' : undefined}
       onClick={() => onSelect(block)}
       className={`group/block relative rounded-xl px-3 py-2 -mx-3 transition-all cursor-pointer ${
         isActive

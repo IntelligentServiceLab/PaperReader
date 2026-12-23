@@ -93,50 +93,62 @@
     --card-shadow-hover: 0 4px 10px rgba(68, 52, 28, 0.07), 0 14px 32px rgba(68, 52, 28, 0.08);
   }
 
+  /* 夜间主题：极深炭青黑底 + 杏花暗夜画廊背景 + 轻透烟熏玻璃面板 */
   :root[data-theme="night"] {
     color-scheme: dark;
-    --bg-paper: #111216;
-    --bg-canvas: #0B0C10;
-    --bg-surface: #1C1E24;
-    --bg-muted: #262932;
-    --bg-subtle: #16181E;
-    --bg-hover: #2E3340;
-    --badge-neutral-bg: rgba(255, 255, 255, 0.07);
-    --control-track-bg: #3B4252;
-    --inverse-pill-bg: #3B4354;
-    --border-subtle: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --glass-bg: rgba(28, 30, 36, 0.80);
-    --segment-bg: rgba(255, 255, 255, 0.07);
-    --segment-active-bg: #2B2E38;
-    --text-main: #ECEEF2;
-    --text-sub: #A2AAB8;
-    --text-faint: #858D9C;
-    --amber-accent: #F59E0B;
-    --amber-deep: #D97706;
-    --amber-tint-bg: rgba(245, 158, 11, 0.18);
-    --amber-tint-bg-hover: rgba(245, 158, 11, 0.28);
-    --amber-tint-border: rgba(245, 158, 11, 0.42);
-    --amber-ink: #FCD34D;
-    --success-tint-bg: rgba(52, 211, 153, 0.12);
-    --success-tint-bg-strong: rgba(52, 211, 153, 0.20);
-    --success-tint-border: rgba(52, 211, 153, 0.38);
-    --success-tint-text: #6EE7B7;
-    --success-accent: #34D399;
-    --danger-tint-bg: rgba(248, 113, 113, 0.12);
-    --danger-tint-bg-strong: rgba(248, 113, 113, 0.22);
-    --danger-tint-border: rgba(248, 113, 113, 0.40);
-    --danger-tint-text: #FCA5A5;
-    --danger-accent: #F87171;
-    --info-tint-bg: rgba(96, 165, 250, 0.12);
-    --info-tint-bg-strong: rgba(96, 165, 250, 0.22);
-    --info-tint-border: rgba(96, 165, 250, 0.40);
-    --info-tint-text: #93C5FD;
-    --info-accent: #60A5FA;
-    --forest-green: #34D399;
-    --pdf-page-bg: #1B1E26;
-    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 28px rgba(0, 0, 0, 0.22);
-    --card-shadow-hover: 0 6px 14px rgba(0, 0, 0, 0.34), 0 16px 34px rgba(0, 0, 0, 0.30);
+    --bg-paper: transparent;
+    --bg-canvas: transparent;
+    --bg-surface: rgba(18, 26, 27, 0.34);
+    --bg-muted: rgba(255, 255, 255, 0.08);
+    --bg-subtle: rgba(255, 255, 255, 0.055);
+    --bg-hover: rgba(242, 237, 228, 0.08);
+    --badge-neutral-bg: rgba(255, 255, 255, 0.08);
+    --control-track-bg: rgba(255, 255, 255, 0.14);
+    --inverse-pill-bg: rgba(15, 20, 21, 0.72);
+    --border-subtle: rgba(216, 203, 184, 0.13);
+    --border-strong: rgba(216, 203, 184, 0.24);
+    --glass-bg: rgba(15, 20, 21, 0.45);
+    --segment-bg: rgba(255, 255, 255, 0.08);
+    --segment-active-bg: rgba(126, 200, 196, 0.16);
+    --text-main: #E4E1DC;
+    --text-sub: rgba(228, 225, 220, 0.84);
+    --text-faint: rgba(228, 225, 220, 0.64);
+    --amber-accent: #D49A6A;
+    --amber-deep: #B87746;
+    --amber-tint-bg: rgba(212, 154, 106, 0.16);
+    --amber-tint-bg-hover: rgba(212, 154, 106, 0.28);
+    --amber-tint-border: rgba(212, 154, 106, 0.36);
+    --amber-ink: #F5D6B5;
+    --success-tint-bg: rgba(126, 200, 164, 0.12);
+    --success-tint-bg-strong: rgba(126, 200, 164, 0.20);
+    --success-tint-border: rgba(126, 200, 164, 0.34);
+    --success-tint-text: #BCECDA;
+    --success-accent: #7EC8A9;
+    --danger-tint-bg: rgba(224, 139, 130, 0.12);
+    --danger-tint-bg-strong: rgba(224, 139, 130, 0.22);
+    --danger-tint-border: rgba(224, 139, 130, 0.38);
+    --danger-tint-text: #F8C7C1;
+    --danger-accent: #E08B82;
+    --info-tint-bg: rgba(126, 200, 196, 0.12);
+    --info-tint-bg-strong: rgba(126, 200, 196, 0.20);
+    --info-tint-border: rgba(126, 200, 196, 0.34);
+    --info-tint-text: #C0ECEA;
+    --info-accent: #8AD4CF;
+    --forest-green: #7EC8A9;
+    --pdf-page-bg: rgba(18, 26, 27, 0.34);
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+    --card-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 6px 24px rgba(0, 0, 0, 0.22);
+  }
+
+  /* 最底层：极深炭青黑页面底色 */
+  :root[data-theme="night"] {
+    background-color: #131718;
+    background-image: none;
+  }
+
+  :root[data-theme="night"] body,
+  :root[data-theme="night"] #root {
+    background-color: transparent;
   }
 
   html,
@@ -724,8 +736,372 @@
   }
 }
 
-.pdf-highlight-rect {
+/* =========================================================================
+   Night theme — "Almond Blossom dark gallery"
+   1. Three-layer backdrop: #131718 base → fixed painting layer (z-index 0,
+      soft-light + radial vignette) → content layer (z-index 1, transparent shells).
+   2. Cards, inputs, popovers and side panes use smoky translucent glass
+      (warm-grey hairline borders, soft shadow, apricot-teal hover border).
+   3. Text is warm parchment white; primary CTAs are muted terracotta;
+      links / selected states / tags use apricot-teal (#7EC8C4).
+   4. PDF canvas content itself is untouched in every theme.
+   ========================================================================= */
+.night-backdrop {
+  display: none;
+}
+
+.app-content-layer {
+  min-height: 100%;
+}
+
+:root[data-theme="night"] .night-backdrop {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:root[data-theme="night"] .night-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 44%;
+  opacity: 0.28;
+  filter: brightness(1.06) saturate(1.12);
+}
+
+:root[data-theme="night"] .app-content-layer {
+  position: relative;
+  z-index: 1;
+}
+
+/* 顶部导航栏：清透烟熏玻璃 */
+:root[data-theme="night"] .ios-glass-bar {
+  background-color: rgba(15, 20, 21, 0.45);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(216, 203, 184, 0.10);
+  box-shadow: none;
+}
+
+/* 论文卡片 / 译文页卡片：轻透烟熏玻璃 + 顶边微光 */
+:root[data-theme="night"] .ios-card,
+:root[data-theme="night"] [data-trans-page] {
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+}
+
+:root[data-theme="night"] .ios-card {
+  background-color: rgba(18, 26, 27, 0.34);
+  border-color: rgba(216, 203, 184, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="night"] .ios-card h3 {
+  color: rgba(228, 225, 220, 0.96);
+  font-weight: 500;
+}
+
+:root[data-theme="night"] .ios-card-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 0 16px rgba(255, 255, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+/* 搜索框 / 输入框 / 下拉框 */
+:root[data-theme="night"] .ios-input {
+  background-color: rgba(18, 26, 27, 0.34);
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  border-color: rgba(216, 203, 184, 0.13);
+  color: var(--text-main);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="night"] .ios-input:hover:not(:focus) {
+  border-color: rgba(126, 200, 196, 0.35);
+}
+
+:root[data-theme="night"] .ios-input:focus {
+  background-color: rgba(18, 26, 27, 0.48);
+  border-color: rgba(126, 200, 196, 0.48);
+  box-shadow: 0 0 0 3px rgba(126, 200, 196, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+}
+
+/* 下拉浮层 / 弹窗 */
+:root[data-theme="night"] .ios-modal-enter {
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="night"] .ios-modal-backdrop {
+  background-color: rgba(8, 11, 12, 0.48);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+:root[data-theme="night"] .ios-modal-backdrop .ios-modal-enter {
+  background-color: rgba(18, 26, 27, 0.62);
+  backdrop-filter: blur(10px) saturate(125%);
+  -webkit-backdrop-filter: blur(10px) saturate(125%);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* 三栏工作台：侧栏与译文区为轻透烟熏玻璃 */
+:root[data-theme="night"] #workbench-left-sidebar,
+:root[data-theme="night"] #workbench-right-panel {
+  background-color: rgba(18, 26, 27, 0.34);
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  border-color: rgba(216, 203, 184, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="night"] [aria-label="全文译文阅读区"] {
+  background-color: rgba(15, 20, 21, 0.30);
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  border-color: rgba(216, 203, 184, 0.13);
+}
+
+/* 译文页整体大卡片：夜间去掉外框描边颜色 */
+:root[data-theme="night"] [data-trans-page] {
+  border-color: transparent;
+}
+
+/* 译文选中块：改用白色微光描边 */
+:root[data-theme="night"] [data-trans-block][data-trans-block-active="true"] {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.60);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.20),
+    0 0 16px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 夜间统一：所有内容块 / 图片块 / 列表卡片的悬停与选中高亮边框都用白色微光 */
+:root[data-theme="night"] [data-trans-block]:hover:not([data-trans-block-active="true"]) {
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 0 14px rgba(255, 255, 255, 0.10);
+}
+
+:root[data-theme="night"] .group\/img:hover {
+  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 16px rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme="night"] button.border-\[\#D97706\].bg-\[\#FFFBEB\],
+:root[data-theme="night"] button.border-\[\#F59E0B\].bg-\[\#FFFBEB\],
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] {
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 16px rgba(255, 255, 255, 0.12);
+}
+
+:root[data-theme="night"] .hover\:border-\[\#D97706\]\/60:hover,
+:root[data-theme="night"] .hover\:border-\[\#D97706\]\/50:hover,
+:root[data-theme="night"] .hover\:border-\[\#D97706\]\/40:hover,
+:root[data-theme="night"] .hover\:border-\[\#F59E0B\]\/70:hover,
+:root[data-theme="night"] .hover\:border-\[\#F59E0B\]\/50:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 0 12px rgba(255, 255, 255, 0.10);
+}
+
+/* 译文正文：夜间单独校准亮度（在全局亮度下调基础上略亮一档，保证长文阅读清晰） */
+:root[data-theme="night"] .translation-reading-body {
+  color: #E6E2DB;
+}
+
+:root[data-theme="night"] .translation-reading-body .markdown-body {
+  color: #E6E2DB;
+}
+
+:root[data-theme="night"] .translation-reading-body .markdown-body h1,
+:root[data-theme="night"] .translation-reading-body .markdown-body h2,
+:root[data-theme="night"] .translation-reading-body .markdown-body h3,
+:root[data-theme="night"] .translation-reading-body .markdown-body h4 {
+  color: #EDE9E2;
+}
+
+/* 实心琥珀元素（进度点 / 开关 / 状态标记）：低饱和陶土色 */
+:root[data-theme="night"] .bg-\[\#D97706\],
+:root[data-theme="night"] .bg-\[\#B45309\] {
+  background-color: var(--amber-accent);
+  color: #171411;
+}
+
+:root[data-theme="night"] .hover\:bg-\[\#B45309\]:hover,
+:root[data-theme="night"] .hover\:bg-\[\#D97706\]:hover {
+  background-color: var(--amber-deep);
+  color: #171411;
+}
+
+/* 主按钮：半透明琉璃描边（卡片「继续阅读 / 开始阅读 / 打开阅读」及其他主按钮） */
+:root[data-theme="night"] button.bg-\[\#D97706\],
+:root[data-theme="night"] button.bg-\[\#B45309\],
+:root[data-theme="night"] button.glass-cta {
+  background-color: rgba(212, 154, 106, 0.16);
+  color: #F5D8B8;
+  border: 1px solid rgba(212, 154, 106, 0.36);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-theme="night"] button.bg-\[\#D97706\]:hover:not(:disabled),
+:root[data-theme="night"] button.hover\:bg-\[\#B45309\]:hover:not(:disabled),
+:root[data-theme="night"] button.glass-cta:hover:not(:disabled) {
+  background-color: rgba(212, 154, 106, 0.28);
+  color: #FCE6CE;
+  border-color: rgba(212, 154, 106, 0.50);
+}
+
+/* 顶部「上传 PDF」：保留半透明陶土按钮（略实但仍通透） */
+:root[data-theme="night"] button.night-solid-amber {
+  background-color: rgba(212, 154, 106, 0.85);
+  background-image: linear-gradient(135deg, rgba(212, 154, 106, 0.92), rgba(196, 132, 82, 0.82));
+  color: #171411;
+  border: 1px solid rgba(236, 200, 166, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="night"] button.night-solid-amber:hover:not(:disabled) {
+  background-color: rgba(212, 154, 106, 0.95);
+  background-image: linear-gradient(135deg, rgba(212, 154, 106, 0.98), rgba(204, 142, 92, 0.92));
+  color: #171411;
+}
+
+/* 进度条：填充青绿 → 琥珀柔和渐变 */
+:root[data-theme="night"] .h-full.rounded-full.bg-\[\#D97706\],
+:root[data-theme="night"] .h-full.rounded-full.bg-gradient-to-r.from-\[\#D97706\],
+:root[data-theme="night"] .h-full.bg-\[\#F59E0B\],
+:root[data-theme="night"] .h-full.bg-\[\#B45309\] {
+  background-color: transparent;
+  background-image: linear-gradient(90deg, #7EC8C4, #D49A6A);
+}
+
+/* 次级橙点与渐变残余：压到低饱和陶土色阶 */
+:root[data-theme="night"] .from-\[\#D97706\] {
+  --tw-gradient-from: var(--amber-accent);
+}
+
+:root[data-theme="night"] .to-\[\#F59E0B\] {
+  --tw-gradient-to: #E4B78C;
+}
+
+:root[data-theme="night"] .bg-\[\#F59E0B\] {
+  background-color: #C9906A;
+}
+
+:root[data-theme="night"] .bg-\[\#F59E0B\]\/45 {
+  background-color: rgba(212, 154, 106, 0.45);
+}
+
+/* 选中态 / 标签 / 计数徽章：杏花青玻璃 */
+:root[data-theme="night"] .ios-segment-active {
+  background-color: rgba(126, 200, 196, 0.16);
+  color: #F0FBFA;
+  box-shadow: inset 0 0 0 1px rgba(126, 200, 196, 0.24), 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="night"] .ios-segment-active .bg-\[\#FEF3C7\] {
+  background-color: rgba(126, 200, 196, 0.20);
+}
+
+:root[data-theme="night"] .ios-segment-active .text-\[\#B45309\],
+:root[data-theme="night"] .ios-segment-active .text-\[\#92400E\] {
+  color: #DCF5F2;
+}
+
+/* 交互型选中项 / 标签芯片（原琥珀底 + 暖色字组合）
+   注：静态的琥珀玻璃提示卡片与图标仍沿用 --amber-tint-* 陶土色，
+   仅按钮、role=button 选中项与徽章标签改为杏花青玻璃 */
+:root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\],
+:root[data-theme="night"] button.bg-\[\#FEF3C7\].text-\[\#92400E\],
+:root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#B45309\],
+:root[data-theme="night"] button.bg-\[\#FEF3C7\].text-\[\#B45309\],
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\],
+:root[data-theme="night"] span.bg-\[\#FFFBEB\].text-\[\#B45309\],
+:root[data-theme="night"] span.bg-\[\#FEF3C7\].text-\[\#92400E\],
+:root[data-theme="night"] span.bg-\[\#FEF3C7\].text-\[\#B45309\] {
+  background-color: rgba(126, 200, 196, 0.14);
+  border-color: rgba(126, 200, 196, 0.35);
+  color: #DCF5F2;
+}
+
+:root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\] .text-\[\#B45309\],
+:root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\] .text-\[\#92400E\],
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .text-\[\#B45309\],
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .text-\[\#92400E\],
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .text-\[\#B45309\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .text-\[\#92400E\] {
+  color: #DCF5F2;
+}
+
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\] {
+  background-color: rgba(126, 200, 196, 0.18);
+}
+
+:root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] > .bg-\[\#D97706\],
+:root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] > .bg-\[\#D97706\],
+:root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\] .bg-\[\#D97706\] {
+  background-color: #7EC8C4;
+}
+
+/* 链接与文本强调 */
+:root[data-theme="night"] .hover\:underline.text-\[\#D97706\],
+:root[data-theme="night"] .hover\:underline.text-\[\#B45309\],
+:root[data-theme="night"] .markdown-body a {
+  color: var(--info-accent);
+}
+
+/* Markdown 代码块 / 表格 / 引用：烟熏玻璃 */
+:root[data-theme="night"] .markdown-body pre {
+  background-color: rgba(15, 19, 20, 0.42);
+  border-color: rgba(216, 203, 184, 0.12);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+:root[data-theme="night"] .markdown-body code {
+  background-color: rgba(216, 203, 184, 0.10);
+}
+
+:root[data-theme="night"] .markdown-body th {
+  background-color: rgba(216, 203, 184, 0.06);
+}
+
+:root[data-theme="night"] .markdown-body blockquote {
+  background-color: rgba(216, 203, 184, 0.055);
+}
+
+/* 滚动条 */
+:root[data-theme="night"] * {
+  scrollbar-color: rgba(216, 203, 184, 0.26) transparent;
+}
+
+:root[data-theme="night"] *::-webkit-scrollbar-thumb {
+  background-color: rgba(216, 203, 184, 0.24);
+}
+
+:root[data-theme="night"] *::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(216, 203, 184, 0.40);
+}
+
+.pdf-highlight-group {
   mix-blend-mode: multiply;
+  isolation: isolate;
 }
 
 /* Soft warm paper gradient backdrop for centered auth screen */
@@ -739,10 +1115,8 @@
 }
 
 :root[data-theme="night"] .paper-dot-bg {
-  background-image:
-    radial-gradient(circle at 18% 12%, rgba(245, 158, 11, 0.10), transparent 45%),
-    radial-gradient(circle at 82% 88%, rgba(96, 165, 250, 0.08), transparent 45%),
-    radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-image: none;
+  background-color: transparent;
 }
 
 /* Refined thin scrollbars across all three panes */
@@ -936,19 +1310,19 @@
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system {
-  color: #6EE7B7;
+  color: #BDEBE7;
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system h1,
 :root[data-theme="night"] .markdown-body.markdown-body-system h2,
 :root[data-theme="night"] .markdown-body.markdown-body-system h3,
 :root[data-theme="night"] .markdown-body.markdown-body-system h4 {
-  color: #A7F3D0;
+  color: #D8F4F1;
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system code {
-  background-color: rgba(16, 185, 129, 0.16);
-  color: #A7F3D0;
+  background-color: rgba(126, 200, 196, 0.12);
+  color: #D8F4F1;
 }
 
 .markdown-body > *:first-child {
@@ -1067,9 +1441,9 @@
 }
 
 :root[data-theme="night"] .cite-chip {
-  background-color: rgba(217, 119, 6, 0.22);
-  border-color: rgba(245, 158, 11, 0.42);
-  color: #FCD34D;
+  background-color: rgba(126, 200, 196, 0.14);
+  border-color: rgba(126, 200, 196, 0.35);
+  color: #D6F1EE;
 }
 
 .cite-chip:hover {
@@ -1078,8 +1452,9 @@
 }
 
 :root[data-theme="night"] .cite-chip:hover {
-  background-color: rgba(245, 158, 11, 0.32);
-  border-color: rgba(245, 158, 11, 0.55);
+  background-color: rgba(126, 200, 196, 0.24);
+  border-color: rgba(126, 200, 196, 0.55);
+  color: #F0FBFA;
 }
 
 .cite-chip:active {

@@ -261,10 +261,12 @@ export function LibraryPage() {
           <button
             type="button"
             onClick={() => setUploadOpen(true)}
-            className="ios-press h-8.5 px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="上传 PDF"
+            aria-label="上传 PDF"
+            className="ios-press night-solid-amber h-8.5 w-8.5 min-[420px]:w-auto min-[420px]:px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] text-white text-[12.5px] font-medium whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
           >
-            <FileUp className="w-3.5 h-3.5" />
-            <span>上传 PDF</span>
+            <FileUp className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden min-[420px]:inline">上传 PDF</span>
           </button>
         }
       />

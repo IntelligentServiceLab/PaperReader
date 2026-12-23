@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useEffect,
   useRef,
@@ -8,10 +9,13 @@ import {
 } from 'react';
 import type { RenderTask } from 'pdfjs-dist';
 import { X } from 'lucide-react';
-import { getHighlightColorMeta } from '../../utils/highlights';
+import {
+  getHighlightColorMeta,
+  HIGHLIGHT_GROUP_OPACITY,
+} from '../../utils/highlights';
 import { bindTextLayerSelection } from '../../utils/pdfTextSelection';
 import { PageTextBoxLayer } from '../PageTextBoxLayer';
-import { bboxToStyle } from './geometry';
+import { bboxToStyle, normalizeHighlightRectsForRender } from './geometry';
 import { pdfjsLib } from './pdfjs';
 import { applySearchHighlightsToTextLayer } from './textLayerSearch';
 import type { DragRect, PageBoxProps, PageSize } from './types';
@@ -30,6 +34,7 @@ export const PdfPageView = memo(function PdfPageView({
   showAnnotations,
   annotations,
   highlights,
+  highlightStyle,
   focusedHighlightId,
   activeAnnotationId,
   pendingRegion,
@@ -327,23 +332,65 @@ export const PdfPageView = memo(function PdfPageView({
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* 0. Zotero-style 5-color highlights (stacked above canvas without isolation) */}
+      {/* 0. Zotero-style 5-color highlights (group-level opacity + multiply eliminates overlap bands) */}
       <div className="absolute inset-0 pointer-events-none">
         {pageTextHighlights.map((hl) => {
           const meta = getHighlightColorMeta(hl.color);
-          const fill = meta.fillLight;
           const isFocused = focusedHighlightId === hl.id;
-          return hl.rects.map((r, idx) => (
-            <div
-              key={`${hl.id}-${idx}`}
-              style={{
-                ...bboxToStyle(r),
-                backgroundColor: fill,
-                boxShadow: isFocused ? `0 0 0 2px ${meta.stripe}` : undefined,
-              }}
-              className="pdf-highlight-rect absolute rounded-[2px] transition-shadow"
-            />
-          ));
+          const renderRects = normalizeHighlightRectsForRender(hl.rects);
+          if (!renderRects.length) return null;
+
+          if (highlightStyle === 'underline') {
+            return (
+              <div key={hl.id} className="absolute inset-0 pointer-events-none">
+                {renderRects.map((r, idx) => (
+                  <div
+                    key={`${hl.id}-${idx}`}
+                    style={{
+                      ...bboxToStyle(r),
+                      borderBottom: `${isFocused ? 3 : 2}px solid ${meta.stripe}`,
+                      backgroundColor: isFocused ? meta.fillLight : 'transparent',
+                    }}
+                    className="absolute rounded-[1px] transition-colors"
+                  />
+                ))}
+              </div>
+            );
+          }
+
+          return (
+            <Fragment key={hl.id}>
+              <div
+                style={{ opacity: HIGHLIGHT_GROUP_OPACITY }}
+                className="pdf-highlight-group absolute inset-0 pointer-events-none"
+              >
+                {renderRects.map((r, idx) => (
+                  <div
+                    key={`${hl.id}-${idx}`}
+                    style={{
+                      ...bboxToStyle(r),
+                      backgroundColor: meta.solidFill,
+                    }}
+                    className="absolute rounded-[2px]"
+                  />
+                ))}
+              </div>
+              {isFocused && (
+                <div className="absolute inset-0 pointer-events-none">
+                  {renderRects.map((r, idx) => (
+                    <div
+                      key={`${hl.id}-focus-${idx}`}
+                      style={{
+                        ...bboxToStyle(r),
+                        boxShadow: `0 0 0 2px ${meta.stripe}`,
+                      }}
+                      className="absolute rounded-[2px]"
+                    />
+                  ))}
+                </div>
+              )}
+            </Fragment>
+          );
         })}
       </div>
 

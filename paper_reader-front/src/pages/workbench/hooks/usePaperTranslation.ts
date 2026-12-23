@@ -121,9 +121,9 @@ export function usePaperTranslation({
     [totalPagesRef]
   );
 
-  // Load persisted translation immediately when entering translation view or switching papers
+  // Load persisted MinerU layout & translation cache when paper is ready (read-only snapshot; enables equation bbox filtering in reading mode too)
   useEffect(() => {
-    if (!activePaperId || activeParseStatus !== 'READY' || translationViewMode === 'off') {
+    if (!activePaperId || activeParseStatus !== 'READY') {
       return;
     }
     if (translationLoadedForPaperId === activePaperId) {
@@ -142,7 +142,7 @@ export function usePaperTranslation({
         if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
         setTranslation(res);
         setTranslationLoadedForPaperId(targetPaperId);
-        if (currentPageRef.current > 1) {
+            if (currentPageRef.current > 1) {
           window.requestAnimationFrame(() => {
             translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
           });
@@ -165,7 +165,6 @@ export function usePaperTranslation({
   }, [
     activePaperId,
     activeParseStatus,
-    translationViewMode,
     translationLoadedForPaperId,
     activePaperIdRef,
     currentPageRef,

@@ -39,51 +39,57 @@ export function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<PublicOnlyLogin />} />
-          <Route
-            path="/library"
-            element={
-              <RequireAuth>
-                <LibraryPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/groups"
-            element={
-              <RequireAuth>
-                <GroupsPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/groups/:groupId"
-            element={
-              <RequireAuth>
-                <GroupDetailPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/reader/:paperId"
-            element={
-              <RequireAuth>
-                <WorkbenchPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/reader"
-            element={
-              <RequireAuth>
-                <WorkbenchPage />
-              </RequireAuth>
-            }
-          />
-          <Route path="/" element={<Navigate to="/library" replace />} />
-          <Route path="*" element={<Navigate to="/library" replace />} />
-        </Routes>
+        {/* 夜间主题专用背景层：梵高《杏花》柔光画作 + 径向暗角，置于内容层之下 */}
+        <div className="night-backdrop" aria-hidden="true">
+          <img src="/almond-blossom.jpg" alt="" draggable={false} />
+        </div>
+        <div className="app-content-layer">
+          <Routes>
+            <Route path="/login" element={<PublicOnlyLogin />} />
+            <Route
+              path="/library"
+              element={
+                <RequireAuth>
+                  <LibraryPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/groups"
+              element={
+                <RequireAuth>
+                  <GroupsPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/groups/:groupId"
+              element={
+                <RequireAuth>
+                  <GroupDetailPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/reader/:paperId"
+              element={
+                <RequireAuth>
+                  <WorkbenchPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/reader"
+              element={
+                <RequireAuth>
+                  <WorkbenchPage />
+                </RequireAuth>
+              }
+            />
+            <Route path="/" element={<Navigate to="/library" replace />} />
+            <Route path="*" element={<Navigate to="/library" replace />} />
+          </Routes>
+        </div>
       </BrowserRouter>
     </AuthProvider>
   );

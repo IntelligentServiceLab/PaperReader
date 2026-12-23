@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
+import { useMemo, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { Sparkles } from 'lucide-react';
 import { PaneEdgeHandle } from '../../components/PaneEdgeHandle';
@@ -10,6 +10,7 @@ import { PdfWorkspace, type PdfWorkspaceHandle, type PdfWorkspaceProps } from '.
 import type {
   AiConfigStatus,
   AnnotationItem,
+  BBox,
   CitationHighlight,
   PaperStatusResponse,
   PaperTranslationState,
@@ -214,6 +215,34 @@ export function WorkbenchCenterPane({
   onRightHandleMouseEnter,
   onRightHandleMouseLeave,
 }: WorkbenchCenterPaneProps) {
+  const { equationBBoxesByPage, textBBoxesByPage } = useMemo(() => {
+    const eqMap: Record<number, BBox[]> = {};
+    const txtMap: Record<number, BBox[]> = {};
+    if (!translation?.pages?.length) {
+      return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap };
+    }
+    for (const page of translation.pages) {
+      const eqBoxes: BBox[] = [];
+      const txtBoxes: BBox[] = [];
+      for (const block of page.blocks ?? []) {
+        if (!Array.isArray(block.bbox) || block.bbox.length < 4) continue;
+        const type = String(block.block_type ?? '').toLowerCase();
+        if (type === 'equation' || type === 'formula' || type === 'interline_equation') {
+          eqBoxes.push(block.bbox);
+        } else if (type === 'text' || type === 'title' || type === 'ref_text') {
+          txtBoxes.push(block.bbox);
+        }
+      }
+      if (eqBoxes.length > 0) {
+        eqMap[page.pdf_page] = eqBoxes;
+      }
+      if (txtBoxes.length > 0) {
+        txtMap[page.pdf_page] = txtBoxes;
+      }
+    }
+    return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap };
+  }, [translation]);
+
   return (
     <div
       ref={centerSplitAreaRef}
@@ -252,6 +281,8 @@ export function WorkbenchCenterPane({
           showAnnotations={showAnnotations}
           annotations={annotations}
           highlights={highlights}
+          equationBBoxesByPage={equationBBoxesByPage}
+          textBBoxesByPage={textBBoxesByPage}
           activeHighlightId={activeHighlightId}
           activeAnnotationId={activeAnnotationId}
           pendingRegion={pendingRegion}

@@ -4,16 +4,18 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react';
-import type { CitationHighlight, PdfHighlightItem } from '../../types/workbench';
+import type { BBox, CitationHighlight, PdfHighlightItem } from '../../types/workbench';
 import { mergeBBoxes } from '../../utils/highlights';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
-import { extractNormalizedLineRects } from './geometry';
+import { extractNormalizedLineRects, filterOutEquationRects } from './geometry';
 import type { HighlightEditState, TextSelectionState } from './types';
 
 interface UsePdfSelectionInteractionOptions {
   containerRef: RefObject<HTMLElement | null>;
   scrollRef: RefObject<HTMLDivElement | null>;
   highlights: PdfHighlightItem[];
+  equationBBoxesByPage?: Record<number, BBox[]>;
+  textBBoxesByPage?: Record<number, BBox[]>;
   selectMode: boolean;
   textBoxMode: boolean;
   activeHighlightId: number | null;
@@ -28,6 +30,8 @@ export function usePdfSelectionInteraction({
   containerRef,
   scrollRef,
   highlights,
+  equationBBoxesByPage,
+  textBBoxesByPage,
   selectMode,
   textBoxMode,
   activeHighlightId,
@@ -181,6 +185,11 @@ export function usePdfSelectionInteraction({
       return;
     }
 
+    const highlightRects = filterOutEquationRects(
+      rects,
+      equationBBoxesByPage?.[pageNum],
+      textBBoxesByPage?.[pageNum]
+    );
     const mergedBBox = mergeBBoxes(rects);
     const [x0, y0, x1, y1] = mergedBBox;
 
@@ -207,6 +216,7 @@ export function usePdfSelectionInteraction({
         selected_text: selectedText,
       },
       rects,
+      highlightRects,
       left: clampedLeft,
       top: placeBelow ? bottomRel : topRel,
       placeBelow,

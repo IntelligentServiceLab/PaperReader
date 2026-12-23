@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Check, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Highlighter, Sparkles, Trash2, Underline, X } from 'lucide-react';
 import type { HighlightColor, PdfHighlightItem } from '../types/workbench';
-import { HIGHLIGHT_COLORS } from '../utils/highlights';
+import {
+  HIGHLIGHT_COLORS,
+  type HighlightDisplayStyle,
+} from '../utils/highlights';
 
 interface HighlightEditPopoverProps {
   highlight: PdfHighlightItem;
   left: number;
   top: number;
   placeBelow?: boolean;
+  highlightStyle: HighlightDisplayStyle;
+  onToggleHighlightStyle: () => void;
   onChangeColor: (id: number, color: HighlightColor) => Promise<void>;
   onSaveComment: (id: number, comment: string) => Promise<void>;
   onAskAi: (highlight: PdfHighlightItem) => void;
@@ -20,6 +25,8 @@ export function HighlightEditPopover({
   left,
   top,
   placeBelow = false,
+  highlightStyle,
+  onToggleHighlightStyle,
   onChangeColor,
   onSaveComment,
   onAskAi,
@@ -55,7 +62,7 @@ export function HighlightEditPopover({
       }}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className="ios-modal-enter absolute z-30 w-[290px] p-3 rounded-[18px] bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_14px_34px_rgba(0,0,0,0.32)] border border-white/15"
+      className="ios-modal-enter absolute z-30 w-[312px] p-3 rounded-[18px] bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_14px_34px_rgba(0,0,0,0.32)] border border-white/15"
     >
       {/* Top row: 5 colors + actions */}
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
@@ -81,6 +88,32 @@ export function HighlightEditPopover({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onToggleHighlightStyle}
+            title={
+              highlightStyle === 'fill'
+                ? '当前：荧光色块（点击切换彩色下划线）'
+                : '当前：彩色下划线（点击切换荧光色块）'
+            }
+            aria-label={
+              highlightStyle === 'fill'
+                ? '切换高亮风格为彩色下划线'
+                : '切换高亮风格为荧光色块'
+            }
+            aria-pressed={highlightStyle === 'underline'}
+            className={`ios-press h-6.5 w-6.5 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors ${
+              highlightStyle === 'underline'
+                ? 'bg-white/20 text-[#FDE047]'
+                : 'text-white/70 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            {highlightStyle === 'underline' ? (
+              <Underline className="w-3.5 h-3.5" />
+            ) : (
+              <Highlighter className="w-3.5 h-3.5" />
+            )}
+          </button>
           <button
             type="button"
             onClick={() => onAskAi(highlight)}

@@ -11,6 +11,7 @@ import type {
   ViewportAnchor,
 } from '../../types/workbench';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
+import type { HighlightDisplayStyle } from '../../utils/highlights';
 
 export type ScrollAlign = 'center' | 'top';
 
@@ -35,6 +36,8 @@ export interface PdfWorkspaceProps {
   showAnnotations: boolean;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
+  equationBBoxesByPage?: Record<number, BBox[]>;
+  textBBoxesByPage?: Record<number, BBox[]>;
   activeHighlightId?: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
@@ -104,6 +107,7 @@ export interface PageBoxProps {
   showAnnotations: boolean;
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
+  highlightStyle: HighlightDisplayStyle;
   focusedHighlightId: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
@@ -157,6 +161,8 @@ export interface DragRect {
 export interface TextSelectionState {
   region: PendingRegion;
   rects: BBox[];
+  /** 已剔除独立公式块 bbox 后的可高亮矩形；为空时表示纯公式选区。 */
+  highlightRects: BBox[];
   left: number;
   top: number;
   placeBelow: boolean;

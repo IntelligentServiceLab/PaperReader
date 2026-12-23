@@ -2,9 +2,14 @@
  * PDF 阅读区入口组件：组合 ./pdf-workspace 下的页面渲染、文档加载、缩放、搜索、滚动追踪与选区交互模块，
  * 对外保持 PdfWorkspaceHandle 命令式句柄与原有 Props 契约。
  */
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { BookOpen, FileUp, SquareDashedMousePointer, Type, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
+import {
+  readStoredHighlightStyle,
+  saveStoredHighlightStyle,
+  type HighlightDisplayStyle,
+} from '../utils/highlights';
 import { HighlightEditPopover } from './HighlightEditPopover';
 import { PdfSearchBar } from './PdfSearchBar';
 import { TextSelectionPopover } from './TextSelectionPopover';
@@ -37,6 +42,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     showAnnotations,
     annotations,
     highlights,
+    equationBBoxesByPage,
+    textBBoxesByPage,
     activeHighlightId = null,
     activeAnnotationId,
     pendingRegion,
@@ -76,6 +83,16 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const devicePixelRatio = useDevicePixelRatio(260);
+  const [highlightStyle, setHighlightStyle] = useState<HighlightDisplayStyle>(() =>
+    readStoredHighlightStyle()
+  );
+  const handleToggleHighlightStyle = useCallback(() => {
+    setHighlightStyle((prev) => {
+      const next: HighlightDisplayStyle = prev === 'fill' ? 'underline' : 'fill';
+      saveStoredHighlightStyle(next);
+      return next;
+    });
+  }, []);
 
   const { pdfDoc, loading, error, defaultBaseSize, getCachedTextContent } = usePdfDocument({
     paperId,
@@ -153,6 +170,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     containerRef,
     scrollRef,
     highlights,
+    equationBBoxesByPage,
+    textBBoxesByPage,
     selectMode,
     textBoxMode,
     activeHighlightId,
@@ -305,12 +324,16 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           top={textSelection.top}
           placeBelow={textSelection.placeBelow}
           selectedText={textSelection.region.selected_text ?? ''}
+          canHighlight={textSelection.highlightRects.length > 0}
+          highlightStyle={highlightStyle}
+          onToggleHighlightStyle={handleToggleHighlightStyle}
           onHighlight={(color) => {
             const sel = textSelection;
             clearNativeSelection();
+            if (!sel.highlightRects.length) return;
             void onCreateHighlight({
               pdf_page: sel.region.pdf_page,
-              rects: sel.rects,
+              rects: sel.highlightRects,
               color,
               selected_text: sel.region.selected_text ?? '',
             });
@@ -336,6 +359,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           left={editingHighlight.left}
           top={editingHighlight.top}
           placeBelow={editingHighlight.placeBelow}
+          highlightStyle={highlightStyle}
+          onToggleHighlightStyle={handleToggleHighlightStyle}
           onChangeColor={(id, color) => onUpdateHighlight(id, { color })}
           onSaveComment={(id, comment) => onUpdateHighlight(id, { comment })}
           onAskAi={(hl) => {
@@ -433,6 +458,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               showAnnotations={showAnnotations}
               annotations={annotations}
               highlights={highlights}
+              highlightStyle={highlightStyle}
               focusedHighlightId={focusedHighlightId}
               activeAnnotationId={activeAnnotationId}
               pendingRegion={pendingRegion}

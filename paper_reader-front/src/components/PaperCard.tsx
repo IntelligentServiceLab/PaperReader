@@ -283,7 +283,7 @@ export function PaperCard({
                 e.stopPropagation();
                 if (canOpenReader) onOpenReader(paper.paper_id);
               }}
-              className="ios-press h-8 px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0 shadow-xs"
+              className="ios-press glass-cta h-8 px-3.5 rounded-full bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0 shadow-xs"
             >
               <span>
                 {isProcessing
