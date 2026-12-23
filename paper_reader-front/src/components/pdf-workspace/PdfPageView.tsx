@@ -121,7 +121,8 @@ export const PdfPageView = memo(function PdfPageView({
           const pixelCap = Math.sqrt(
             MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
           );
-          const outputScale = Math.max(1, Math.min(rawDpr, pixelCap));
+          // Strictly enforce MAX_CANVAS_PIXELS even on oversized pages or high zoom so canvases never OOM or turn blank
+          const outputScale = Math.min(rawDpr, pixelCap);
           const backingW = Math.max(1, Math.round(viewport.width * outputScale));
           const backingH = Math.max(1, Math.round(viewport.height * outputScale));
 
@@ -331,7 +332,7 @@ export const PdfPageView = memo(function PdfPageView({
       ref={(node) => onPageMeasured(pageNum, node)}
       data-page={pageNum}
       style={{ width, height, backgroundColor: 'var(--pdf-page-bg)' }}
-      className="relative border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
+      className="relative mx-auto border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
 

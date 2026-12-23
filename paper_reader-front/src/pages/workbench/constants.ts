@@ -11,5 +11,9 @@ export const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
 // 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手
 export const EDGE_HOVER_PX = 32;
 export const TRANSLATION_LANG = 'zh-CN';
-export const ZOOM_STEPS = [0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0];
+export const MIN_ZOOM_SCALE = 0.5;
+export const MAX_ZOOM_SCALE = 5.0;
+export const ZOOM_STEPS = [
+  0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0,
+];
 export const ENABLE_PPT_STUDIO = false;

@@ -26,6 +26,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { MAX_ZOOM_SCALE } from '../pages/workbench/constants';
 import type {
   PaperItem,
   ReaderTheme,
@@ -33,7 +34,7 @@ import type {
   UserProfile,
 } from '../types/workbench';
 
-const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] as const;
+const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0] as const;
 
 const TRANSLATION_VIEW_OPTIONS: ReadonlyArray<{
   key: TranslationViewMode;
@@ -372,7 +373,7 @@ export function TopToolbar({
               aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
               aria-haspopup="menu"
               aria-expanded={zoomMenuOpen}
-              className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[54px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+              className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
             >
               <span>{Math.round(scale * 100)}%</span>
               <ChevronDown className="w-3 h-3 opacity-60" />
@@ -427,7 +428,7 @@ export function TopToolbar({
           <button
             type="button"
             onClick={onZoomIn}
-            disabled={scale >= 4.0}
+            disabled={scale >= MAX_ZOOM_SCALE}
             title="放大 (Ctrl+=)"
             aria-label="放大页面"
             className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"

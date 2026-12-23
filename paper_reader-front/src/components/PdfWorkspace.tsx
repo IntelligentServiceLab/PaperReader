@@ -76,6 +76,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onExitTextBoxMode,
     onZoomIn,
     onZoomOut,
+    onSetScale,
     onOpenAnnotation,
   },
   ref
@@ -112,6 +113,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
 
   const { renderScale, computeFitWidthScale } = usePdfScale({
     scrollRef,
+    pageNodesRef,
     pdfDoc,
     scale,
     fitWidthMode,
@@ -119,6 +121,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onAutoFitScale,
     onZoomIn,
     onZoomOut,
+    onSetScale,
   });
 
   const {
@@ -408,15 +411,15 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           setSelectedTextBoxId(null);
         }}
         onMouseUp={handleTextMouseUp}
-        className="flex-1 overflow-y-auto overflow-x-auto px-2.5 sm:px-3.5 py-4 pb-14 flex flex-col items-center gap-5"
+        className="flex-1 overflow-y-auto overflow-x-auto px-2.5 sm:px-3.5 py-4 pb-14 flex flex-col gap-5"
       >
         {!paperId ? (
           hasPapers ? (
-            <div className="ios-card mt-24 px-6 py-4 text-center text-[13px] text-[#57606A]">
+            <div className="ios-card mx-auto mt-24 px-6 py-4 text-center text-[13px] text-[#57606A]">
               请从左上角选择一篇论文，或点击「上传 PDF」添加新论文
             </div>
           ) : (
-            <div className="ios-card mt-20 w-full max-w-[420px] p-7 text-center space-y-4">
+            <div className="ios-card mx-auto mt-20 w-full max-w-[420px] p-7 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] mx-auto">
                 <BookOpen className="w-6 h-6" />
               </div>
@@ -441,7 +444,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
         ) : loading ? (
           <PdfLoadingSkeleton />
         ) : error ? (
-          <div className="mt-24 px-4 py-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[13px]">
+          <div className="mx-auto mt-24 px-4 py-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[13px]">
             PDF 加载失败：{error}
           </div>
         ) : pdfDoc ? (

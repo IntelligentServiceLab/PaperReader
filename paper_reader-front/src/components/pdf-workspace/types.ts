@@ -91,6 +91,7 @@ export interface PdfWorkspaceProps {
   onExitTextBoxMode: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  onSetScale?: (nextScale: number) => void;
   onOpenAnnotation: (annotationId: string) => void;
 }
 

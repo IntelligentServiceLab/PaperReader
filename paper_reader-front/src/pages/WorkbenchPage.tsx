@@ -11,7 +11,7 @@ import { RightChatPanel } from '../components/RightChatPanel';
 import { TopToolbar } from '../components/TopToolbar';
 import { useAuth } from '../context/AuthContext';
 import type { TocItem } from '../types/workbench';
-import { ENABLE_PPT_STUDIO } from './workbench/constants';
+import { ENABLE_PPT_STUDIO, MAX_ZOOM_SCALE, MIN_ZOOM_SCALE } from './workbench/constants';
 import { computeEffectiveSidebarWidths } from './workbench/helpers';
 import { usePaperConversation } from './workbench/hooks/usePaperConversation';
 import { usePaperIngestPolling } from './workbench/hooks/usePaperIngestPolling';
@@ -190,6 +190,16 @@ export function WorkbenchPage() {
     handleFitWidth: viewer.handleFitWidth,
   });
 
+  const setZoomMode = viewer.setZoomMode;
+  const setScale = viewer.setScale;
+  const handleSetScale = useCallback(
+    (nextScale: number) => {
+      setZoomMode('manual');
+      setScale(Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, nextScale)));
+    },
+    [setZoomMode, setScale]
+  );
+
   const handleDeleteAnnotation = async (annotationId: string) => {
     if (conversation.busy) return;
     const wasActive = await notes.deleteAnnotation(annotationId);
@@ -224,10 +234,7 @@ export function WorkbenchPage() {
         isFitWidth={viewer.zoomMode === 'fit-width'}
         onZoomOut={viewer.handleZoomOut}
         onZoomIn={viewer.handleZoomIn}
-        onSetScale={(nextScale) => {
-          viewer.setZoomMode('manual');
-          viewer.setScale(Math.max(0.5, Math.min(4.0, nextScale)));
-        }}
+        onSetScale={handleSetScale}
         onFitWidth={() => void viewer.handleFitWidth()}
         selectMode={viewer.selectMode}
         onToggleSelectMode={() => {
@@ -392,6 +399,7 @@ export function WorkbenchPage() {
           onExitTextBoxMode={() => viewer.setTextBoxMode(false)}
           onZoomIn={viewer.handleZoomIn}
           onZoomOut={viewer.handleZoomOut}
+          onSetScale={handleSetScale}
           onOpenAnnotation={(id) => void conversation.handleOpenAnnotation(id)}
           translationPaneRef={translationPaneRef}
           paperParseStatus={library.activeParseStatus}

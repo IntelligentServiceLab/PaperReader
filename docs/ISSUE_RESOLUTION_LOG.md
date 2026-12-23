@@ -6,7 +6,7 @@
 > - 严格区分**「已落地实现」**与**「拟定解决方案（尚未落地）」**，不混淆现状与规划。
 
 - **最后更新时间**：2026-12-23
-- **进度总览**：共 **32** 项 ｜ ✅ 已完成 **8** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **24** 项
+- **进度总览**：共 **32** 项 ｜ ✅ 已完成 **10** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **22** 项
 
 ---
 
@@ -20,8 +20,8 @@
 | **A4** | 交互优化 | 科研小组 | 共享论文仅支持单选，缺少多选与一键全选 | 无 | S | ✅ 已完成 |
 | **A5** | 体验 Bug | AI 标签 | AI 标签框遮挡正文无法二次划词或二次框选提问 | 无 | S | ✅ 已完成 |
 | **A6** | 交互优化 | 阅读器视图 | 缺少「无笔记纯净阅读」临时隐藏开关 | 无 | S | ✅ 已完成 |
-| **A7** | 交互优化 | PDF 缩放 | PDF 放大/缩小未跟随鼠标光标位置 | 与 A8 合并 | S | ⬜ 待排期 |
-| **A8** | 体验 Bug | PDF 缩放 | PDF 缩放时画面闪烁、抖动且不够丝滑 | 与 A7 合并 | S | ⬜ 待排期 |
+| **A7** | 交互优化 | PDF 缩放 | PDF 放大/缩小未跟随鼠标光标位置 | 与 A8 合并 | S | ✅ 已完成 |
+| **A8** | 体验 Bug | PDF 缩放 | PDF 缩放时画面闪烁、抖动且不够丝滑 | 与 A7 合并 | S | ✅ 已完成 |
 | **A9** | 体验 Bug | AI 配置/额度 | 预设模型版本异常与免费解析次数提示混淆 | 无 | S | ⬜ 待排期 |
 | **A10** | 交互优化 | 论文上传 | 拖拽/选择上传仅支持单篇，缺少多篇批量上传 | 无 | S | ⬜ 待排期 |
 | **A11** | 交互优化 | AI 提问 | AI 对话框不支持粘贴/上传截图提问 | 无 | M | ⬜ 待排期 |
@@ -226,21 +226,41 @@
 
 ---
 
-### A7 & A8. PDF 缩放未跟随鼠标位置 & 缩放时闪烁抖动不够丝滑（建议合并实现）
-- **状态**：⬜ 待排期
+### A7 & A8. PDF 缩放未跟随鼠标位置 & 缩放时闪烁抖动不够丝滑（已合并落地）
+- **状态**：✅ 已完成（2026-12-23，合并推进）
 - **所属模块**：`paper_reader-front`（PDF 缩放与视口控制）
 - **问题描述**：
   - **A7（优化）**：使用 `Ctrl/Cmd + 滚轮` 或触控板缩放 PDF 时，缩放中心固定在视口垂直中点且无水平补偿，未以鼠标光标所在位置为中心缩放；
   - **A8（Bug）**：连续放大/缩小时画面明显跳帧闪烁，且一格一格跳变不够丝滑。
-- **根因分析（已核查 `usePdfScale.ts`）**：
-  1. `usePdfScale.ts` 第 115–128 行在 `useEffect` 中用 `requestAnimationFrame` 延迟修改 `container.scrollTop`：浏览器先用旧 `scrollTop` 绘制新尺寸的 1 帧（画面猛跳），下一帧才被拉回，连续缩放即表现为剧烈闪烁；
+- **根因分析（已核查 `usePdfScale.ts` 与 `PdfWorkspace.tsx`）**：
+  1. `usePdfScale.ts` 原先在 `useEffect` 中用 `requestAnimationFrame` 延迟修改 `container.scrollTop`：浏览器先用旧 `scrollTop` 绘制新尺寸的 1 帧（画面猛跳），下一帧才被拉回，连续缩放即表现为剧烈闪烁；
   2. `onWheel` 未记录 `(clientX, clientY)`，仅按 `clientHeight * 0.5` 补偿垂直方向，无 `scrollLeft` 水平补偿，且按整容器高度乘以倍率会把固定页间距 `gap-5` 算进去导致越往后页漂移越明显；
-  3. `onWheel` 存在 `100ms` 硬节流（最高 10fps）+ 固定步进 `onZoomIn/onZoomOut`，触控板捏合与连续滚轮发涩。
-- **具体解决方式（拟定方案）**：
-  1. **根治闪烁**：将 `useEffect + requestAnimationFrame` 改为 **`useLayoutEffect` 同步修正 `scrollLeft` 与 `scrollTop`**，确保在浏览器绘制新尺寸前滚动条已就位；
-  2. **双轴鼠标锚定 + 消除 `gap` 误差**：`onWheel` 触发时记录鼠标相对视口坐标 `(pointerX, pointerY)` 以及光标下锚点页 DOM 的页内相对比例 `(relX, relY)`（工具栏按钮缩放降级为视口中心），新 `scale` 生效后反算精确的 `scrollLeft` 与 `scrollTop`；
-  3. **60fps 连续丝滑缩放**：去掉 `100ms` 硬节流，改为按帧（rAF）合并 `deltaY`，用指数连续缩放 `nextScale = clamp(scale * Math.exp(-deltaY * factor))` 驱动，同时保留现有两阶段渲染（缩放中 CSS 零成本缩放 Canvas，松手防抖 180–220ms 后离屏双缓冲高清重绘）。
-- **涉及文件**：`paper_reader-front/src/components/pdf-workspace/usePdfScale.ts`、`PdfWorkspace.tsx`、`WorkbenchPage.tsx`。
+  3. `onWheel` 存在 `100ms` 硬节流（最高 10fps）+ 固定步进 `onZoomIn/onZoomOut`，触控板捏合与连续滚轮发涩；
+  4. `PdfWorkspace.tsx` 滚动容器使用 `flex flex-col items-center` + `overflow-x-auto`，放大超出视口宽度时 Flex `items-center` 向负方向溢出导致左侧内容被裁切且左半边光标锚定失效。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **渲染管线同步（`useLayoutEffect` 消除闪烁与跳帧）**：
+     - **底层机制**：浏览器渲染一帧依次经历 `DOM/样式更新 → 布局（Layout）→ 绘制（Paint）→ 合成（Composite）`。`useEffect` 在 **Paint 之后**异步执行，叠加 `requestAnimationFrame` 会让新页面尺寸以旧 `scrollTop` 被真实绘制 1 帧，下一帧才被滚动条拉回，肉眼即表现为猛跳闪烁；而 `useLayoutEffect` 在 **DOM 提交与 Layout 完成之后、Paint 之前**同步执行。
+     - **工程效果**：在浏览器把新尺寸画上屏幕之前，`scrollLeft` 与 `scrollTop` 已精确就位，从渲染管线上彻底消除单帧错位与弹回抖动（与 `PdfPageView` 既有的离屏双缓冲 Canvas 配合，同时根治布局跳帧与栅格白屏两类闪烁）。
+     - **附加收益**：将缩放回调与最新 `scale` 的 ref 同步一并迁入 `useLayoutEffect`，避免在 render 阶段写 ref，符合 React Compiler 并发安全约定并消除了既有 `react(refs)` 警告。
+  2. **双轴页内归一化比例锚定（数学消除 `gap` 与多页累积漂移）**：
+     - **简化做法的缺陷**：直接用 `scrollTop * (nextScale / prevScale)` 默认容器高度与 `scale` 严格成正比，但多页列表中的固定像素 `gap-5`、顶部/底部 `padding` 并不随缩放变化，翻到后页时误差会随页码线性放大；同时忽略水平轴导致放大查看宽图/公式左半边或右半边时目标不断跑出视口。
+     - **核心原理**：在缩放提交前，采样目标点（滚轮/捏合取鼠标 `(clientX, clientY)`，工具栏按钮/快捷键取视口中心）所在页面（若落在页间隙中取纵向距离最近页），计算其在**该页自身矩形**内的归一化比例 `(relX, relY)` 与相对于滚动容器视口左上角的像素偏移 `(pointerX, pointerY)`。由于页内比例与缩放倍率及页间距完全无关，新 `scale` 生效后通过 `getBoundingClientRect()` 差值叠加 `scrollLeft/scrollTop`（避免 `offsetLeft/offsetTop` 受 `offsetParent` 影响），在任何 `padding`、边框、`mx-auto` 布局下都满足数学恒等精确还原，并同步支持水平/垂直双轴锚定。
+     - **非滚轮缩放一致性**：通过被动 `scroll` 监听轻量维护最新视口中心锚点（零 React 重渲染），并在每次 `useLayoutEffect` 还原后刷新锚点且对中心锚点按最新 `clientWidth/clientHeight` 重算偏移，保证工具栏 `+`/`-`、预设比例、`Ctrl+0` 与侧栏拖拽后的连续缩放同样零 `gap` 误差、零闪烁；首次尚未采样到页面节点时则以同步双轴比例公式兜底。
+  3. **rAF 帧合并 + 指数连续缩放（60fps 丝滑手感与两阶段栅格解耦）**：
+     - **为什么用指数缩放而非固定步进/线性加减**：人眼对缩放比例的感知是对数/乘性的（从 100% 到 120% 与从 200% 到 240% 主观幅度一致）。使用 `scale * exp(-deltaY * k)` 天然满足**乘性对称**——放大再等量缩小精确回到原倍率，且灵敏度在 50%–500% 全区间一致。
+     - **帧合并与输入归一化**：移除 `100ms` 硬节流（最高 10fps），在 `{ passive: false }` 的 `wheel` 监听中立即 `preventDefault()` 拦截浏览器原生整页缩放，将不同 `deltaMode`（像素/行/页）统一归一化到像素并限幅单次异常脉冲（防高惯性甩动暴跳），同一屏幕刷新周期内的多条事件累加到 `pendingDeltaY`，在单个 `requestAnimationFrame` 回调里合并计算并仅提交 1 次状态更新。这样鼠标滚轮每格约 `1.20x`（灵敏度 `0.0018`），触控板双指捏合的高频微小增量则自然呈现出 60fps 细腻连续变化。
+     - **两阶段渲染防抖微调**：连续缩放期间 `PdfPageView` 的 `textLayer` 与容器尺寸由纯 CSS 与 `--total-scale-factor` 驱动、零 Canvas 重绘；停手防抖从 `260ms` 收敛至 `200ms`，随后由离屏双缓冲 Canvas 无感替换高清栅格，在 60fps 流畅度与松手后文字锐化速度之间取得平衡。
+  4. **Flex 安全居中（修复放大超宽时的左侧负向溢出截断）**：
+     - **底层机制**：CSS Flexbox 规范中，`flex-col + items-center` 会强制把比容器更宽的子项向**左右两侧对称溢出**，而滚动容器无法向负坐标滚动（`scrollLeft < 0` 不可达），导致左半页被永久裁切、左侧光标锚定失效。
+     - **工程解法**：移除滚动容器上的 `items-center`，改为给页面节点 `[data-page]` 与空态/加载/报错卡片各自添加 `mx-auto`。利用 CSS 自动外边距规则：子项窄于视口时 `auto` 均分实现居中；子项宽于视口时 `auto` 自动坍缩为 `0` 并紧贴左边界，左右双向滚动条与左半边光标锚定完全恢复完整。
+  5. **缩放上限收敛至 `500%` 与 Canvas 像素安全护栏**：
+     - **数学边界与工程取舍**：标准 A4（`595 × 842 pt`）/ US Letter（`612 × 792 pt`）页面在 `16M` 像素全页 Canvas 上限下，维持 `≥ 1:1` 原生清晰度的临界倍率约为 `565%–574%`；超过该倍率后会因像素拉伸开始发虚。最终将手动缩放范围统一收口为 `MIN_ZOOM_SCALE = 0.5` / `MAX_ZOOM_SCALE = 5.0`（与 Chrome/Edge 内置 PDF 阅读器一致，自适应宽度保留 `4.0` 上限防大屏误跳），确保每一档缩放都保持 `≥ 1.13x` 的真清晰观感。
+     - **纵深防御**：同时移除 `PdfPageView.tsx` 中 `outputScale = Math.max(1, Math.min(rawDpr, pixelCap))` 的 `1x` 强下限，严格执行 `Math.min(rawDpr, pixelCap)`，防止超大尺寸 PDF（如宽幅海报/幻灯片）突破 `16M` 像素上限触发显存暴涨或白屏。
+- **涉及文件**：`paper_reader-front/src/components/pdf-workspace/usePdfScale.ts`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/pdf-workspace/PdfPageView.tsx`、`paper_reader-front/src/components/pdf-workspace/PdfLoadingSkeleton.tsx`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/components/TopToolbar.tsx`、`paper_reader-front/src/pages/workbench/constants.ts`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
+- **验证结果**：
+  - `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 2.93s`）；
+  - `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，较改动前 30 条减少 4 条 `usePdfScale.ts` 存量 `react(refs)` 警告，无新增警告）；
+  - 已确认 `ENABLE_PPT_STUDIO = false` 未改动、`deepagents_lab/` 无变动；待用户按交接清单在页面手工复测光标双轴锚定、300% 左右完整可滚、连续滚轮/触控板捏合 60fps 零闪烁手感及与划词/A5/A6/A2/双栏翻译的兼容性。
 
 ---
 

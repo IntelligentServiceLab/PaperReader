@@ -78,6 +78,7 @@ interface WorkbenchCenterPaneProps {
   onExitTextBoxMode: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
+  onSetScale?: (nextScale: number) => void;
   onOpenAnnotation: (annotationId: string) => void;
 
   translationPaneRef: RefObject<PaperTranslationPaneHandle | null>;
@@ -176,6 +177,7 @@ export function WorkbenchCenterPane({
   onExitTextBoxMode,
   onZoomIn,
   onZoomOut,
+  onSetScale,
   onOpenAnnotation,
   translationPaneRef,
   paperParseStatus,
@@ -314,6 +316,7 @@ export function WorkbenchCenterPane({
           onExitTextBoxMode={onExitTextBoxMode}
           onZoomIn={onZoomIn}
           onZoomOut={onZoomOut}
+          onSetScale={onSetScale}
           onOpenAnnotation={onOpenAnnotation}
         />
       </div>

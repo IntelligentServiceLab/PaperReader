@@ -1,6 +1,6 @@
 export function PdfLoadingSkeleton() {
   return (
-    <div className="w-full max-w-[660px] space-y-5 mt-2 animate-pulse">
+    <div className="mx-auto w-full max-w-[660px] space-y-5 mt-2 animate-pulse">
       {[0, 1].map((idx) => (
         <div
           key={idx}
