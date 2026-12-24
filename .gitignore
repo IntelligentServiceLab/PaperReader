@@ -75,3 +75,14 @@ Thumbs.db
 *.docx
 *.pptx
 out.pdf
+
+# --- Internal Notes, Collaboration Logs & Local Scratch (kept locally, not pushed) ---
+AGENTS.md
+PaperReader-逐页讲稿.md
+README.local.md
+start_python.bat
+研究路线图.png
+研究路线图.svg
+docs/ISSUE_RESOLUTION_LOG.md
+docs/PROJECT_REVIEW.md
+s07_task_persistence/
