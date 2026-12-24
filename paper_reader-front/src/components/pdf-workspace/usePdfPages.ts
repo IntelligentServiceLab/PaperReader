@@ -7,6 +7,8 @@ interface UsePdfPagesOptions {
   pdfDoc: PDFDocumentProxy | null;
   paperId: string | null;
   initialPage: number;
+  /** 纯译文模式 PDF 槽位宽为 0 时暂停观察，避免误判离屏并清空所有 Canvas 位图 */
+  paused?: boolean;
 }
 
 /** 跨页距离超过该视口倍数时改用 instant 直跳，避免 smooth 扫过沿途页触发光栅化与 textLayer 渲染风暴。 */
@@ -32,6 +34,7 @@ export function usePdfPages({
   pdfDoc,
   paperId,
   initialPage,
+  paused = false,
 }: UsePdfPagesOptions) {
   const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const observerRef = useRef<IntersectionObserver | null>(null);
@@ -132,10 +135,11 @@ export function usePdfPages({
   // IntersectionObserver for viewport lazy rendering (+/- ~2 pages via 900px rootMargin)
   useEffect(() => {
     const root = scrollRef.current;
-    if (!root || !pdfDoc) return;
+    if (!root || !pdfDoc || paused) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
+        if (root.clientWidth < 10) return;
         setVisiblePages((prev) => {
           const next = new Set(prev);
           let changed = false;
@@ -168,7 +172,7 @@ export function usePdfPages({
       observer.disconnect();
       observerRef.current = null;
     };
-  }, [pdfDoc, scrollRef]);
+  }, [pdfDoc, scrollRef, paused]);
 
   useEffect(() => {
     if (!pdfDoc || !paperId) return;

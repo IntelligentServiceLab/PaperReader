@@ -47,6 +47,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onOpenUpload,
     initialPage = 1,
     currentPage = 1,
+    isHidden = false,
     scale,
     fitWidthMode = false,
     isResizingLayout = false,
@@ -127,6 +128,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       pdfDoc,
       paperId,
       initialPage,
+      paused: isHidden,
     });
 
   const pendingScrollRef = useRef<PendingScrollTarget | null>(null);

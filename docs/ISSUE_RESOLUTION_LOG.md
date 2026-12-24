@@ -386,7 +386,7 @@
 - **问题描述**：目前仅左侧 PDF 原文支持划词操作，右侧译文面板选中文字时无法快捷提问 AI、复制或反查定位左侧原文，且拖选松手容易误触发整块点击导致左侧 PDF 滚动跳走。
 - **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
   1. **轻量化范围收敛（拒绝脆弱的译文侧持久化划线）**：
-     - 译文属于由 LLM 动态生成且支持单块重译的派生内容，若把字符偏移或划词坐标持久化落库，重译后极易发生错位失效；因此聚焦高频、零错位的纯前端轻量动作——**问 AI / 复制 / 定位原文（仅中英对照模式）**，直接复用左侧既有的 `onAskTextSelection` 提问链路与 A12 多框高亮定位链路，零后端改动。
+     - 译文属于由 LLM 动态生成且支持单块重译的派生内容，若把字符偏移或划词坐标持久化落库，重译后极易发生错位失效；因此聚焦高频、零错位的纯前端轻量动作——**问 AI / 复制**（经实测反馈移除冗余的「定位原文」按钮，因点击译文块本身已直接联动左侧 A12 多框高亮定位），直接复用左侧既有的 `onAskTextSelection` 提问链路，零后端改动、浮层更紧凑不易与块顶操作栏拥挤。
   2. **原生 `Selection` 边界校验 + 自适应防裁切定位**：
      - 在译文正文滚动区 `mouseup` 时读取 `window.getSelection()` 与 `Range`，通过起止节点祖先校验确保选区真正落在 `[data-trans-block]` 正文内并排除按钮、输入框与浮层自身；经 `O(1)` 块索引映射取回所属 `TranslationBlock` 的 `pdf_page` 与 `bbox`。
      - 将选区 `range.getBoundingClientRect()` 换算为相对译文 `<section>` 外框的局部坐标：水平方向按浮层半宽 `clamp` 防左右溢出裁切，顶部余白 `< 56px` 时自动翻转到选区下方弹出。
@@ -626,11 +626,16 @@
   3. **轻量化印刷风页码分割 + 隐形交互**：
      - 第 1 页隐藏多余页头（仅在翻译中时右上角轻显呼吸状态点）；第 2 页起在页首渲染一条柔和虚线分割线与居中细小页码标（`第 N 页`，翻译中附带呼吸点），兼顾“连续感”与“溯源核对原文页码”；
      - 段间收敛为自然论文阅读节奏（`space-y-3`），默认零边框零底色，仅在悬停、选中或出错时轻显柔和底色与浮动操作栏，所有颜色均复用 `--pdf-page-bg`、`--border-subtle`、`--bg-subtle` 主题语义变量，天然适配浅色/护眼/深色三套主题。
-- **涉及文件**：`paper_reader-front/src/components/PaperTranslationPane.tsx`。
+  4. **纯译文「适配」与「阅读字号缩放」彻底解耦（各自职责正交）**：
+     - 若将纯译文与 PDF `scale` / `zoomMode` 强绑定，会出现“想放大字体却触发纸面从铺满骤缩到 `820px`”，以及 PDF 缩放上下限与中文阅读字号不匹配（易过小或卡死）等问题；
+     - 现将二者解耦并复用同一工具栏槽位：
+       - **「适配」/ `Ctrl+0`**：控制版心宽窄，在铺满阅读区（`maxWidth: 100%`）与居中舒适宽度（`maxWidth: 820px`）间平滑双向切换（`var(--ease-smooth)`，遵循 `prefers-reduced-motion`）；
+       - **「- / % / +」/ `Ctrl±`**：纯译文下切换为**独立的阅读字号缩放**（`pr_translation_font_scale` 持久化，档位 `85% / 95% / 100% / 110% / 120% / 135% / 150% / 160%`，默认 `110% ≈ 15.4px`），不修改 PDF `scale` 也不影响「适配」铺满/居中状态；中英对照与原文模式保持原有 PDF 缩放行为完全不变。
+- **涉及文件**：`paper_reader-front/src/pages/workbench/constants.ts`、`paper_reader-front/src/pages/workbench/storage.ts`、`paper_reader-front/src/pages/workbench/hooks/usePaperTranslation.ts`、`paper_reader-front/src/components/PaperTranslationPane.tsx`、`paper_reader-front/src/components/TopToolbar.tsx`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`、`paper_reader-front/src/pages/WorkbenchPage.tsx`。
 - **验证结果**：
-  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 4.56s`）；
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.28s`）；
   - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
-  - 待用户手工复测：纯译文模式连续单卷纸面与页间虚线分割、目录跳转/滚动高亮同步、三套主题对比度，以及切回中英对照模式无回归。
+  - 待用户手工复测：纯译文模式默认 `110%` 字号舒适度、`85% ~ 160%` 档位与 `Ctrl±` 缩放时纸面铺满/居中宽度不受影响、点击「适配」或 `Ctrl+0` 双向切换丝滑、刷新后字号记忆保留，以及切回原文/中英对照后 PDF 缩放完全无回归。
 
 ---
 

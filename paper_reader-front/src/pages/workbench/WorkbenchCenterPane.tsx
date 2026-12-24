@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { Sparkles } from 'lucide-react';
 import { PaneEdgeHandle } from '../../components/PaneEdgeHandle';
@@ -7,6 +7,7 @@ import {
   type PaperTranslationPaneHandle,
 } from '../../components/PaperTranslationPane';
 import { PdfWorkspace, type PdfWorkspaceHandle, type PdfWorkspaceProps } from '../../components/PdfWorkspace';
+import { TranslationSplitHandles } from '../../components/TranslationSplitHandles';
 import type {
   AiConfigStatus,
   AnnotationItem,
@@ -28,7 +29,10 @@ interface WorkbenchCenterPaneProps {
   onCenterMouseMove: (ev: ReactMouseEvent<HTMLDivElement>) => void;
   onCenterMouseLeave: () => void;
   translationViewMode: TranslationViewMode;
+  hasOpenedTranslation: boolean;
+  onChangeTranslationViewMode: (mode: TranslationViewMode) => void;
   splitLeftPct: number;
+  transFontScale: number;
   onStartResizeSplit: (startClientX: number) => void;
   onResetSplitLeftPct: () => void;
 
@@ -131,7 +135,10 @@ export function WorkbenchCenterPane({
   onCenterMouseMove,
   onCenterMouseLeave,
   translationViewMode,
+  hasOpenedTranslation,
+  onChangeTranslationViewMode,
   splitLeftPct,
+  transFontScale,
   onStartResizeSplit,
   onResetSplitLeftPct,
   pdfRef,
@@ -252,6 +259,95 @@ export function WorkbenchCenterPane({
     return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap };
   }, [translation]);
 
+  const transInnerRef = useRef<HTMLDivElement | null>(null);
+  const prevTransModeRef = useRef<TranslationViewMode>(translationViewMode);
+  const transLockTimerRef = useRef<number | null>(null);
+  const lastTransWidthRef = useRef<number>(expectedTransWidth ?? 0);
+
+  // 视图切换（含首次 off → split）的 360ms 动画期间锁定译文内层宽度，消除逐帧重排与工具栏换行
+  useLayoutEffect(() => {
+    const prevMode = prevTransModeRef.current;
+    prevTransModeRef.current = translationViewMode;
+    const innerEl = transInnerRef.current;
+    if (!innerEl) return;
+
+    if (isResizingLayout) {
+      if (transLockTimerRef.current !== null) {
+        window.clearTimeout(transLockTimerRef.current);
+        transLockTimerRef.current = null;
+      }
+      innerEl.style.width = '';
+      innerEl.style.minWidth = '';
+      return;
+    }
+
+    if (prevMode === translationViewMode) {
+      if (expectedTransWidth && expectedTransWidth > 0 && translationViewMode !== 'off') {
+        lastTransWidthRef.current = expectedTransWidth;
+      }
+      return;
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      innerEl.style.width = '';
+      innerEl.style.minWidth = '';
+      return;
+    }
+
+    if (transLockTimerRef.current !== null) {
+      window.clearTimeout(transLockTimerRef.current);
+      transLockTimerRef.current = null;
+    }
+
+    const measuredW = innerEl.getBoundingClientRect().width;
+    const lockW =
+      translationViewMode === 'off'
+        ? Math.max(measuredW, lastTransWidthRef.current)
+        : expectedTransWidth && expectedTransWidth > 0
+          ? Math.max(measuredW, expectedTransWidth)
+          : Math.max(measuredW, lastTransWidthRef.current);
+
+    if (lockW > 0) {
+      const px = `${Math.round(lockW)}px`;
+      innerEl.style.width = px;
+      innerEl.style.minWidth = px;
+      if (translationViewMode !== 'off' && expectedTransWidth && expectedTransWidth > 0) {
+        lastTransWidthRef.current = expectedTransWidth;
+      }
+    }
+
+    transLockTimerRef.current = window.setTimeout(() => {
+      transLockTimerRef.current = null;
+      innerEl.style.width = '';
+      innerEl.style.minWidth = '';
+    }, 380);
+
+    return () => {
+      if (transLockTimerRef.current !== null) {
+        window.clearTimeout(transLockTimerRef.current);
+        transLockTimerRef.current = null;
+      }
+    };
+  }, [translationViewMode, expectedTransWidth, isResizingLayout]);
+
+  const isSplit = translationViewMode === 'split';
+  const isOnly = translationViewMode === 'only';
+  const isOff = translationViewMode === 'off';
+
+  const pdfSlotWidth = isOnly
+    ? '0%'
+    : isSplit
+      ? `calc(${splitLeftPct}% - 4px)`
+      : '100%';
+  const transSlotWidth = isOnly
+    ? '100%'
+    : isSplit
+      ? `calc(${100 - splitLeftPct}% - 4px)`
+      : '0%';
+
   return (
     <div
       ref={centerSplitAreaRef}
@@ -260,124 +356,152 @@ export function WorkbenchCenterPane({
       className="relative flex-1 min-w-0 flex min-h-0 overflow-hidden"
     >
       <div
-        style={
-          translationViewMode === 'split'
-            ? { width: `${splitLeftPct}%` }
-            : undefined
-        }
-        className={
-          translationViewMode === 'only'
-            ? 'hidden'
-            : translationViewMode === 'split'
-              ? 'relative shrink-0 min-w-0 flex min-h-0 overflow-hidden'
-              : 'relative flex-1 min-w-0 flex min-h-0 overflow-hidden'
-        }
+        aria-hidden={isOnly}
+        inert={isOnly}
+        style={{ width: pdfSlotWidth }}
+        className={`split-pane-shell relative shrink-0 min-w-0 flex min-h-0 overflow-hidden ${
+          isResizingLayout ? 'sidebar-shell-resizing' : ''
+        }`}
       >
-        <PdfWorkspace
-          ref={pdfRef}
-          paperId={activePaperId}
-          hasPapers={hasPapers}
-          onOpenUpload={onOpenUpload}
-          initialPage={initialPage}
-          currentPage={currentPage}
-          tocHighlight={tocHighlight}
-          scale={scale}
-          fitWidthMode={zoomMode === 'fit-width' && translationViewMode !== 'only'}
-          isResizingLayout={isResizingLayout}
-          layoutTransitionKey={layoutTransitionKey}
-          expectedPdfWidth={expectedPdfWidth}
-          onAutoFitScale={onAutoFitScale}
-          selectMode={selectMode}
-          textBoxMode={textBoxMode}
-          annotationVisibility={annotationVisibility}
-          annotations={annotations}
-          highlights={highlights}
-          equationBBoxesByPage={equationBBoxesByPage}
-          textBBoxesByPage={textBBoxesByPage}
-          activeHighlightId={activeHighlightId}
-          activeAnnotationId={activeAnnotationId}
-          pendingRegion={pendingRegion}
-          activeHighlights={activeHighlights}
-          activeCitationId={activeCitationId}
-          highlightVersion={highlightVersion}
-          searchOpen={searchOpen}
-          hasOpenModal={hasOpenModal}
-          searchFocusTrigger={searchFocusTrigger}
-          onCloseSearch={onCloseSearch}
-          onClearCitation={onClearCitation}
-          onClearActiveHighlight={onClearActiveHighlight}
-          onClearActiveAnnotation={onClearActiveAnnotation}
-          onFocusCitation={onFocusCitation}
-          onTotalPagesChange={onTotalPagesChange}
-          onPdfDocChange={onPdfDocChange}
-          onCurrentPageChange={onCurrentPageChange}
-          onViewportAnchorChange={onViewportAnchorChange}
-          onUserScrollIntent={onUserScrollIntent}
-          onSaveProgress={onSaveProgress}
-          onRegionSelected={onRegionSelected}
-          onAskTextSelection={onAskTextSelection}
-          onTranslateTextSelection={onTranslateTextSelection}
-          onCreateHighlight={onCreateHighlight}
-          onCreateTextBox={onCreateTextBox}
-          onUpdateHighlight={onUpdateHighlight}
-          onDeleteHighlight={onDeleteHighlight}
-          onAskHighlight={onAskHighlight}
-          onExitSelectMode={onExitSelectMode}
-          onExitTextBoxMode={onExitTextBoxMode}
-          onZoomIn={onZoomIn}
-          onZoomOut={onZoomOut}
-          onSetScale={onSetScale}
-        />
+        <div
+          className={`split-pane-inner flex-1 min-w-0 flex min-h-0 overflow-hidden ${
+            isOnly ? 'split-pane-inner-collapsed' : ''
+          } ${isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+        >
+          <PdfWorkspace
+            ref={pdfRef}
+            paperId={activePaperId}
+            hasPapers={hasPapers}
+            onOpenUpload={onOpenUpload}
+            initialPage={initialPage}
+            currentPage={currentPage}
+            isHidden={isOnly}
+            tocHighlight={tocHighlight}
+            scale={scale}
+            fitWidthMode={zoomMode === 'fit-width' && !isOnly}
+            isResizingLayout={isResizingLayout}
+            layoutTransitionKey={layoutTransitionKey}
+            expectedPdfWidth={expectedPdfWidth}
+            onAutoFitScale={onAutoFitScale}
+            selectMode={selectMode}
+            textBoxMode={textBoxMode}
+            annotationVisibility={annotationVisibility}
+            annotations={annotations}
+            highlights={highlights}
+            equationBBoxesByPage={equationBBoxesByPage}
+            textBBoxesByPage={textBBoxesByPage}
+            activeHighlightId={activeHighlightId}
+            activeAnnotationId={activeAnnotationId}
+            pendingRegion={pendingRegion}
+            activeHighlights={activeHighlights}
+            activeCitationId={activeCitationId}
+            highlightVersion={highlightVersion}
+            searchOpen={searchOpen}
+            hasOpenModal={hasOpenModal}
+            searchFocusTrigger={searchFocusTrigger}
+            onCloseSearch={onCloseSearch}
+            onClearCitation={onClearCitation}
+            onClearActiveHighlight={onClearActiveHighlight}
+            onClearActiveAnnotation={onClearActiveAnnotation}
+            onFocusCitation={onFocusCitation}
+            onTotalPagesChange={onTotalPagesChange}
+            onPdfDocChange={onPdfDocChange}
+            onCurrentPageChange={onCurrentPageChange}
+            onViewportAnchorChange={onViewportAnchorChange}
+            onUserScrollIntent={onUserScrollIntent}
+            onSaveProgress={onSaveProgress}
+            onRegionSelected={onRegionSelected}
+            onAskTextSelection={onAskTextSelection}
+            onTranslateTextSelection={onTranslateTextSelection}
+            onCreateHighlight={onCreateHighlight}
+            onCreateTextBox={onCreateTextBox}
+            onUpdateHighlight={onUpdateHighlight}
+            onDeleteHighlight={onDeleteHighlight}
+            onAskHighlight={onAskHighlight}
+            onExitSelectMode={onExitSelectMode}
+            onExitTextBoxMode={onExitTextBoxMode}
+            onZoomIn={onZoomIn}
+            onZoomOut={onZoomOut}
+            onSetScale={onSetScale}
+          />
+        </div>
       </div>
 
-      {translationViewMode === 'split' && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          title="拖拽调整中英对照分栏宽度（双击恢复对半）"
-          onMouseDown={(e) => onStartResizeSplit(e.clientX)}
-          onDoubleClick={onResetSplitLeftPct}
-          className="pane-resizer w-2 shrink-0"
-        />
-      )}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-hidden={!isSplit}
+        title="拖拽调整中英对照分栏宽度（双击恢复对半）"
+        onMouseDown={(e) => onStartResizeSplit(e.clientX)}
+        onDoubleClick={onResetSplitLeftPct}
+        className={`pane-resizer split-resizer-shell shrink-0 ${
+          isSplit ? 'w-2' : 'split-resizer-collapsed'
+        } ${isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+      />
 
-      {translationViewMode !== 'off' && (
-        <PaperTranslationPane
-          ref={translationPaneRef}
-          paperId={activePaperId}
-          paperParseStatus={paperParseStatus}
-          paperIngestStatus={paperIngestStatus}
-          aiConfig={aiConfig}
-          aiConfigLoaded={aiConfigLoaded}
-          enablingAi={enablingAi}
-          viewMode={translationViewMode}
-          scale={scale}
-          layoutTransitionKey={layoutTransitionKey}
-          expectedTransWidth={expectedTransWidth}
-          totalPages={totalPages}
-          currentPage={currentPage}
-          translation={translation}
-          loadingInitial={translationLoadingInitial}
-          loadError={translationLoadError}
-          isFullTranslating={isFullTranslating}
-          retryingBlockIds={retryingBlockIds}
-          activeBlockId={activeTransBlockId}
-          syncScroll={syncScroll}
-          onToggleSyncScroll={onToggleSyncScroll}
-          onCurrentPageChange={onCurrentPageChange}
-          onViewportAnchorChange={onViewportAnchorChange}
-          onUserScrollIntent={onUserScrollIntent}
-          onTranslateFull={onTranslateFull}
-          onStopFull={onStopFull}
-          onRetryBlock={onRetryBlock}
-          onSelectBlock={onSelectBlock}
-          onAskTextSelection={onAskTextSelection}
-          onEnablePaperAi={onEnablePaperAi}
-          onOpenAiSettings={onOpenAiSettings}
-          onReuploadPaper={onReuploadPaper}
-          onPreviewImage={onPreviewImage}
-        />
-      )}
+      <div
+        aria-hidden={isOff}
+        inert={isOff}
+        style={{ width: transSlotWidth }}
+        className={`split-pane-shell relative shrink-0 min-w-0 flex min-h-0 overflow-hidden ${
+          isResizingLayout ? 'sidebar-shell-resizing' : ''
+        }`}
+      >
+        <div
+          ref={transInnerRef}
+          className={`split-pane-inner flex-1 min-w-0 flex min-h-0 overflow-hidden ${
+            isOff ? 'split-pane-inner-collapsed' : ''
+          } ${isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
+        >
+          {hasOpenedTranslation && (
+            <PaperTranslationPane
+              ref={translationPaneRef}
+              paperId={activePaperId}
+              paperParseStatus={paperParseStatus}
+              paperIngestStatus={paperIngestStatus}
+              aiConfig={aiConfig}
+              aiConfigLoaded={aiConfigLoaded}
+              enablingAi={enablingAi}
+              viewMode={isOnly ? 'only' : 'split'}
+              isFitWidth={zoomMode === 'fit-width'}
+              scale={scale}
+              transFontScale={transFontScale}
+              layoutTransitionKey={layoutTransitionKey}
+              expectedTransWidth={expectedTransWidth}
+              totalPages={totalPages}
+              currentPage={currentPage}
+              translation={translation}
+              loadingInitial={translationLoadingInitial}
+              loadError={translationLoadError}
+              isFullTranslating={isFullTranslating}
+              retryingBlockIds={retryingBlockIds}
+              activeBlockId={activeTransBlockId}
+              syncScroll={syncScroll}
+              onToggleSyncScroll={onToggleSyncScroll}
+              onCurrentPageChange={onCurrentPageChange}
+              onViewportAnchorChange={onViewportAnchorChange}
+              onUserScrollIntent={onUserScrollIntent}
+              onTranslateFull={onTranslateFull}
+              onStopFull={onStopFull}
+              onRetryBlock={onRetryBlock}
+              onSelectBlock={onSelectBlock}
+              onAskTextSelection={onAskTextSelection}
+              onEnablePaperAi={onEnablePaperAi}
+              onOpenAiSettings={onOpenAiSettings}
+              onReuploadPaper={onReuploadPaper}
+              onPreviewImage={onPreviewImage}
+            />
+          )}
+        </div>
+      </div>
+
+      <TranslationSplitHandles
+        viewMode={translationViewMode}
+        splitLeftPct={splitLeftPct}
+        isResizingLayout={isResizingLayout}
+        enabled={Boolean(activePaperId)}
+        onChangeViewMode={onChangeTranslationViewMode}
+      />
 
       {rightCollapsed && (
         <button

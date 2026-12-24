@@ -25,11 +25,20 @@ import type {
   TranslationViewMode,
 } from '../../../types/workbench';
 import {
+  DEFAULT_TRANS_FONT_SCALE,
+  MAX_TRANS_FONT_SCALE,
+  MIN_TRANS_FONT_SCALE,
+  TRANS_FONT_SCALE_STEPS,
+  TRANSLATION_FONT_SCALE_KEY,
   TRANSLATION_LANG,
   TRANSLATION_SPLIT_KEY,
   TRANSLATION_VIEW_KEY,
 } from '../constants';
-import { readStoredSplitPct, readStoredTranslationViewMode } from '../storage';
+import {
+  readStoredSplitPct,
+  readStoredTransFontScale,
+  readStoredTranslationViewMode,
+} from '../storage';
 import { reduceTranslationEvent, upsertBlockInList } from '../translationState';
 
 interface UsePaperTranslationOptions {
@@ -83,7 +92,12 @@ export function usePaperTranslation({
   const [translationViewMode, setTranslationViewMode] = useState<TranslationViewMode>(() =>
     readStoredTranslationViewMode()
   );
+  // 首次打开译文区后保持 DOM 保活，二次折叠/展开瞬时响应且保留滚动位置
+  const [hasOpenedTranslation, setHasOpenedTranslation] = useState<boolean>(
+    () => readStoredTranslationViewMode() !== 'off'
+  );
   const [splitLeftPct, setSplitLeftPct] = useState<number>(() => readStoredSplitPct());
+  const [transFontScale, setTransFontScale] = useState<number>(() => readStoredTransFontScale());
   const [syncScroll, setSyncScroll] = useState(true);
   const [translation, setTranslation] = useState<PaperTranslationState | null>(null);
   const [translationLoadedForPaperId, setTranslationLoadedForPaperId] = useState<string | null>(null);
@@ -275,6 +289,9 @@ export function usePaperTranslation({
     if (nextMode === translationViewMode) return;
     const prevMode = translationViewMode;
     setTranslationViewMode(nextMode);
+    if (nextMode !== 'off') {
+      setHasOpenedTranslation(true);
+    }
     try {
       localStorage.setItem(TRANSLATION_VIEW_KEY, nextMode);
     } catch {
@@ -285,7 +302,7 @@ export function usePaperTranslation({
       updateRightCollapsed(true);
       window.setTimeout(() => {
         translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
-      }, 70);
+      }, 30);
       return;
     }
 
@@ -295,33 +312,22 @@ export function usePaperTranslation({
       }
       updateRightCollapsed(true);
       syncLockUntilRef.current = Date.now() + 700;
-      window.setTimeout(() => {
-        setZoomMode('fit-width');
-        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
-          if (nextScale !== null && nextScale !== undefined) {
-            setScale(nextScale);
-          }
-        });
+      // PDF 宽度缩放交由 layoutTransitionKey + usePdfScale 在同一帧平滑驱动，不再 70ms 后抢跑 setScale
+      window.requestAnimationFrame(() => {
         if (prevMode === 'only') {
           pdfRef.current?.scrollToPage(currentPageRef.current, false);
         }
         if (syncScroll) {
           translationPaneRef.current?.scrollToPage(currentPageRef.current, false);
         }
-      }, 70);
+      });
       return;
     }
 
     if (nextMode === 'off' && prevMode === 'only') {
-      window.setTimeout(() => {
-        setZoomMode('fit-width');
-        void pdfRef.current?.computeFitWidthScale().then((nextScale) => {
-          if (nextScale !== null && nextScale !== undefined) {
-            setScale(nextScale);
-          }
-        });
+      window.requestAnimationFrame(() => {
         pdfRef.current?.scrollToPage(currentPageRef.current, false);
-      }, 70);
+      });
     }
   };
 
@@ -526,9 +532,60 @@ export function usePaperTranslation({
     }
   };
 
+  const handleSetTransFontScale = useCallback((next: number) => {
+    const clamped = Math.min(
+      MAX_TRANS_FONT_SCALE,
+      Math.max(MIN_TRANS_FONT_SCALE, Number(next.toFixed(2)))
+    );
+    setTransFontScale(clamped);
+    try {
+      localStorage.setItem(TRANSLATION_FONT_SCALE_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleTransFontZoomIn = useCallback(() => {
+    setTransFontScale((curr) => {
+      const next =
+        TRANS_FONT_SCALE_STEPS.find((step) => step > curr + 0.005) ??
+        MAX_TRANS_FONT_SCALE;
+      try {
+        localStorage.setItem(TRANSLATION_FONT_SCALE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTransFontZoomOut = useCallback(() => {
+    setTransFontScale((curr) => {
+      let next: number = MIN_TRANS_FONT_SCALE;
+      for (let i = TRANS_FONT_SCALE_STEPS.length - 1; i >= 0; i -= 1) {
+        if (TRANS_FONT_SCALE_STEPS[i] < curr - 0.005) {
+          next = TRANS_FONT_SCALE_STEPS[i];
+          break;
+        }
+      }
+      try {
+        localStorage.setItem(TRANSLATION_FONT_SCALE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetTransFontScale = useCallback(() => {
+    handleSetTransFontScale(DEFAULT_TRANS_FONT_SCALE);
+  }, [handleSetTransFontScale]);
+
   return {
     translationViewMode,
+    hasOpenedTranslation,
     splitLeftPct,
+    transFontScale,
     syncScroll,
     setSyncScroll: setSyncScroll as Dispatch<SetStateAction<boolean>>,
     translation,
@@ -547,5 +604,9 @@ export function usePaperTranslation({
     handleSelectTranslationBlock,
     startResizeSplit,
     resetSplitLeftPct,
+    handleSetTransFontScale,
+    handleTransFontZoomIn,
+    handleTransFontZoomOut,
+    handleResetTransFontScale,
   };
 }

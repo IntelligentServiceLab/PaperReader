@@ -74,6 +74,11 @@ function clearGpuZoomStyles(pagesLayer: HTMLDivElement | null | undefined, conta
   }
   if (container) {
     container.style.overflowX = '';
+    const host = container.parentElement;
+    if (host) {
+      host.style.width = '';
+      host.style.minWidth = '';
+    }
   }
 }
 
@@ -81,19 +86,20 @@ function applyGpuZoomStyles(
   pagesLayer: HTMLDivElement,
   container: HTMLDivElement,
   originY: number,
-  dx: number,
+  startDx: number,
+  endDx: number,
   ratio: number
 ) {
   // 动画期间暂隐水平滚动条，防止缩小时闪烁滚动条
   container.style.overflowX = 'hidden';
   pagesLayer.style.transformOrigin = `50% ${originY.toFixed(1)}px`;
   pagesLayer.style.willChange = 'transform';
-  // 先锁定起始帧，强制同步一次样式后触发纯 GPU 合成层过渡，与侧栏 CSS 动画同时起步
+  // 先锁定起始帧，强制同步一次样式后触发纯 GPU 合成层过渡，与侧栏/分栏 CSS 动画同时起步
   pagesLayer.style.transition = 'none';
-  pagesLayer.style.transform = 'translateX(0px) scale(1)';
+  pagesLayer.style.transform = `translateX(${startDx.toFixed(2)}px) scale(1)`;
   void pagesLayer.offsetWidth;
   pagesLayer.style.transition = `transform ${SIDEBAR_ANIM_DURATION_MS}ms ${SIDEBAR_EASING_CSS}`;
-  pagesLayer.style.transform = `translateX(${dx.toFixed(2)}px) scale(${ratio.toFixed(5)})`;
+  pagesLayer.style.transform = `translateX(${endDx.toFixed(2)}px) scale(${ratio.toFixed(5)})`;
 }
 
 function normalizeWheelDeltaY(ev: WheelEvent): number {
@@ -145,6 +151,7 @@ export function usePdfScale({
   const expectedPdfWidthRef = useRef(expectedPdfWidth);
   const fitAnimTimerRef = useRef<number | null>(null);
   const isSidebarAnimatingRef = useRef(false);
+  const layoutTransitionUntilRef = useRef(0);
   const pendingGpuCleanupRef = useRef(false);
   const prevLayoutTransitionKeyRef = useRef(layoutTransitionKey);
   const lastSettledOverheadRef = useRef(0);
@@ -276,6 +283,9 @@ export function usePdfScale({
     const pagesLayer = pagesLayerRef?.current;
     if (!baseWidth || baseWidth <= 0 || !container || !pagesLayer) return;
 
+    // 无论是否走 GPU transform，都在动画窗口期内抑制 ResizeObserver 的 scheduleFit，杜绝半途测错宽度二次跳缩放
+    layoutTransitionUntilRef.current = Date.now() + SIDEBAR_ANIM_DURATION_MS + 80;
+
     if (fitAnimTimerRef.current !== null) {
       window.clearTimeout(fitAnimTimerRef.current);
       fitAnimTimerRef.current = null;
@@ -294,28 +304,44 @@ export function usePdfScale({
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    if (prefersReduced) {
+    // 从纯译文（PDF 宽度 0px）切回时跳过 GPU transform，直接应用目标缩放倍率以免出现空盒放大抖动
+    if (prefersReduced || container.clientWidth < 10) {
       onAutoFitScaleRef.current?.(targetScale);
       return;
     }
 
     const ratio = targetScale / Math.max(0.1, startScale);
     const capturedAnchor = captureAnchor();
-    const containerRect = container.getBoundingClientRect();
-    const layerRect = pagesLayer.getBoundingClientRect();
-    const centerClientY = containerRect.top + container.clientHeight * 0.5;
-    const originY = Math.max(0, centerClientY - layerRect.top);
+    const host = container.parentElement;
+    const startContainerRect = container.getBoundingClientRect();
+    const startLayerRect = pagesLayer.getBoundingClientRect();
+    const startCenterX =
+      startLayerRect.width > 0
+        ? startLayerRect.left - startContainerRect.left + startLayerRect.width * 0.5
+        : container.clientWidth * 0.5;
+    const centerClientY = startContainerRect.top + container.clientHeight * 0.5;
+    const originY = Math.max(0, centerClientY - startLayerRect.top);
 
-    // 缩小时（展开侧栏），页面暂时宽于目标容器，通过 translateX 让视觉中心同步滑向新视口中心
-    let dx = 0;
-    if (ratio < 1 && layerRect.width > 0) {
-      const currentVisualCenterX = layerRect.left - containerRect.left + layerRect.width * 0.5;
-      const targetVisualCenterX = predictedClientW * 0.5;
-      dx = targetVisualCenterX - currentVisualCenterX;
+    // 动画期间锁定 host 宽度为 max(当前宽, 目标宽)：缩小避免 min-w-full 逐帧挤压与 transform 互搏，放大避免右侧被裁剪
+    const isExpanding = expectedPdfWidth > startContainerRect.width + 1;
+    if (host) {
+      const lockPx = Math.round(isExpanding ? expectedPdfWidth : startContainerRect.width);
+      host.style.width = `${lockPx}px`;
+      host.style.minWidth = `${lockPx}px`;
     }
 
+    const postContainerRect = container.getBoundingClientRect();
+    const postLayerRect = pagesLayer.getBoundingClientRect();
+    const naturalCenterX =
+      postLayerRect.width > 0
+        ? postLayerRect.left - postContainerRect.left + postLayerRect.width * 0.5
+        : predictedClientW * 0.5;
+    const targetCenterX = predictedClientW * 0.5;
+    const startDx = isExpanding ? startCenterX - naturalCenterX : 0;
+    const endDx = isExpanding ? targetCenterX - naturalCenterX : targetCenterX - startCenterX;
+
     isSidebarAnimatingRef.current = true;
-    applyGpuZoomStyles(pagesLayer, container, originY, dx, ratio);
+    applyGpuZoomStyles(pagesLayer, container, originY, startDx, endDx, ratio);
 
     fitAnimTimerRef.current = window.setTimeout(() => {
       fitAnimTimerRef.current = null;
@@ -398,7 +424,7 @@ export function usePdfScale({
 
     const recordOverhead = () => {
       const expected = expectedPdfWidthRef.current;
-      if (!expected || isSidebarAnimatingRef.current) return;
+      if (!expected || isSidebarAnimatingRef.current || Date.now() < layoutTransitionUntilRef.current) return;
       const overhead = expected - el.clientWidth;
       if (overhead >= 0 && overhead <= 32) {
         lastSettledOverheadRef.current = overhead;
@@ -408,16 +434,23 @@ export function usePdfScale({
     const scheduleFit = () => {
       if (isSidebarAnimatingRef.current) return;
       if (timer !== null) window.clearTimeout(timer);
+      const remainingTransitionMs = Math.max(0, layoutTransitionUntilRef.current - Date.now());
+      const delayMs = remainingTransitionMs > 0 ? remainingTransitionMs + 40 : 180;
       timer = window.setTimeout(() => {
         if (cancelled || isSidebarAnimatingRef.current) return;
+        if (Date.now() < layoutTransitionUntilRef.current) {
+          scheduleFit();
+          return;
+        }
         recordOverhead();
         void computeFitWidthScale(MAX_AUTO_FIT_SCALE).then((nextScale) => {
           if (cancelled || nextScale === null || isSidebarAnimatingRef.current) return;
+          if (Date.now() < layoutTransitionUntilRef.current) return;
           if (Math.abs(nextScale - scaleRef.current) >= 0.02) {
             onAutoFitScaleRef.current?.(nextScale);
           }
         });
-      }, 180);
+      }, delayMs);
     };
 
     lastContainerWidthRef.current = el.clientWidth;

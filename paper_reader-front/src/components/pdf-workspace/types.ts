@@ -33,6 +33,8 @@ export interface PdfWorkspaceProps {
   onOpenUpload: () => void;
   initialPage?: number;
   currentPage?: number;
+  /** 处于纯译文等 PDF 隐藏态时保留已光栅化位图，返回时免重载闪白 */
+  isHidden?: boolean;
   scale: number;
   fitWidthMode?: boolean;
   isResizingLayout?: boolean;

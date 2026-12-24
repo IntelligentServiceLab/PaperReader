@@ -2,10 +2,14 @@ import type { LeftTabKey } from '../../components/sidebar/types';
 import type { AnnotationLayerVisibility, TranslationViewMode } from '../../types/workbench';
 import {
   ANNOTATION_VISIBILITY_KEY,
+  DEFAULT_TRANS_FONT_SCALE,
   LEFT_COLLAPSED_KEY,
   LEFT_TAB_KEY,
+  MAX_TRANS_FONT_SCALE,
+  MIN_TRANS_FONT_SCALE,
   RIGHT_COLLAPSED_KEY,
   SHOW_ANNOTATIONS_KEY,
+  TRANSLATION_FONT_SCALE_KEY,
   TRANSLATION_SPLIT_KEY,
   TRANSLATION_VIEW_KEY,
 } from './constants';
@@ -100,6 +104,21 @@ export function readStoredSplitPct(): number {
     // ignore storage errors
   }
   return 50;
+}
+
+export function readStoredTransFontScale(): number {
+  try {
+    const raw = localStorage.getItem(TRANSLATION_FONT_SCALE_KEY);
+    if (raw) {
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.min(MAX_TRANS_FONT_SCALE, Math.max(MIN_TRANS_FONT_SCALE, parsed));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TRANS_FONT_SCALE;
 }
 
 export function readStoredWidth(key: string, fallback: number, min: number, max: number): number {

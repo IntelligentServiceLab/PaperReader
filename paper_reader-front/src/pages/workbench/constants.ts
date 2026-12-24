@@ -9,6 +9,13 @@ export const SHOW_ANNOTATIONS_KEY = 'pr_show_annotations';
 export const ANNOTATION_VISIBILITY_KEY = 'pr_annotation_visibility';
 export const TRANSLATION_VIEW_KEY = 'pr_translation_view_mode';
 export const TRANSLATION_SPLIT_KEY = 'pr_translation_split_pct';
+export const TRANSLATION_FONT_SCALE_KEY = 'pr_translation_font_scale';
+export const DEFAULT_TRANS_FONT_SCALE = 1.1;
+export const MIN_TRANS_FONT_SCALE = 0.85;
+export const MAX_TRANS_FONT_SCALE = 1.6;
+export const TRANS_FONT_SCALE_STEPS = [
+  0.85, 0.95, 1.0, 1.1, 1.2, 1.35, 1.5, 1.6,
+] as const;
 // 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手
 export const EDGE_HOVER_PX = 32;
 export const TRANSLATION_LANG = 'zh-CN';

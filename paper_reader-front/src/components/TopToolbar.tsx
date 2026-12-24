@@ -27,7 +27,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { MAX_ZOOM_SCALE } from '../pages/workbench/constants';
+import {
+  DEFAULT_TRANS_FONT_SCALE,
+  MAX_TRANS_FONT_SCALE,
+  MAX_ZOOM_SCALE,
+  MIN_TRANS_FONT_SCALE,
+  TRANS_FONT_SCALE_STEPS,
+} from '../pages/workbench/constants';
 import type {
   AnnotationLayerVisibility,
   PaperItem,
@@ -68,6 +74,10 @@ interface TopToolbarProps {
   onZoomIn: () => void;
   onSetScale: (nextScale: number) => void;
   onFitWidth: () => void;
+  transFontScale: number;
+  onTransFontZoomOut: () => void;
+  onTransFontZoomIn: () => void;
+  onSetTransFontScale: (nextScale: number) => void;
   selectMode: boolean;
   onToggleSelectMode: () => void;
   textBoxMode: boolean;
@@ -116,6 +126,10 @@ export function TopToolbar({
   onZoomIn,
   onSetScale,
   onFitWidth,
+  transFontScale,
+  onTransFontZoomOut,
+  onTransFontZoomIn,
+  onSetTransFontScale,
   selectMode,
   onToggleSelectMode,
   textBoxMode,
@@ -396,87 +410,170 @@ export function TopToolbar({
 
           <div className="h-3.5 w-px bg-[#E6E4DD] mx-0.5" />
 
-          <button
-            type="button"
-            onClick={onZoomOut}
-            disabled={scale <= 0.5}
-            title="缩小 (Ctrl+-)"
-            aria-label="缩小页面"
-            className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
+          {translationViewMode === 'only' ? (
+            <>
+              <button
+                type="button"
+                onClick={onTransFontZoomOut}
+                disabled={transFontScale <= MIN_TRANS_FONT_SCALE + 0.005}
+                title="缩小阅读字号 (Ctrl+-)"
+                aria-label="缩小阅读字号"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
 
-          <div ref={zoomMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setZoomMenuOpen((v) => !v)}
-              title="点击选择预设缩放比例（Ctrl+0 重置为 125%）"
-              aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
-              aria-haspopup="menu"
-              aria-expanded={zoomMenuOpen}
-              className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
-            >
-              <span>{Math.round(scale * 100)}%</span>
-              <ChevronDown className="w-3 h-3 opacity-60" />
-            </button>
+              <div ref={zoomMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setZoomMenuOpen((v) => !v)}
+                  title={`当前阅读字号 ${Math.round(transFontScale * 100)}%，点击选择字号（不影响铺满/居中宽度）`}
+                  aria-label={`当前阅读字号 ${Math.round(transFontScale * 100)}%，选择字号`}
+                  aria-haspopup="menu"
+                  aria-expanded={zoomMenuOpen}
+                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                >
+                  <span>{Math.round(transFontScale * 100)}%</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
 
-            {zoomMenuOpen && (
-              <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[124px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
-                {ZOOM_PRESETS.map((preset) => {
-                  const active = Math.abs(scale - preset) < 0.02;
-                  return (
+                {zoomMenuOpen && (
+                  <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[132px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
+                    {TRANS_FONT_SCALE_STEPS.map((preset) => {
+                      const active = Math.abs(transFontScale - preset) < 0.02;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setZoomMenuOpen(false);
+                            onSetTransFontScale(preset);
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
+                              : 'text-[#1F2328] hover:bg-[#F5F3EE]'
+                          }`}
+                        >
+                          <span>{Math.round(preset * 100)}%</span>
+                          {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 h-px bg-[#ECEAE4]" />
                     <button
-                      key={preset}
                       type="button"
                       onClick={() => {
                         setZoomMenuOpen(false);
-                        onSetScale(preset);
+                        onSetTransFontScale(DEFAULT_TRANS_FONT_SCALE);
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
-                        active
+                      className="w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between text-[#1F2328] hover:bg-[#F5F3EE] cursor-pointer transition-colors"
+                    >
+                      <span>默认 ({Math.round(DEFAULT_TRANS_FONT_SCALE * 100)}%)</span>
+                      {Math.abs(transFontScale - DEFAULT_TRANS_FONT_SCALE) < 0.02 && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onTransFontZoomIn}
+                disabled={transFontScale >= MAX_TRANS_FONT_SCALE - 0.005}
+                title="放大阅读字号 (Ctrl+=)"
+                aria-label="放大阅读字号"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onZoomOut}
+                disabled={scale <= 0.5}
+                title="缩小 (Ctrl+-)"
+                aria-label="缩小页面"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+
+              <div ref={zoomMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setZoomMenuOpen((v) => !v)}
+                  title="点击选择预设缩放比例（Ctrl+0 重置为 125%）"
+                  aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
+                  aria-haspopup="menu"
+                  aria-expanded={zoomMenuOpen}
+                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                >
+                  <span>{Math.round(scale * 100)}%</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+
+                {zoomMenuOpen && (
+                  <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[124px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
+                    {ZOOM_PRESETS.map((preset) => {
+                      const active = Math.abs(scale - preset) < 0.02;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setZoomMenuOpen(false);
+                            onSetScale(preset);
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
+                              : 'text-[#1F2328] hover:bg-[#F5F3EE]'
+                          }`}
+                        >
+                          <span>{Math.round(preset * 100)}%</span>
+                          {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 h-px bg-[#ECEAE4]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setZoomMenuOpen(false);
+                        onFitWidth();
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between cursor-pointer transition-colors ${
+                        isFitWidth
                           ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
                           : 'text-[#1F2328] hover:bg-[#F5F3EE]'
                       }`}
                     >
-                      <span>{Math.round(preset * 100)}%</span>
-                      {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
+                      <span className="inline-flex items-center gap-1.5">
+                        <Maximize2 className="w-3 h-3 text-[#D97706]" />
+                        <span>自动适配宽度</span>
+                      </span>
+                      {isFitWidth && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
                     </button>
-                  );
-                })}
-                <div className="my-1 h-px bg-[#ECEAE4]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZoomMenuOpen(false);
-                    onFitWidth();
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between cursor-pointer transition-colors ${
-                    isFitWidth
-                      ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
-                      : 'text-[#1F2328] hover:bg-[#F5F3EE]'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Maximize2 className="w-3 h-3 text-[#D97706]" />
-                    <span>自动适配宽度</span>
-                  </span>
-                  {isFitWidth && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
-                </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <button
-            type="button"
-            onClick={onZoomIn}
-            disabled={scale >= MAX_ZOOM_SCALE}
-            title="放大 (Ctrl+=)"
-            aria-label="放大页面"
-            className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={onZoomIn}
+                disabled={scale >= MAX_ZOOM_SCALE}
+                title="放大 (Ctrl+=)"
+                aria-label="放大页面"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
 
           <div className="h-3.5 w-px bg-[#E6E4DD] mx-0.5" />
 
@@ -484,11 +581,21 @@ export function TopToolbar({
             type="button"
             onClick={onFitWidth}
             aria-pressed={isFitWidth}
-            aria-label="自动适配画布宽度"
+            aria-label={
+              translationViewMode === 'only'
+                ? isFitWidth
+                  ? '切换纯译文为居中阅读宽度'
+                  : '切换纯译文为铺满阅读区'
+                : '自动适配画布宽度'
+            }
             title={
-              isFitWidth
-                ? '当前已开启自动适配宽度（窗口或侧栏变化时自动贴合）'
-                : '点击开启自动适配画布宽度 (Ctrl+0)'
+              translationViewMode === 'only'
+                ? isFitWidth
+                  ? '当前已铺满阅读区（点击切换为居中舒适宽度，Ctrl+0）'
+                  : '当前为居中舒适宽度（点击铺满阅读区，Ctrl+0）'
+                : isFitWidth
+                  ? '当前已开启自动适配宽度（窗口或侧栏变化时自动贴合）'
+                  : '点击开启自动适配画布宽度 (Ctrl+0)'
             }
             className={`h-6.5 px-1.5 2xl:px-2 rounded-lg text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
               isFitWidth

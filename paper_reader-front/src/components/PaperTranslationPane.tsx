@@ -19,7 +19,6 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Crosshair,
   FileUp,
   Image as ImageIcon,
   KeyRound,
@@ -65,7 +64,9 @@ interface PaperTranslationPaneProps {
   aiConfigLoaded?: boolean;
   enablingAi?: boolean;
   viewMode: Exclude<TranslationViewMode, 'off'>;
+  isFitWidth?: boolean;
   scale?: number;
+  transFontScale?: number;
   layoutTransitionKey?: string;
   expectedTransWidth?: number;
   totalPages: number;
@@ -495,15 +496,11 @@ interface TransSelectionState {
 
 function TranslationSelectionPopover({
   selection,
-  canLocateOriginal,
   onAskAi,
-  onLocateOriginal,
   onDismiss,
 }: {
   selection: TransSelectionState;
-  canLocateOriginal: boolean;
   onAskAi: () => void;
-  onLocateOriginal: () => void;
   onDismiss: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -575,20 +572,6 @@ function TranslationSelectionPopover({
             </>
           )}
         </button>
-
-        {canLocateOriginal && (
-          <>
-            <div className="w-px h-4 bg-white/15" />
-            <button
-              type="button"
-              onClick={onLocateOriginal}
-              className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
-            >
-              <Crosshair className="w-3.5 h-3.5 text-[#93C5FD]" />
-              <span>定位原文</span>
-            </button>
-          </>
-        )}
       </div>
     </div>
   );
@@ -1168,7 +1151,9 @@ export const PaperTranslationPane = forwardRef<
     aiConfigLoaded = false,
     enablingAi = false,
     viewMode,
+    isFitWidth = true,
     scale = 1.25,
+    transFontScale: customTransFontScale,
     layoutTransitionKey,
     expectedTransWidth,
     totalPages,
@@ -1382,7 +1367,7 @@ export const PaperTranslationPane = forwardRef<
     }
 
     const sectionRect = sectionEl.getBoundingClientRect();
-    const halfPopoverPad = viewMode === 'split' ? 128 : 96;
+    const halfPopoverPad = 96;
     const rawCenterX = rangeRect.left + rangeRect.width / 2 - sectionRect.left;
     const left = Math.min(
       Math.max(halfPopoverPad, rawCenterX),
@@ -1539,8 +1524,11 @@ export const PaperTranslationPane = forwardRef<
     translatedPageCount >= effectiveTotalPages &&
     Array.from(pageMap.values()).every((p) => getEffectivePageStatus(p) !== 'error');
 
-  // Map PDF scale smoothly to a comfortable reading font scale (0.86x ~ 1.38x)
-  const transFontScale = Math.max(0.86, Math.min(1.38, Number((scale / 1.25).toFixed(2))));
+  // 纯译文使用独立字号缩放（不与 PDF scale / 适配宽度耦合）；中英对照保持跟随左侧 PDF 缩放
+  const transFontScale =
+    viewMode === 'only' && customTransFontScale !== undefined
+      ? customTransFontScale
+      : Math.max(0.86, Math.min(1.38, Number((scale / 1.25).toFixed(2))));
 
   return (
     <section
@@ -1562,7 +1550,6 @@ export const PaperTranslationPane = forwardRef<
       {activeTransSelection && (
         <TranslationSelectionPopover
           selection={activeTransSelection}
-          canLocateOriginal={viewMode === 'split'}
           onAskAi={() => {
             const { block, text } = activeTransSelection;
             clearTransSelection(true);
@@ -1571,11 +1558,6 @@ export const PaperTranslationPane = forwardRef<
               bbox: block.bbox ?? [0, 0, 1000, 1000],
               selected_text: text,
             });
-          }}
-          onLocateOriginal={() => {
-            const { block } = activeTransSelection;
-            clearTransSelection(false);
-            onSelectBlockRef.current(block);
           }}
           onDismiss={() => clearTransSelection(true)}
         />
@@ -1818,7 +1800,16 @@ export const PaperTranslationPane = forwardRef<
         ) : (
           <div
             ref={contentInnerRef}
-            className={viewMode === 'only' ? 'w-full max-w-[820px] mx-auto space-y-4' : 'w-full space-y-4'}
+            style={
+              viewMode === 'only'
+                ? { maxWidth: isFitWidth ? '100%' : '820px' }
+                : undefined
+            }
+            className={
+              viewMode === 'only'
+                ? 'w-full mx-auto space-y-4 transition-[max-width] duration-[360ms] ease-[var(--ease-smooth)] motion-reduce:transition-none'
+                : 'w-full space-y-4'
+            }
           >
             {!llmConfigured && (
               <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
@@ -1851,64 +1842,117 @@ export const PaperTranslationPane = forwardRef<
               <div className="ios-card p-8 text-center text-[13px] text-[var(--text-sub)]">
                 暂无可翻译页信息，等待 PDF 页面加载完成…
               </div>
-            ) : viewMode === 'only' ? (
+            ) : (
+              // 统一 split 与 only 的 DOM 层级，切换时 React 原地复用所有页/块/KaTeX/图片节点，零卸载重建卡顿
               <div
-                style={{ backgroundColor: 'var(--pdf-page-bg)' }}
-                className="rounded-[20px] border border-[var(--border-subtle)] shadow-[var(--card-shadow)] px-7 sm:px-12 py-7 sm:py-9"
+                style={viewMode === 'only' ? { backgroundColor: 'var(--pdf-page-bg)' } : undefined}
+                className={
+                  viewMode === 'only'
+                    ? 'rounded-[20px] border border-[var(--border-subtle)] shadow-[var(--card-shadow)] px-7 sm:px-12 py-7 sm:py-9'
+                    : 'space-y-4'
+                }
               >
                 {pageNumbers.map((pageNum) => {
                   const page = pageMap.get(pageNum);
                   const status = getEffectivePageStatus(page);
                   const rawBlocks = page?.blocks ?? [];
                   const visibleBlocks = rawBlocks.filter(isRenderableBlock);
+                  // 公式/参考文献等原文保留块的 translated_text 等同 source_text，不计入“已译”判断
+                  const hasTranslatedContent = visibleBlocks.some(
+                    (b) => blockCanTranslate(b) && blockHasTranslation(b)
+                  );
+                  const isCurrent = pageNum === currentPage;
+                  const isOnlyMode = viewMode === 'only';
 
                   return (
                     <article
                       key={pageNum}
                       data-trans-page={pageNum}
-                      className="bg-transparent"
+                      style={isOnlyMode ? undefined : { backgroundColor: 'var(--pdf-page-bg)' }}
+                      className={
+                        isOnlyMode
+                          ? 'bg-transparent'
+                          : `rounded-[18px] border shadow-[var(--card-shadow)] transition-colors px-4 sm:px-6 py-4.5 ${
+                              isCurrent
+                                ? 'border-[#D97706]/45'
+                                : 'border-[var(--border-subtle)]'
+                            }`
+                      }
                     >
-                      {/* Lightweight print-style divider for page 2+; subtle indicator on page 1 only while translating */}
-                      {pageNum === 1 ? (
-                        status === 'translating' && visibleBlocks.length > 0 ? (
-                          <div className="mb-3 flex justify-end">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#B45309] font-medium">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
-                              <span>翻译中…</span>
-                            </span>
-                          </div>
-                        ) : null
-                      ) : (
-                        <div
-                          className="my-7 flex items-center gap-3 select-none"
-                          aria-label={`第 ${pageNum} 页`}
-                        >
-                          <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
-                          <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums tracking-wide text-[var(--text-faint)] shrink-0">
-                            <span>第 {pageNum} 页</span>
-                            {status === 'translating' && (
-                              <span className="inline-flex items-center gap-1 text-[#B45309]">
+                      {/* Page Header / Divider Slot */}
+                      {isOnlyMode ? (
+                        pageNum === 1 ? (
+                          status === 'translating' && visibleBlocks.length > 0 ? (
+                            <div className="mb-3 flex justify-end">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-[#B45309] font-medium">
                                 <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
-                                <span>翻译中</span>
+                                <span>翻译中…</span>
+                              </span>
+                            </div>
+                          ) : null
+                        ) : (
+                          <div
+                            className="my-7 flex items-center gap-3 select-none"
+                            aria-label={`第 ${pageNum} 页`}
+                          >
+                            <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
+                            <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums tracking-wide text-[var(--text-faint)] shrink-0">
+                              <span>第 {pageNum} 页</span>
+                              {status === 'translating' && (
+                                <span className="inline-flex items-center gap-1 text-[#B45309]">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
+                                  <span>翻译中</span>
+                                </span>
+                              )}
+                            </span>
+                            <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
+                          </div>
+                        )
+                      ) : (
+                        <div className="pb-3 mb-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] font-mono text-[11px] font-semibold tabular-nums text-[var(--text-sub)]">
+                              第 {pageNum} 页
+                            </span>
+                            {status === 'translating' && (
+                              <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#B45309] font-medium">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
+                                <span>翻译中…</span>
                               </span>
                             )}
-                          </span>
-                          <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
+                            {status === 'done' && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-[#2E9E5B]">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>已译</span>
+                              </span>
+                            )}
+                            {status === 'idle' && (
+                              <span
+                                className={`text-[11px] ${
+                                  hasTranslatedContent
+                                    ? 'text-[#B45309]'
+                                    : 'text-[var(--text-faint)]'
+                                }`}
+                              >
+                                {hasTranslatedContent ? '部分已译' : '待翻译'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
 
-                      {/* Continuous article blocks */}
+                      {/* Page Content */}
                       {visibleBlocks.length === 0 ? (
                         <PageSkeleton translating={status === 'translating'} />
                       ) : (
-                        <div className="space-y-3">
+                        <div className={isOnlyMode ? 'space-y-3' : 'space-y-4'}>
                           {visibleBlocks.map((block) => (
                             <TranslationBlockCard
                               key={block.block_id}
                               block={block}
                               isActive={activeBlockId === block.block_id}
                               isRetrying={retryingBlockIds.has(block.block_id)}
-                              isOnlyMode
+                              isOnlyMode={isOnlyMode}
                               onSelect={stableSelectBlock}
                               onRetryBlock={stableRetryBlock}
                               onPreviewImage={stablePreviewImage}
@@ -1925,88 +1969,6 @@ export const PaperTranslationPane = forwardRef<
                   );
                 })}
               </div>
-            ) : (
-              pageNumbers.map((pageNum) => {
-                const page = pageMap.get(pageNum);
-                const status = getEffectivePageStatus(page);
-                const rawBlocks = page?.blocks ?? [];
-                const visibleBlocks = rawBlocks.filter(isRenderableBlock);
-                // 公式/参考文献等原文保留块的 translated_text 等同 source_text，不计入“已译”判断
-                const hasTranslatedContent = visibleBlocks.some(
-                  (b) => blockCanTranslate(b) && blockHasTranslation(b)
-                );
-                const isCurrent = pageNum === currentPage;
-
-                return (
-                  <article
-                    key={pageNum}
-                    data-trans-page={pageNum}
-                    style={{ backgroundColor: 'var(--pdf-page-bg)' }}
-                    className={`rounded-[18px] border shadow-[var(--card-shadow)] transition-colors px-4 sm:px-6 py-4.5 ${
-                      isCurrent
-                        ? 'border-[#D97706]/45'
-                        : 'border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {/* Page Header */}
-                    <div className="pb-3 mb-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] font-mono text-[11px] font-semibold tabular-nums text-[var(--text-sub)]">
-                          第 {pageNum} 页
-                        </span>
-                        {status === 'translating' && (
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#B45309] font-medium">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
-                            <span>翻译中…</span>
-                          </span>
-                        )}
-                        {status === 'done' && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#2E9E5B]">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>已译</span>
-                          </span>
-                        )}
-                        {status === 'idle' && (
-                          <span
-                            className={`text-[11px] ${
-                              hasTranslatedContent
-                                ? 'text-[#B45309]'
-                                : 'text-[var(--text-faint)]'
-                            }`}
-                          >
-                            {hasTranslatedContent ? '部分已译' : '待翻译'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Page Content */}
-                    {visibleBlocks.length === 0 ? (
-                      <PageSkeleton translating={status === 'translating'} />
-                    ) : (
-                      <div className="space-y-4">
-                        {visibleBlocks.map((block) => (
-                          <TranslationBlockCard
-                            key={block.block_id}
-                            block={block}
-                            isActive={activeBlockId === block.block_id}
-                            isRetrying={retryingBlockIds.has(block.block_id)}
-                            isOnlyMode={false}
-                            onSelect={stableSelectBlock}
-                            onRetryBlock={stableRetryBlock}
-                            onPreviewImage={stablePreviewImage}
-                          />
-                        ))}
-                        {status === 'translating' && (
-                          <div className="pt-2 border-t border-dashed border-[var(--border-subtle)]">
-                            <PageSkeleton translating />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                );
-              })
             )}
           </div>
         )}

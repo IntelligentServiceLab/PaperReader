@@ -180,6 +180,39 @@ export function WorkbenchPage() {
     signOutAll,
   });
 
+  const setZoomMode = viewer.setZoomMode;
+  const setScale = viewer.setScale;
+  const handleZoomIn = viewer.handleZoomIn;
+  const handleZoomOut = viewer.handleZoomOut;
+  const handleFitWidthViewer = viewer.handleFitWidth;
+
+  const handleToggleFitWidth = useCallback(() => {
+    if (translationViewMode === 'only') {
+      setZoomMode((prev) => (prev === 'fit-width' ? 'manual' : 'fit-width'));
+      return;
+    }
+    void handleFitWidthViewer();
+  }, [translationViewMode, setZoomMode, handleFitWidthViewer]);
+
+  const handleTransFontZoomIn = translation.handleTransFontZoomIn;
+  const handleTransFontZoomOut = translation.handleTransFontZoomOut;
+
+  const handleShortcutZoomIn = useCallback(() => {
+    if (translationViewMode === 'only') {
+      handleTransFontZoomIn();
+      return;
+    }
+    handleZoomIn();
+  }, [translationViewMode, handleTransFontZoomIn, handleZoomIn]);
+
+  const handleShortcutZoomOut = useCallback(() => {
+    if (translationViewMode === 'only') {
+      handleTransFontZoomOut();
+      return;
+    }
+    handleZoomOut();
+  }, [translationViewMode, handleTransFontZoomOut, handleZoomOut]);
+
   useWorkbenchShortcuts({
     activePaperId: library.activePaperId,
     searchOpen: viewer.searchOpen,
@@ -189,13 +222,11 @@ export function WorkbenchPage() {
     updateLeftCollapsed: layout.updateLeftCollapsed,
     updateRightCollapsed: layout.updateRightCollapsed,
     focusChatInput: conversation.focusChatInput,
-    handleZoomIn: viewer.handleZoomIn,
-    handleZoomOut: viewer.handleZoomOut,
-    handleFitWidth: viewer.handleFitWidth,
+    handleZoomIn: handleShortcutZoomIn,
+    handleZoomOut: handleShortcutZoomOut,
+    handleFitWidth: handleToggleFitWidth,
   });
 
-  const setZoomMode = viewer.setZoomMode;
-  const setScale = viewer.setScale;
   const handleSetScale = useCallback(
     (nextScale: number) => {
       setZoomMode('manual');
@@ -249,13 +280,14 @@ export function WorkbenchPage() {
   const settledCenterWidth = Math.max(240, layout.viewportWidth - reservedSidebarPx);
   const expectedPdfWidth =
     translation.translationViewMode === 'split'
-      ? Math.max(240, settledCenterWidth * (translation.splitLeftPct / 100))
+      ? Math.max(240, settledCenterWidth * (translation.splitLeftPct / 100) - 4)
       : settledCenterWidth;
   const expectedTransWidth =
     translation.translationViewMode === 'split'
-      ? Math.max(240, settledCenterWidth - expectedPdfWidth - 8)
+      ? Math.max(240, settledCenterWidth * ((100 - translation.splitLeftPct) / 100) - 4)
       : settledCenterWidth;
-  const layoutTransitionKey = `${layout.leftCollapsed ? '1' : '0'}-${layout.rightCollapsed ? '1' : '0'}`;
+  // 把翻译视图模式纳入过渡键，使 off ↔ split ↔ only 与侧栏折叠共享同一帧 GPU 缩放与宽度锁
+  const layoutTransitionKey = `${layout.leftCollapsed ? '1' : '0'}-${layout.rightCollapsed ? '1' : '0'}-${translation.translationViewMode}`;
 
   return (
     <div className="workbench-root h-screen w-screen flex flex-col bg-[#F3F1EC] overflow-hidden">
@@ -277,7 +309,11 @@ export function WorkbenchPage() {
         onZoomOut={viewer.handleZoomOut}
         onZoomIn={viewer.handleZoomIn}
         onSetScale={handleSetScale}
-        onFitWidth={() => void viewer.handleFitWidth()}
+        onFitWidth={handleToggleFitWidth}
+        transFontScale={translation.transFontScale}
+        onTransFontZoomOut={translation.handleTransFontZoomOut}
+        onTransFontZoomIn={translation.handleTransFontZoomIn}
+        onSetTransFontScale={translation.handleSetTransFontScale}
         selectMode={viewer.selectMode}
         onToggleSelectMode={() => {
           if (!viewer.selectMode && !shell.requireLlmKey('请先配置个人 LLM API Key，即可开启「框选提问」精读图表与公式。')) {
@@ -429,7 +465,10 @@ export function WorkbenchPage() {
           onCenterMouseMove={layout.handleCenterMouseMove}
           onCenterMouseLeave={layout.handleCenterMouseLeave}
           translationViewMode={translation.translationViewMode}
+          hasOpenedTranslation={translation.hasOpenedTranslation}
+          onChangeTranslationViewMode={translation.handleChangeTranslationViewMode}
           splitLeftPct={translation.splitLeftPct}
+          transFontScale={translation.transFontScale}
           onStartResizeSplit={translation.startResizeSplit}
           onResetSplitLeftPct={translation.resetSplitLeftPct}
           pdfRef={pdfRef}
