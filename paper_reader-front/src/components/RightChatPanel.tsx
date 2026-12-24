@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   AlertCircle,
   Check,
@@ -6,6 +14,7 @@ import {
   Code2,
   Copy,
   FileUp,
+  ImagePlus,
   KeyRound,
   Layers,
   Loader2,
@@ -29,6 +38,11 @@ import type {
 import { AuthCropImage } from './AuthCropImage';
 import { MarkdownContent } from './MarkdownContent';
 import { copyTextToClipboard } from '../utils/clipboard';
+import {
+  compressImageFile,
+  MAX_CHAT_IMAGES,
+  type PendingChatImage,
+} from '../utils/imageUpload';
 
 interface RightChatPanelProps {
   width: number;
@@ -52,7 +66,7 @@ interface RightChatPanelProps {
   onNewThread: () => void;
   onCompactThread: () => void;
   onClearPendingRegion: () => void;
-  onSendQuestion: (question: string) => void;
+  onSendQuestion: (question: string, images?: PendingChatImage[]) => void;
   onStopStreaming: () => void;
   onCitationClick: (target: CitationTarget, citationId: string) => void;
   onPreviewImage: (blobUrl: string, caption: string) => void;
@@ -293,8 +307,41 @@ export function RightChatPanel({
   onPreviewImage,
 }: RightChatPanelProps) {
   const [input, setInput] = useState('');
+  const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [compressingImages, setCompressingImages] = useState(false);
+  const [lastPaperId, setLastPaperId] = useState<string | null>(paperId);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageNoticeTimerRef = useRef<number | null>(null);
+
+  if (lastPaperId !== paperId) {
+    setLastPaperId(paperId);
+    setPendingImages([]);
+    setImageNotice(null);
+    setIsDraggingImage(false);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (imageNoticeTimerRef.current !== null) {
+        window.clearTimeout(imageNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showImageNotice = (text: string) => {
+    setImageNotice(text);
+    if (imageNoticeTimerRef.current !== null) {
+      window.clearTimeout(imageNoticeTimerRef.current);
+    }
+    imageNoticeTimerRef.current = window.setTimeout(() => {
+      imageNoticeTimerRef.current = null;
+      setImageNotice(null);
+    }, 3600);
+  };
 
   const normalizedParseStatus = (
     paperIngestStatus?.parseStatus ??
@@ -337,11 +384,104 @@ export function RightChatPanel({
     }
   }, [messages]);
 
+  const addImageFiles = async (files: File[]) => {
+    if (!files.length || !paperId || aiLocked) return;
+    const availableSlots = MAX_CHAT_IMAGES - pendingImages.length;
+    if (availableSlots <= 0) {
+      showImageNotice(`最多支持上传 ${MAX_CHAT_IMAGES} 张图片。`);
+      return;
+    }
+
+    const targets = files.slice(0, availableSlots);
+    const overflow = files.length > availableSlots;
+    setCompressingImages(true);
+    try {
+      const added: PendingChatImage[] = [];
+      let firstError: string | null = null;
+      for (let i = 0; i < targets.length; i += 1) {
+        try {
+          const compressed = await compressImageFile(targets[i], pendingImages.length + i + 1);
+          added.push(compressed);
+        } catch (err) {
+          if (!firstError) {
+            firstError = err instanceof Error ? err.message : '图片处理失败。';
+          }
+        }
+      }
+      if (added.length > 0) {
+        setPendingImages((prev) => [...prev, ...added].slice(0, MAX_CHAT_IMAGES));
+      }
+      if (firstError) {
+        showImageNotice(firstError);
+      } else if (overflow) {
+        showImageNotice(`单条消息最多支持 ${MAX_CHAT_IMAGES} 张图片，已保留前 ${MAX_CHAT_IMAGES} 张。`);
+      }
+    } finally {
+      setCompressingImages(false);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items || !items.length) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      // 仅在剪贴板含图片时拦截默认粘贴，纯文本粘贴保持原样。
+      e.preventDefault();
+      void addImageFiles(imageFiles);
+    }
+  };
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length > 0) {
+      void addImageFiles(files);
+    }
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!paperId || aiLocked) return;
+    if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+      e.preventDefault();
+      if (!isDraggingImage) setIsDraggingImage(true);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDraggingImage(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    setIsDraggingImage(false);
+    if (!paperId || aiLocked) return;
+    const droppedFiles = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (droppedFiles.length > 0) {
+      e.preventDefault();
+      void addImageFiles(droppedFiles);
+    }
+  };
+
   const submit = () => {
     const trimmed = input.trim();
-    if (!trimmed || !paperId || busy || aiLocked) return;
+    if ((!trimmed && pendingImages.length === 0) || !paperId || busy || aiLocked || compressingImages) {
+      return;
+    }
+    const attached = pendingImages.length > 0 ? pendingImages : undefined;
     setInput('');
-    onSendQuestion(trimmed);
+    setPendingImages([]);
+    setImageNotice(null);
+    onSendQuestion(trimmed, attached);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -644,11 +784,53 @@ export function RightChatPanel({
             }
 
             if (msg.role === 'user') {
+              const userImages = msg.user_images ?? [];
               return (
                 <div
                   key={msg.message_id ?? `usr-${idx}`}
-                  className="ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs"
+                  className="ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs space-y-2"
                 >
+                  {userImages.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {userImages.map((img, imgIdx) => {
+                        const caption = img.name || `截图 ${imgIdx + 1}`;
+                        if (img.url) {
+                          return (
+                            <AuthCropImage
+                              key={`${img.url}-${imgIdx}`}
+                              url={img.url}
+                              alt={`图 ${imgIdx + 1}`}
+                              caption={caption}
+                              onPreview={onPreviewImage}
+                            />
+                          );
+                        }
+                        if (img.previewUrl) {
+                          return (
+                            <button
+                              key={`preview-${imgIdx}`}
+                              type="button"
+                              onClick={() => onPreviewImage(img.previewUrl as string, caption)}
+                              title="点击查看大图"
+                              className="flex flex-col items-center gap-1 p-1 border border-[#E6E4DD] rounded-md bg-[#FAF9F6] hover:border-[#D97706] transition-colors cursor-pointer"
+                            >
+                              <div className="w-[74px] h-[54px] rounded overflow-hidden bg-[#F1EFEA] flex items-center justify-center">
+                                <img
+                                  src={img.previewUrl}
+                                  alt={caption}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <span className="text-[10.5px] font-mono text-[#57606A]">
+                                {`图 ${imgIdx + 1}`}
+                              </span>
+                            </button>
+                          );
+                        }
+                        return null;
+                      })}
+                    </div>
+                  )}
                   <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
                 </div>
               );
@@ -807,7 +989,30 @@ export function RightChatPanel({
           </div>
         )}
 
-        <div className="rounded-2xl border border-[#D1D5DB] bg-[#FAF9F6] focus-within:bg-white focus-within:border-[#D97706] focus-within:ring-4 focus-within:ring-[#D97706]/15 transition-all overflow-hidden">
+        {imageNotice && (
+          <div className="px-2.5 py-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] text-[11.5px] flex items-center justify-between gap-2">
+            <span>{imageNotice}</span>
+            <button
+              type="button"
+              onClick={() => setImageNotice(null)}
+              className="p-0.5 rounded hover:bg-[#FEE2E2] cursor-pointer shrink-0"
+              aria-label="关闭提示"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        <div
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`rounded-2xl border bg-[#FAF9F6] focus-within:bg-white focus-within:border-[#D97706] focus-within:ring-4 focus-within:ring-[#D97706]/15 transition-all overflow-hidden ${
+            isDraggingImage
+              ? 'border-dashed border-[#D97706] bg-[#FFFBEB]'
+              : 'border-[#D1D5DB]'
+          }`}
+        >
           {pendingRegion && (
             <div className="px-3 py-1.5 bg-[#FEF3C7] border-b border-[#FDE68A] text-[#92400E] text-[11.5px] flex items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
@@ -832,11 +1037,53 @@ export function RightChatPanel({
             </div>
           )}
 
+          {(pendingImages.length > 0 || compressingImages) && (
+            <div className="px-2.5 pt-2 pb-1 flex flex-wrap items-center gap-2 border-b border-[#E6E4DD]">
+              {pendingImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="relative group/thumb p-0.5 rounded-lg border border-[#E6E4DD] bg-white"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPreviewImage(img.dataUrl, img.name)}
+                    title={`点击放大预览：${img.name}`}
+                    className="block w-14 h-12 rounded-md overflow-hidden bg-[#F1EFEA] cursor-pointer"
+                  >
+                    <img
+                      src={img.dataUrl}
+                      alt={img.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                    title="移除图片"
+                    aria-label={`移除图片 ${img.name}`}
+                    className="absolute -top-1.5 -right-1.5 w-4.5 h-4.5 rounded-full bg-[#1C1917] text-white flex items-center justify-center shadow-xs hover:bg-[#DC2626] transition-colors cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+              {compressingImages && (
+                <div className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#8C959F]">
+                  <Loader2 className="w-3 h-3 animate-spin text-[#D97706]" />
+                  <span>正在压缩图片…</span>
+                </div>
+              )}
+            </div>
+          )}
+
           <textarea
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             disabled={!paperId || aiLocked}
             placeholder={
               isMissingLlmKey
@@ -847,15 +1094,37 @@ export function RightChatPanel({
                     ? 'AI 索引构建完成后自动解锁提问…'
                     : isParseFailed
                       ? '论文解析失败，请先重新上传解析…'
-                      : '针对论文或框选区域提问…'
+                      : '针对论文或框选区域提问，支持 Ctrl+V 粘贴截图…'
             }
             className="w-full min-h-[58px] max-h-[140px] resize-y px-3 pt-2.5 pb-1 bg-transparent focus:outline-none text-[13px] text-[#1F2328] placeholder:text-[#8C959F] disabled:cursor-not-allowed disabled:opacity-65"
           />
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            className="hidden"
+            onChange={handleFileInputChange}
+          />
+
           <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[#8C959F]">
-              Enter 发送 · Shift+Enter 换行 · Ctrl+/ 聚焦
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                disabled={!paperId || aiLocked || busy || pendingImages.length >= MAX_CHAT_IMAGES}
+                onClick={() => fileInputRef.current?.click()}
+                title={`上传图片（最多 ${MAX_CHAT_IMAGES} 张，支持 Ctrl+V 粘贴或拖拽）`}
+                className="ios-press h-7 w-7 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] hover:border-[#D97706] disabled:opacity-40 text-[#57606A] hover:text-[#1F2328] inline-flex items-center justify-center cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] text-[#8C959F] truncate">
+                {pendingImages.length > 0
+                  ? `已附 ${pendingImages.length}/${MAX_CHAT_IMAGES} 张图 · Enter 发送`
+                  : 'Enter 发送 · Ctrl+V 贴图'}
+              </span>
+            </div>
 
             {busy ? (
               <button
@@ -871,7 +1140,12 @@ export function RightChatPanel({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!paperId || aiLocked || !input.trim()}
+                disabled={
+                  !paperId ||
+                  aiLocked ||
+                  compressingImages ||
+                  (!input.trim() && pendingImages.length === 0)
+                }
                 className="ios-press h-8 px-3.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors shadow-xs"
               >
                 <Send className="w-3 h-3" />

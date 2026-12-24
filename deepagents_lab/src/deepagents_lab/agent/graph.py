@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import partial
+from pathlib import Path
 import time
 from typing import Any
 
@@ -24,6 +25,7 @@ from ..answer_schema import (
     SentImage,
     SubQuery,
 )
+from ..object_enrich import _encode_image_data_url
 from ..rag_answer import AnswerCaller, verify_citations
 from .context_manager import (
     _EPOCH_MAX_IMAGES,
@@ -82,6 +84,7 @@ from .prompts import (
     _PLANNER_SYSTEM_PROMPT,
     _REFLECTOR_SYSTEM_PROMPT,
     _SHARED_SYSTEM_PROMPT,
+    _VISUAL_DIRECT_SYSTEM_PROMPT,
     _build_shared_system_prompt,
 )
 from .spatial import build_citation_targets
@@ -89,7 +92,8 @@ from .state import AgentState, RunBudget, SelectionAnchor, ToolTrace
 from .store import AgentStore
 from .tools import PaperToolchain
 
-_VALID_ROUTES = {"chitchat", "clarify", "paper_qa"}
+_VALID_ROUTES = {"chitchat", "clarify", "paper_qa", "visual_direct"}
+_DEFAULT_VISUAL_QUESTION = "请结合图片内容进行详细解析。"
 
 
 class GraphState(AgentState, total=False):
@@ -105,6 +109,7 @@ class GraphState(AgentState, total=False):
     available_objects: list[AvailableObject]
     clarify_message: str
     sent_images: list[SentImage]
+    user_images: list[dict[str, Any]]
     allowed_citation_ids: list[str]
     normalized_context: AnswerContext
     epoch_state: dict[str, Any]
@@ -153,23 +158,30 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     question = (state.get("question") or "").strip()
     history = _compact_history(state.get("history") or [], max_messages=8)
     origin_anchor = state.get("origin_anchor")
+    user_images = list(state.get("user_images") or [])
+    planner_payload: dict[str, Any] = {
+        "paper_id": state.get("paper_id", ""),
+        "question": question,
+        "history": history,
+        "origin_anchor": origin_anchor,
+        "paper_static_prefix": deps.get_paper_prefix(state),
+    }
+    if user_images:
+        # 仅在附带截图时透传 user_images，保证无图纯文本载荷 100% 零回归。
+        planner_payload["user_images"] = user_images
     t_stage = _LLM_STAGE.set("planner")
     try:
-        decision = _invoke_guarded_caller(
-            deps.planner,
-            {
-                "paper_id": state.get("paper_id", ""),
-                "question": question,
-                "history": history,
-                "origin_anchor": origin_anchor,
-                "paper_static_prefix": deps.get_paper_prefix(state),
-            },
-        ) or {}
+        decision = _invoke_guarded_caller(deps.planner, planner_payload) or {}
     finally:
         _LLM_STAGE.reset(t_stage)
 
     raw_route = str(decision.get("route") or "paper_qa").strip().lower()
     route = raw_route if raw_route in _VALID_ROUTES else "paper_qa"
+    if not user_images and route == "visual_direct":
+        route = "paper_qa"
+    elif user_images and route == "clarify":
+        # 用户已经粘贴截图，不再反问模糊指代，兜底直接看图作答。
+        route = "visual_direct"
     raw_complexity = str(decision.get("complexity") or "complex").strip().lower()
     complexity = raw_complexity if raw_complexity in ("simple", "complex") else "complex"
     resolved_question = str(decision.get("resolved_question") or "").strip() or question
@@ -177,7 +189,7 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     need_visual_ids = _clean_str_list(decision.get("need_visual_ids"))
     need_parent_ids = _filter_parent_ids(decision.get("need_parent_ids"))
     calculations = _clean_str_list(decision.get("calculations"))
-    clarify_message = str(decision.get("clarify_message") or "").strip()
+    clarify_message = "" if (user_images and route == "visual_direct") else str(decision.get("clarify_message") or "").strip()
 
     if route == "paper_qa":
         if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
@@ -199,8 +211,24 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         "executed_queries": [],
         "clarify_message": clarify_message,
     }
-    # 复杂问题按策略抬高步数与工具额度；对应字段为 0 时保持原行为。
-    if complexity == "complex":
+    # 带图 paper_qa 强制收紧硬预算：最多 1 步、最多 2 次工具调用，杜绝多轮反思空转。
+    if user_images and route == "paper_qa":
+        current_budget = deps.toolchain.budget
+        target_steps = min(current_budget.max_steps, 1)
+        target_tools = min(current_budget.max_tool_calls, 2)
+        if (
+            target_steps != current_budget.max_steps
+            or target_tools != current_budget.max_tool_calls
+        ):
+            updated_budget = replace(
+                current_budget,
+                max_steps=target_steps,
+                max_tool_calls=target_tools,
+            )
+            deps.toolchain.budget = updated_budget
+            result["budget"] = updated_budget.to_dict()
+    # 无图复杂问题按原策略抬高步数与工具额度；对应字段为 0 时保持原行为。
+    elif complexity == "complex":
         current_budget = deps.toolchain.budget
         target_steps = max(current_budget.max_steps, current_budget.complex_steps)
         target_tools = max(current_budget.max_tool_calls, current_budget.complex_tool_calls)
@@ -511,6 +539,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     _emit_status("synthesize_answer", "正在生成回答…")
     route = state.get("route", "paper_qa")
     question = (state.get("question") or "").strip()
+    user_images_input = list(state.get("user_images") or [])
     token_cb = _TOKEN_EMITTER.get()
 
     if route == "clarify":
@@ -541,13 +570,48 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
             "stop_reason": "chitchat",
         }
 
+    if route == "visual_direct":
+        messages = [{"role": "system", "content": _VISUAL_DIRECT_SYSTEM_PROMPT}]
+        for item in _compact_history(state.get("history") or [], max_messages=6):
+            messages.append({"role": item["role"], "content": item["content"]})
+        user_content: list[dict[str, Any]] = [
+            {"type": "text", "text": question or _DEFAULT_VISUAL_QUESTION}
+        ]
+        for idx, img in enumerate(user_images_input, start=1):
+            raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
+            if not raw_path:
+                continue
+            path = Path(raw_path)
+            if path.is_file():
+                user_content.append({"type": "text", "text": f"[用户上传图片 {idx}]"})
+                user_content.append(
+                    {"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}}
+                )
+        messages.append({"role": "user", "content": user_content})
+        answer_text = _invoke_answerer_with_stream(
+            deps.answerer, messages, stage="answerer", thinking=False
+        )
+        return {
+            "answer": answer_text,
+            "sent_images": [],
+            "allowed_citation_ids": [],
+            "normalized_context": AnswerContext(),
+            "stop_reason": "visual_direct",
+        }
+
     evidence = list(state.get("evidence") or [])
     parent_contexts = list(state.get("parent_contexts") or [])
     inspected_images = list(state.get("inspected_images") or [])
     calculations = list(state.get("calculations") or [])
     has_ok_calc = any(item.ok and item.result is not None for item in calculations)
 
-    if not evidence and not parent_contexts and not inspected_images and not has_ok_calc:
+    if (
+        not evidence
+        and not parent_contexts
+        and not inspected_images
+        and not has_ok_calc
+        and not user_images_input
+    ):
         if token_cb is not None:
             token_cb(_EMPTY_EVIDENCE_MESSAGE)
         return {
@@ -574,7 +638,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         1
         for rec in inspected_images
         if rec.object_id and rec.object_id not in prior_seen_img_ids and rec.image_path
-    )
+    ) + len(user_images_input)
     if _should_compact_epoch(epoch_state, incoming_new_images=incoming_new_images):
         _emit_status("synthesize_answer", "正在压缩前序上下文并开启新纪元…")
         epoch_state = compact_thread_epoch(
@@ -599,6 +663,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         reused_citation_ids=reused_ids,
         include_history=not bool(prior_epoch_messages),
         prior_epoch_messages=prior_epoch_messages,
+        user_images=user_images_input or None,
     )
     allowed_ids = list(updated_meta["allowed_ids"])
     want_thinking = state.get("complexity", "complex") == "complex"
@@ -610,6 +675,10 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     user_images = [
         {"label": img.label, "path": img.path} for img in raw_sent_images if img.path
     ]
+    for idx, img in enumerate(user_images_input, start=1):
+        raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
+        if raw_path and Path(raw_path).is_file():
+            user_images.append({"label": f"[用户上传图片 {idx}]", "path": raw_path})
     next_seen_images = sorted(
         set(updated_meta["seen_image_ids"])
         | {img.object_id for img in raw_sent_images if img.object_id}
@@ -799,13 +868,14 @@ def run_paper_agent(
     history: list[dict[str, Any]] | None = None,
     budget: RunBudget | None = None,
     run_id: str | None = None,
+    user_images: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """执行单轮科研阅读 Agent 状态机，并在异常时将运行状态可靠标为 failed。
 
     参数：
         paper_id：当前论文标识。
         thread_id：目标会话 ID。
-        question：用户本轮自然语言提问，不得为空。
+        question：用户本轮自然语言提问；若提供 `user_images` 可为空并自动兜底。
         toolchain：绑定同篇论文的 `PaperToolchain` 实例。
         planner：意图路由与查询规划回调。
         reflector：证据充分性反思回调。
@@ -815,12 +885,24 @@ def run_paper_agent(
         history：可选近期会话历史；省略且提供 `store` 时自动从数据库加载。
         budget：可选单轮预算配置；省略时默认复用 `toolchain.budget`。
         run_id：可选自定义运行 ID；省略时自动生成。
+        user_images：可选用户上传截图列表（元素含 `path`、`abs_path`、`name`）。
 
     返回：
         包含 `run_id`、`thread_id`、`route`、`resolved_question`、`answer`、`citations`、
-        `citation_targets`、`sent_images`、`tool_traces`、`step_count`、`stop_reason`、`usage` 的结果字典。
+        `citation_targets`、`sent_images`、`user_images`、`tool_traces`、`step_count`、`stop_reason`、`usage` 的结果字典。
     """
+    raw_user_images = list(user_images or [])
+    stored_user_images = [
+        {
+            "path": str(item.get("path") or ""),
+            "name": str(item.get("name") or ""),
+        }
+        for item in raw_user_images
+        if isinstance(item, dict) and str(item.get("path") or "").strip()
+    ]
     cleaned_question = (question or "").strip()
+    if not cleaned_question and raw_user_images:
+        cleaned_question = _DEFAULT_VISUAL_QUESTION
     if not cleaned_question:
         raise ValueError("问题不能为空。")
 
@@ -839,7 +921,13 @@ def run_paper_agent(
     if store is not None:
         run_record = store.start_run(thread_id, cleaned_question, run_id=run_id)
         active_run_id = run_record["run_id"]
-        store.append_message(thread_id, "user", cleaned_question, run_id=active_run_id)
+        store.append_message(
+            thread_id,
+            "user",
+            cleaned_question,
+            run_id=active_run_id,
+            user_images=stored_user_images,
+        )
 
     graph = build_paper_agent_graph(
         toolchain,
@@ -875,6 +963,7 @@ def run_paper_agent(
         "citations": CitationCheck(),
         "citation_targets": {},
         "sent_images": [],
+        "user_images": raw_user_images,
         "allowed_citation_ids": [],
         "stop_reason": "",
     }
@@ -930,6 +1019,7 @@ def run_paper_agent(
         "citations": citations_result.to_dict(),
         "citation_targets": final_state.get("citation_targets", {}),
         "sent_images": [img.to_dict(include_label=False) for img in sent_images_result],
+        "user_images": stored_user_images,
         "tool_traces": [item.to_dict() for item in tool_traces_result],
         "step_count": final_state.get("step_count", 0),
         "stop_reason": final_state.get("stop_reason", ""),

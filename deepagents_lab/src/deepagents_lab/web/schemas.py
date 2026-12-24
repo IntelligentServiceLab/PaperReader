@@ -12,10 +12,19 @@ class RegionPayload(BaseModel):
     bbox: tuple[float, float, float, float]
 
 
+class UserImagePayload(BaseModel):
+    """前端上传的用户截图载荷（Base64 Data URL 格式）。"""
+
+    data_url: str
+    name: str = ""
+
+
 class AskRequest(BaseModel):
     """统一多模态科研问答请求体。"""
 
-    question: str
+    question: str = ""
+    # 最多 3 张；由路由层 validate_and_decode_user_images 统一返回 HTTP 400 中文提示。
+    images: list[UserImagePayload] = Field(default_factory=list)
     region: RegionPayload | None = None
     selected_text: str = ""
     note: str = ""

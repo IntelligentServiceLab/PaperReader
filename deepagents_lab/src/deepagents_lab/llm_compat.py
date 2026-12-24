@@ -39,6 +39,19 @@ def create_chat_completion_compat(
             if getattr(exc, "status_code", None) not in (400, 422):
                 raise
             err_text = f"{exc} {getattr(exc, 'body', '') or ''}".lower()
+            if any(
+                kw in err_text
+                for kw in (
+                    "image_url",
+                    "not support image",
+                    "does not support image",
+                    "multimodal",
+                    "vision",
+                    "unknown variant `image",
+                    "unknown variant 'image",
+                )
+            ):
+                raise
             if "temperature" in err_text and "temperature" in call_kwargs:
                 temp_flag["value"] = False
                 continue

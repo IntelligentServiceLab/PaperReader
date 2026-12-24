@@ -615,7 +615,9 @@ export function WorkbenchPage() {
               onNewThread={conversation.handleNewThread}
               onCompactThread={() => void conversation.handleCompactThread()}
               onClearPendingRegion={() => notes.setPendingRegion(null)}
-              onSendQuestion={(q) => void conversation.sendQuestionInternal(q)}
+              onSendQuestion={(q, images) =>
+                void conversation.sendQuestionInternal(q, undefined, images)
+              }
               onStopStreaming={conversation.handleStopStreaming}
               onCitationClick={notes.handleCitationClick}
               onPreviewImage={(src, caption) => shell.setPreviewImg({ src, caption })}

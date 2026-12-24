@@ -27,6 +27,10 @@ import type {
   ThreadItem,
 } from '../../../types/workbench';
 import { mergeBBoxes } from '../../../utils/highlights';
+import {
+  DEFAULT_VISUAL_QUESTION,
+  type PendingChatImage,
+} from '../../../utils/imageUpload';
 
 interface UsePaperConversationOptions {
   activePaperId: string | null;
@@ -188,7 +192,8 @@ export function usePaperConversation({
 
   const sendQuestionInternal = async (
     question: string,
-    overrideRegion?: PendingRegion | null
+    overrideRegion?: PendingRegion | null,
+    attachedImages?: PendingChatImage[]
   ) => {
     if (
       !activePaperId ||
@@ -201,9 +206,22 @@ export function usePaperConversation({
       return;
     }
 
+    const hasImages = Boolean(attachedImages && attachedImages.length > 0);
+    const effectiveQuestion =
+      question.trim() || (hasImages ? DEFAULT_VISUAL_QUESTION : '');
+    if (!effectiveQuestion) {
+      return;
+    }
+
     const effectiveRegion = overrideRegion !== undefined ? overrideRegion : pendingRegion;
 
-    const payload: AskStreamRequest = { question };
+    const payload: AskStreamRequest = { question: effectiveQuestion };
+    if (hasImages && attachedImages) {
+      payload.images = attachedImages.map((img) => ({
+        data_url: img.dataUrl,
+        name: img.name,
+      }));
+    }
     if (overrideRegion) {
       payload.region = { pdf_page: overrideRegion.pdf_page, bbox: overrideRegion.bbox };
       if (overrideRegion.selected_text) {
@@ -220,7 +238,17 @@ export function usePaperConversation({
       }
     }
 
-    const userMsg: ChatMessage = { role: 'user', content: question };
+    const userMsg: ChatMessage = {
+      role: 'user',
+      content: effectiveQuestion,
+      user_images:
+        hasImages && attachedImages
+          ? attachedImages.map((img) => ({
+              name: img.name,
+              previewUrl: img.dataUrl,
+            }))
+          : undefined,
+    };
     const assistantPlaceholder: ChatMessage = {
       role: 'assistant',
       content: '',
@@ -302,6 +330,18 @@ export function usePaperConversation({
       setMessages((prev) => {
         const next = [...prev];
         const lastIdx = next.length - 1;
+        // 收到 done 后用持久化的鉴权 crop URL 回填刚刚发送的用户消息图片，替代临时 base64 预览。
+        if (
+          finalResult.user_images &&
+          finalResult.user_images.length > 0 &&
+          lastIdx >= 1 &&
+          next[lastIdx - 1].role === 'user'
+        ) {
+          next[lastIdx - 1] = {
+            ...next[lastIdx - 1],
+            user_images: finalResult.user_images,
+          };
+        }
         if (lastIdx >= 0 && next[lastIdx].role === 'assistant') {
           next[lastIdx] = {
             ...next[lastIdx],

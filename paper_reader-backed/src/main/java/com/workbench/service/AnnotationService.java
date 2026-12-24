@@ -97,6 +97,7 @@ public class AnnotationService {
 
         Map<String, Object> opened = new HashMap<>(pythonAiClient.openAnnotation(annotationId));
         CropUrlRewriter.rewriteSentImagesInMap(opened);
+        CropUrlRewriter.rewriteMessageUserImagesInMap(opened);
 
         Object annObj = opened.get("annotation");
         if (annObj instanceof Map) {
@@ -196,6 +197,7 @@ public class AnnotationService {
 
         Map<String, Object> opened = pythonAiClient.openThread(threadId);
         CropUrlRewriter.rewriteSentImagesInMap(opened);
+        CropUrlRewriter.rewriteMessageUserImagesInMap(opened);
         return opened;
     }
 

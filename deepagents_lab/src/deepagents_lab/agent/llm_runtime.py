@@ -24,7 +24,7 @@ from openai import (
 
 from ..answer_schema import SubQuery
 from ..llm_compat import create_chat_completion_compat
-from ..object_enrich import _resolve_vlm_config
+from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer
 from .prompts import (
     _PLANNER_SYSTEM_PROMPT,
@@ -305,6 +305,73 @@ def _create_json_completion(
     )
 
 
+_VISION_UNSUPPORTED_MESSAGE = (
+    "当前配置的模型不支持图片理解，请在右上角「AI 配置」中切换为支持视觉的模型"
+    "（如 qwen3-vl-plus、gpt-4o 等）。"
+)
+_VISION_ERROR_KEYWORDS = (
+    "image_url",
+    "not support image",
+    "does not support image",
+    "does not support vision",
+    "not support vision",
+    "multimodal",
+    "vision",
+    "unknown variant `image",
+    "unknown variant 'image",
+    "invalid content type",
+    "expected a string",
+)
+
+
+def _is_vision_unsupported_error(exc: Exception) -> bool:
+    """识别纯文本模型拒绝接收多模态 `image_url` 输入的典型上游 400/422 错误。"""
+    if isinstance(exc, APIStatusError) and getattr(exc, "status_code", None) in (400, 422):
+        err_text = f"{exc} {getattr(exc, 'body', '') or ''}".lower()
+        return any(kw in err_text for kw in _VISION_ERROR_KEYWORDS)
+    err_text = str(exc).lower()
+    return any(
+        kw in err_text
+        for kw in (
+            "image_url",
+            "not support image",
+            "does not support image",
+            "unknown variant `image",
+            "unknown variant 'image",
+        )
+    )
+
+
+def _messages_have_image_url(messages: list[dict[str, Any]]) -> bool:
+    """判断消息列表中是否包含多模态 `image_url` 部件。"""
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+    return False
+
+
+def _resolve_user_image_paths(raw_images: Any) -> list[Path]:
+    """从载荷中的 `user_images` 字段提取本地存在的图片文件路径列表。"""
+    if not isinstance(raw_images, (list, tuple)):
+        return []
+    paths: list[Path] = []
+    for item in raw_images:
+        raw_path = ""
+        if isinstance(item, dict):
+            raw_path = str(item.get("abs_path") or item.get("path") or "").strip()
+        elif isinstance(item, (str, Path)):
+            raw_path = str(item).strip()
+        if not raw_path:
+            continue
+        candidate = Path(raw_path)
+        if candidate.is_file():
+            paths.append(candidate)
+    return paths
+
+
 def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
     """构造基于 OpenAI 兼容接口的默认意图路由与查询规划器。
 
@@ -322,20 +389,41 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
             payload：包含 `question`、`history` 和可选 `origin_anchor` 的上下文字典。
         """
         paper_prefix, clean_payload = _split_prefix_payload(payload)
+        raw_user_images = clean_payload.pop("user_images", None)
+        user_image_paths = _resolve_user_image_paths(raw_user_images)
         shared_system = _build_shared_system_prompt(paper_prefix)
         user_prompt = f"{_PLANNER_SYSTEM_PROMPT}\n\n输入载荷：\n{json.dumps(clean_payload, ensure_ascii=False)}"
-        response = _call_with_retry(
-            lambda: _create_json_completion(
-                client,
-                model=model,
-                messages=[
-                    {"role": "system", "content": shared_system},
-                    {"role": "user", "content": user_prompt},
-                ],
-                thinking_supported=thinking_supported,
-                temperature_supported=temperature_supported,
+        if user_image_paths:
+            # 仅在附带截图时升级为多模态 content 数组；无图请求保持纯文本以保 KV Cache 零回归。
+            user_content: str | list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            for idx, img_path in enumerate(user_image_paths, start=1):
+                user_content.append({"type": "text", "text": f"[用户附带图片 {idx}]"})
+                user_content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": _encode_image_data_url(img_path)},
+                    }
+                )
+        else:
+            user_content = user_prompt
+
+        try:
+            response = _call_with_retry(
+                lambda: _create_json_completion(
+                    client,
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": shared_system},
+                        {"role": "user", "content": user_content},
+                    ],
+                    thinking_supported=thinking_supported,
+                    temperature_supported=temperature_supported,
+                )
             )
-        )
+        except Exception as exc:
+            if user_image_paths and _is_vision_unsupported_error(exc):
+                raise ValueError(_VISION_UNSUPPORTED_MESSAGE) from exc
+            raise
         _record_openai_usage(response)
         content = (response.choices[0].message.content or "").strip()
         try:
@@ -438,7 +526,12 @@ def create_callers_from_config(
         参数：
             messages：多模态消息列表。
         """
-        return _call_with_retry(lambda: raw_answerer(messages))
+        try:
+            return _call_with_retry(lambda: raw_answerer(messages))
+        except Exception as exc:
+            if _messages_have_image_url(messages) and _is_vision_unsupported_error(exc):
+                raise ValueError(_VISION_UNSUPPORTED_MESSAGE) from exc
+            raise
 
     setattr(guarded_answerer, "_has_retry", True)
     return (

@@ -57,9 +57,42 @@ public final class CropUrlRewriter {
         if (resultNode == null || !resultNode.isObject()) {
             return;
         }
-        JsonNode sentImages = resultNode.get("sent_images");
-        if (sentImages != null && sentImages.isArray()) {
-            ArrayNode arr = (ArrayNode) sentImages;
+        rewriteImageArrayNode(resultNode.get("sent_images"));
+    }
+
+    /**
+     * 改写 SSE done 事件 result.user_images[].url 为网关前缀。
+     */
+    public static void rewriteUserImagesInJsonNode(JsonNode resultNode) {
+        if (resultNode == null || !resultNode.isObject()) {
+            return;
+        }
+        rewriteImageArrayNode(resultNode.get("user_images"));
+    }
+
+    /**
+     * 改写会话/标签历史响应中 messages[].user_images[].url 为网关前缀。
+     */
+    @SuppressWarnings("unchecked")
+    public static void rewriteMessageUserImagesInMap(Map<String, Object> container) {
+        if (container == null) {
+            return;
+        }
+        Object messagesObj = container.get("messages");
+        if (!(messagesObj instanceof List)) {
+            return;
+        }
+        for (Object msgItem : (List<Object>) messagesObj) {
+            if (msgItem instanceof Map) {
+                Map<String, Object> msgMap = (Map<String, Object>) msgItem;
+                rewriteSentImageList(msgMap.get("user_images"));
+            }
+        }
+    }
+
+    private static void rewriteImageArrayNode(JsonNode imageArray) {
+        if (imageArray != null && imageArray.isArray()) {
+            ArrayNode arr = (ArrayNode) imageArray;
             for (JsonNode item : arr) {
                 if (item != null && item.isObject()) {
                     ObjectNode obj = (ObjectNode) item;

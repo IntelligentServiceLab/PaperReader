@@ -9,6 +9,8 @@ import javax.validation.Valid;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.NotBlank;
+import javax.validation.constraints.Size;
+import java.util.List;
 
 /**
  * 多模态科研问答请求体（与 Python AskRequest 100% 字段对齐）。
@@ -17,8 +19,25 @@ import javax.validation.constraints.NotBlank;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AskRequest {
 
-    @NotBlank(message = "question 不能为空")
+    /** 用户上传图片载荷（Base64 Data URL）。 */
+    @Data
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class UserImageDto {
+
+        @NotBlank(message = "图片数据不能为空")
+        @JsonProperty("data_url")
+        @JsonAlias("dataUrl")
+        private String dataUrl;
+
+        private String name;
+    }
+
+    /** 提问文本；当附带 images 时允许为空（纯图提问）。 */
     private String question;
+
+    @Valid
+    @Size(max = 3, message = "单次最多上传 3 张图片")
+    private List<UserImageDto> images;
 
     @Valid
     private RegionPayloadDto region;

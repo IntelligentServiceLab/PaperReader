@@ -263,4 +263,126 @@ class ChatProxyServiceSseTest {
         assertTrue(json.contains("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能"));
         verify(pythonAiClient, never()).streamAsk(any(), any(), any());
     }
+
+    @Test
+    void validateAskPermissionsAllowsImageOnlyAndRejectsInvalidImages() {
+        PaperDoc readyDoc = new PaperDoc();
+        readyDoc.setPaperId("paper-img");
+        readyDoc.setParseStatus("READY");
+        when(paperService.assertUserHasPaperDoc(12L, "paper-img")).thenReturn(readyDoc);
+
+        // 1) 空文本 + 空图 -> 400
+        AskRequest emptyReq = new AskRequest();
+        emptyReq.setQuestion("   ");
+        BizException emptyEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-img", emptyReq));
+        assertEquals(400, emptyEx.getCode());
+
+        // 2) 非法 MIME -> 400
+        AskRequest.UserImageDto badMime = new AskRequest.UserImageDto();
+        badMime.setDataUrl("data:image/svg+xml;base64,PHN2Zz4=");
+        AskRequest badMimeReq = new AskRequest();
+        badMimeReq.setImages(Collections.singletonList(badMime));
+        BizException mimeEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-img", badMimeReq));
+        assertEquals(400, mimeEx.getCode());
+
+        // 3) 超过 3 张 -> 400
+        AskRequest.UserImageDto validImg = new AskRequest.UserImageDto();
+        validImg.setDataUrl("data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=");
+        validImg.setName("shot.webp");
+        AskRequest tooManyReq = new AskRequest();
+        tooManyReq.setImages(Arrays.asList(validImg, validImg, validImg, validImg));
+        BizException manyEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-img", tooManyReq));
+        assertEquals(400, manyEx.getCode());
+
+        // 4) 超大字符串 -> 400
+        StringBuilder huge = new StringBuilder("data:image/png;base64,");
+        for (int i = 0; i < 2_900_005; i++) {
+            huge.append('A');
+        }
+        AskRequest.UserImageDto hugeImg = new AskRequest.UserImageDto();
+        hugeImg.setDataUrl(huge.toString());
+        AskRequest hugeReq = new AskRequest();
+        hugeReq.setImages(Collections.singletonList(hugeImg));
+        BizException hugeEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-img", hugeReq));
+        assertEquals(400, hugeEx.getCode());
+
+        // 5) 纯图无文字合法请求 -> 放行
+        AskRequest imageOnlyReq = new AskRequest();
+        imageOnlyReq.setImages(Collections.singletonList(validImg));
+        chatProxyService.validateAskPermissions(12L, "paper-img", imageOnlyReq);
+    }
+
+    @Test
+    void processDoneEventRewritesUserImagesUrlAndSetsDefaultTitleForImageOnly() throws Exception {
+        AskRequest.UserImageDto img = new AskRequest.UserImageDto();
+        img.setDataUrl("data:image/webp;base64,UklGRg==");
+        img.setName("paste.webp");
+        AskRequest req = new AskRequest();
+        req.setImages(Collections.singletonList(img));
+
+        String doneJson = "{"
+                + "\"type\":\"done\","
+                + "\"result\":{"
+                + "  \"paper_id\":\"paper-img\","
+                + "  \"thread_id\":\"thr_img1\","
+                + "  \"run_id\":\"run_img1\","
+                + "  \"route\":\"visual_direct\","
+                + "  \"stop_reason\":\"visual_direct\","
+                + "  \"answer\":\"这是截图解析\","
+                + "  \"sent_images\":[],"
+                + "  \"user_images\":[{\"path\":\"images/user_uploads/abc.webp\",\"name\":\"paste.webp\",\"url\":\"/api/papers/paper-img/crop?path=images/user_uploads/abc.webp\"}],"
+                + "  \"usage\":{\"duration_ms\":500,\"llm_calls\":2,\"prompt_tokens\":300,\"completion_tokens\":80,\"total_tokens\":380,\"cached_tokens\":0}"
+                + "}"
+                + "}";
+
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(null);
+        when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
+
+        String rewritten = chatProxyService.processSsePayload(7L, "paper-img", req, doneJson);
+        JsonNode root = objectMapper.readTree(rewritten);
+        String url = root.path("result").path("user_images").get(0).path("url").asText();
+        assertEquals("/api/v1/papers/paper-img/crop?path=images/user_uploads/abc.webp", url);
+
+        ArgumentCaptor<UserAnnotationAcl> aclCaptor = ArgumentCaptor.forClass(UserAnnotationAcl.class);
+        verify(userAnnotationAclMapper).insert(aclCaptor.capture());
+        assertEquals("图片提问", aclCaptor.getValue().getTitle());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void openThreadRewritesMessageUserImageUrls() {
+        PaperDoc readyDoc = new PaperDoc();
+        readyDoc.setPaperId("paper-img");
+        readyDoc.setParseStatus("READY");
+        UserAnnotationAcl acl = new UserAnnotationAcl();
+        acl.setUserId(1L);
+        acl.setPaperId("paper-img");
+        acl.setThreadId("thr_img1");
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(acl);
+        when(paperService.assertUserHasPaper(1L, "paper-img")).thenReturn(null);
+
+        java.util.Map<String, Object> imgItem = new java.util.HashMap<>();
+        imgItem.put("path", "images/user_uploads/abc.webp");
+        imgItem.put("url", "/api/papers/paper-img/crop?path=images/user_uploads/abc.webp");
+        java.util.Map<String, Object> msg = new java.util.HashMap<>();
+        msg.put("role", "user");
+        msg.put("content", "解析图片");
+        msg.put("user_images", Collections.singletonList(imgItem));
+        java.util.Map<String, Object> pythonResp = new java.util.HashMap<>();
+        pythonResp.put("messages", Collections.singletonList(msg));
+        when(pythonAiClient.openThread("thr_img1")).thenReturn(pythonResp);
+
+        AnnotationService realAnnService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient);
+        java.util.Map<String, Object> opened = realAnnService.openThread(1L, "thr_img1");
+        java.util.List<java.util.Map<String, Object>> msgs =
+                (java.util.List<java.util.Map<String, Object>>) opened.get("messages");
+        java.util.List<java.util.Map<String, Object>> imgs =
+                (java.util.List<java.util.Map<String, Object>>) msgs.get(0).get("user_images");
+        assertEquals("/api/v1/papers/paper-img/crop?path=images/user_uploads/abc.webp", imgs.get(0).get("url"));
+    }
 }

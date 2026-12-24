@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
+import shutil
 import threading
 from typing import Any
 from urllib.parse import quote
+import uuid
 
 from fastapi import HTTPException, Request
 from langchain_core.embeddings import Embeddings
@@ -26,6 +30,242 @@ from .security import (
     require_user_llm,
     require_user_mineru_token,
 )
+
+
+MAX_USER_IMAGES = 3
+MAX_USER_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_USER_IMAGE_DATA_URL_LEN = 2_900_000
+DEFAULT_VISUAL_QUESTION = "请结合图片内容进行详细解析。"
+_USER_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+_SAFE_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_thread_id_segment(thread_id: str) -> str:
+    """校验会话 ID 仅含安全字符 `[A-Za-z0-9_-]+`，防止目录路径穿越。"""
+    cleaned = str(thread_id or "").strip()
+    if not cleaned or not _SAFE_THREAD_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"非法的 thread_id 目录段：{thread_id!r}")
+    return cleaned
+
+
+def _matches_image_magic(raw: bytes, subtype: str) -> bool:
+    """校验解码后的图片字节头魔数是否与声明的 MIME 子类型一致，防止伪造扩展名。"""
+    if subtype == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if subtype == "jpeg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if subtype == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
+
+
+def _sanitize_image_name(raw_name: str, index: int, ext: str) -> str:
+    """清理用户图片文件名，避免路径字符或超长名称污染元数据。"""
+    cleaned = Path(str(raw_name or "").replace("\\", "/")).name.strip()
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", cleaned)
+    if not cleaned:
+        return f"paste-{index}.{ext}"
+    return cleaned[:120]
+
+
+def validate_and_decode_user_images(images: list[Any] | None) -> list[dict[str, Any]]:
+    """在写盘前完成用户附图的无状态校验与 Base64 解码（可在全局锁外执行）。
+
+    参数：
+        images：请求体传入的 `UserImagePayload` 或等价字典列表。
+
+    返回：
+        含 `raw`、`ext`、`name` 的解码结果列表；任一项不合法时抛出 `HTTPException(400)`。
+    """
+    items = list(images or [])
+    if not items:
+        return []
+    if len(items) > MAX_USER_IMAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单条消息最多支持上传 {MAX_USER_IMAGES} 张图片。",
+        )
+
+    decoded: list[dict[str, Any]] = []
+    for idx, item in enumerate(items, start=1):
+        if isinstance(item, dict):
+            data_url = str(item.get("data_url") or "")
+            raw_name = str(item.get("name") or "")
+        else:
+            data_url = str(getattr(item, "data_url", "") or "")
+            raw_name = str(getattr(item, "name", "") or "")
+
+        if not data_url or len(data_url) > MAX_USER_IMAGE_DATA_URL_LEN:
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 张图片体积超出限制（单张最大 2MB）。",
+            )
+        match = _USER_IMAGE_DATA_URL_RE.match(data_url.strip())
+        if match is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 张图片格式不支持，仅允许 PNG、JPEG 或 WebP。",
+            )
+        subtype = match.group(1).lower()
+        b64_body = re.sub(r"\s+", "", match.group(2))
+        try:
+            raw = base64.b64decode(b64_body, validate=True)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 张图片 Base64 数据损坏。",
+            ) from exc
+
+        if not (1 <= len(raw) <= MAX_USER_IMAGE_BYTES):
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 张图片体积超出限制（单张最大 2MB）。",
+            )
+        if not _matches_image_magic(raw, subtype):
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 张图片文件内容与声明格式（{subtype}）不匹配。",
+            )
+
+        ext = "jpg" if subtype == "jpeg" else subtype
+        decoded.append(
+            {
+                "raw": raw,
+                "ext": ext,
+                "name": _sanitize_image_name(raw_name, idx, ext),
+            }
+        )
+    return decoded
+
+
+def save_user_images(
+    decoded_images: list[dict[str, Any]],
+    *,
+    mineru_dir: Path,
+    thread_id: str,
+) -> list[dict[str, Any]]:
+    """将已校验的用户截图按会话隔离落盘到 `mineru_dir/images/user_uploads/{thread_id}/`。
+
+    参数：
+        decoded_images：`validate_and_decode_user_images` 返回的解码结果。
+        mineru_dir：当前论文的 MinerU 结果根目录。
+        thread_id：归属会话 ID（仅允许 `[A-Za-z0-9_-]+`）。
+    """
+    if not decoded_images:
+        return []
+    safe_tid = _validate_thread_id_segment(thread_id)
+    uploads_root = (mineru_dir.resolve() / "images" / "user_uploads").resolve()
+    upload_dir = (uploads_root / safe_tid).resolve()
+    if upload_dir == uploads_root or not upload_dir.is_relative_to(uploads_root):
+        raise ValueError(f"非法的用户图片目录：{upload_dir}")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[dict[str, Any]] = []
+    for item in decoded_images:
+        ext = item["ext"]
+        filename = f"{uuid.uuid4().hex}.{ext}"
+        abs_path = (upload_dir / filename).resolve()
+        abs_path.write_bytes(item["raw"])
+        rel_path = f"images/user_uploads/{safe_tid}/{filename}"
+        saved.append(
+            {
+                "path": rel_path,
+                "abs_path": str(abs_path),
+                "name": item["name"],
+            }
+        )
+    return saved
+
+
+def delete_thread_user_images(*, mineru_dir: Path, thread_id: str) -> bool:
+    """安全级联删除指定会话对应的 `mineru_dir/images/user_uploads/{thread_id}/` 目录。
+
+    目录不存在或 thread_id 不合法时幂等返回 False，绝不影响同论文其他会话目录。
+
+    参数：
+        mineru_dir：对应论文的 MinerU 结果根目录。
+        thread_id：待清理的会话 ID。
+    """
+    try:
+        safe_tid = _validate_thread_id_segment(thread_id)
+    except ValueError:
+        return False
+    uploads_root = (mineru_dir.resolve() / "images" / "user_uploads").resolve()
+    target_dir = (uploads_root / safe_tid).resolve()
+    if target_dir == uploads_root or not target_dir.is_relative_to(uploads_root):
+        return False
+    if not target_dir.is_dir():
+        return False
+    shutil.rmtree(target_dir, ignore_errors=True)
+    return True
+
+
+def enrich_user_images(
+    user_images: list[dict[str, Any]],
+    *,
+    paper_id: str,
+    mineru_dir: Path,
+) -> list[dict[str, Any]]:
+    """为用户附图元数据补充可直接预览的 `/api/papers/{paper_id}/crop?path=...` URL。
+
+    参数：
+        user_images：消息或运行结果中的用户附图元数据列表。
+        paper_id：所属论文标识。
+        mineru_dir：该论文对应的 MinerU 结果根目录。
+    """
+    if not user_images:
+        return []
+    resolved_root = mineru_dir.resolve()
+    images_root = (resolved_root / "images").resolve()
+    enriched: list[dict[str, Any]] = []
+    for item in user_images:
+        if not isinstance(item, dict):
+            continue
+        copy_item: dict[str, Any] = {
+            "path": item.get("path", ""),
+            "name": item.get("name", ""),
+        }
+        raw_path = copy_item["path"]
+        if isinstance(raw_path, str) and raw_path.strip():
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                candidate = (resolved_root / candidate).resolve()
+            else:
+                candidate = candidate.resolve()
+            if candidate.is_relative_to(images_root) and candidate.is_file():
+                rel_path = candidate.relative_to(resolved_root).as_posix()
+                copy_item["path"] = rel_path
+                copy_item["url"] = (
+                    f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel_path, safe='/')}"
+                )
+        enriched.append(copy_item)
+    return enriched
+
+
+def enrich_message_user_images(
+    messages: list[dict[str, Any]],
+    *,
+    paper_id: str,
+    mineru_dir: Path,
+) -> list[dict[str, Any]]:
+    """为历史消息列表中所有携带 `user_images` 的用户消息补充鉴权预览 URL。"""
+    if not messages:
+        return []
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("user_images"):
+            copy_msg = dict(msg)
+            copy_msg["user_images"] = enrich_user_images(
+                msg["user_images"],
+                paper_id=paper_id,
+                mineru_dir=mineru_dir,
+            )
+            out.append(copy_msg)
+        else:
+            out.append(msg)
+    return out
 
 
 def enrich_sent_images(

@@ -44,6 +44,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ChatProxyService {
 
     private static final MediaType UTF8_TEXT_PLAIN = new MediaType("text", "plain", StandardCharsets.UTF_8);
+    private static final int MAX_USER_IMAGES = 3;
+    private static final int MAX_USER_IMAGE_DATA_URL_LEN = 2_900_000;
+    private static final String[] ALLOWED_DATA_URL_PREFIXES = {
+            "data:image/png;base64,",
+            "data:image/jpeg;base64,",
+            "data:image/webp;base64,"
+    };
 
     private final PaperService paperService;
     private final AnnotationService annotationService;
@@ -101,6 +108,8 @@ public class ChatProxyService {
             throw BizException.conflict("论文正在后台解析与构建 AI 索引中，请待右侧进度完成后再提问");
         }
 
+        validateAskInput(request);
+
         if (StringUtils.hasText(request.getThreadId())) {
             UserAnnotationAcl acl = annotationService.requireOwnedThread(userId, request.getThreadId().trim());
             if (!paperId.equals(acl.getPaperId())) {
@@ -110,6 +119,44 @@ public class ChatProxyService {
             UserAnnotationAcl acl = annotationService.requireOwnedAnnotation(userId, request.getAnnotationId().trim());
             if (!paperId.equals(acl.getPaperId())) {
                 throw BizException.badRequest("标签与当前论文不匹配");
+            }
+        }
+    }
+
+    private void validateAskInput(AskRequest request) {
+        if (request == null) {
+            throw BizException.badRequest("请输入问题或粘贴图片");
+        }
+        boolean hasQuestion = StringUtils.hasText(request.getQuestion());
+        List<AskRequest.UserImageDto> images = request.getImages();
+        boolean hasImages = images != null && !images.isEmpty();
+        if (!hasQuestion && !hasImages) {
+            throw BizException.badRequest("请输入问题或粘贴图片");
+        }
+        if (hasImages) {
+            if (images.size() > MAX_USER_IMAGES) {
+                throw BizException.badRequest("单次最多上传 3 张图片");
+            }
+            for (int i = 0; i < images.size(); i++) {
+                AskRequest.UserImageDto img = images.get(i);
+                String dataUrl = img != null ? img.getDataUrl() : null;
+                if (!StringUtils.hasText(dataUrl)) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 张图片数据为空");
+                }
+                if (dataUrl.length() > MAX_USER_IMAGE_DATA_URL_LEN) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 张图片体积超出限制（单张最大 2MB）");
+                }
+                String trimmed = dataUrl.trim().toLowerCase();
+                boolean allowed = false;
+                for (String prefix : ALLOWED_DATA_URL_PREFIXES) {
+                    if (trimmed.startsWith(prefix)) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (!allowed) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 张图片格式不支持，仅允许 PNG、JPEG 或 WebP");
+                }
             }
         }
     }
@@ -127,6 +174,7 @@ public class ChatProxyService {
             if ("done".equals(eventType) && root.has("result") && root.get("result").isObject()) {
                 JsonNode resultNode = root.get("result");
                 CropUrlRewriter.rewriteSentImagesInJsonNode(resultNode);
+                CropUrlRewriter.rewriteUserImagesInJsonNode(resultNode);
                 persistDoneArtifacts(userId, paperId, request, resultNode);
                 return objectMapper.writeValueAsString(root);
             }
@@ -303,6 +351,9 @@ public class ChatProxyService {
                     : request.getQuestion();
         }
         if (!StringUtils.hasText(candidate)) {
+            if (request != null && request.getImages() != null && !request.getImages().isEmpty()) {
+                return "图片提问";
+            }
             return "";
         }
         String trimmed = candidate.trim();

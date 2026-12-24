@@ -773,6 +773,7 @@ def _build_paper_qa_messages(
     reused_citation_ids: list[str] | None = None,
     include_history: bool = True,
     prior_epoch_messages: list[dict[str, Any]] | None = None,
+    user_images: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[SentImage]]:
     """将多轮上下文、标准化证据、批准裁图和确定性计算结果拼装为前缀缓存友好的多模态消息。
 
@@ -953,6 +954,32 @@ def _build_paper_qa_messages(
         calc_lines = [f"- {item.expression} = {item.result:g}" for item in ok_calcs]
         text_sections.append("=== 确定性计算器复算结果 ===\n" + "\n".join(calc_lines))
 
+    valid_user_images: list[tuple[str, Path]] = []
+    for idx, item in enumerate(user_images or [], start=1):
+        raw_path = ""
+        if isinstance(item, dict):
+            raw_path = str(item.get("abs_path") or item.get("path") or "").strip()
+        elif isinstance(item, (str, Path)):
+            raw_path = str(item).strip()
+        if not raw_path:
+            continue
+        candidate = Path(raw_path)
+        if candidate.is_file():
+            valid_user_images.append((f"[用户上传图片 {idx}]", candidate))
+
+    if valid_user_images and not evidence_lines and not parent_lines and not ok_calcs:
+        text_sections.append(
+            "=== 检索结果 ===\n"
+            "未在当前论文中检出与本轮问题直接相关的原文片段，请基于用户上传图片客观作答，"
+            "并说明未在当前论文中检出对应片段，切勿编造论文引用编号。"
+        )
+    elif valid_user_images:
+        text_sections.append(
+            "=== 用户附带图片 ===\n"
+            f"用户本轮同时附带了 {len(valid_user_images)} 张截图（见下方 [用户上传图片 N]），"
+            "请结合论文官方证据与用户截图进行对照分析；注意区分论文官方引用编号 [E*]/[R*] 与用户截图。"
+        )
+
     if complexity == "simple":
         text_sections.append(
             "【作答模式：简明直答（120~250字）】第一句直接用大白话正面定性回答；"
@@ -972,6 +999,9 @@ def _build_paper_qa_messages(
     user_text = f"{_PAPER_QA_SYSTEM_PROMPT}\n\n" + "\n\n".join(text_sections)
     user_content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
     for label, path in image_parts:
+        user_content.append({"type": "text", "text": label})
+        user_content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}})
+    for label, path in valid_user_images:
         user_content.append({"type": "text", "text": label})
         user_content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}})
 

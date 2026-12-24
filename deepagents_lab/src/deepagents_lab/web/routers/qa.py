@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import threading
 from typing import Any
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -21,7 +22,16 @@ from ...agent.graph import (
 )
 from ...agent.state import Region, RunBudget
 from ...rag_answer import AnswerCaller
-from ..context import AppContext, enrich_sent_images
+from ..context import (
+    DEFAULT_VISUAL_QUESTION,
+    AppContext,
+    delete_thread_user_images,
+    enrich_message_user_images,
+    enrich_sent_images,
+    enrich_user_images,
+    save_user_images,
+    validate_and_decode_user_images,
+)
 from ..schemas import AskRequest, InterruptRequest
 
 
@@ -47,8 +57,11 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             user_llm：可选按请求透传的 `(api_key, base_url, model)`，仅用于本次请求并在结束后关闭客户端。
         """
         cleaned_question = (req.question or "").strip()
-        if not cleaned_question:
-            raise HTTPException(status_code=400, detail="问题不能为空。")
+        decoded_images = validate_and_decode_user_images(req.images)
+        if not cleaned_question and not decoded_images:
+            raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
+        if not cleaned_question and decoded_images:
+            cleaned_question = DEFAULT_VISUAL_QUESTION
 
         default_budget = RunBudget()
         budget = RunBudget(
@@ -85,7 +98,18 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         raise HTTPException(status_code=404, detail=f"未找到会话：{req.thread_id}")
                     if thread_record["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="会话与当前论文不匹配。")
-                    result = service.ask_in_thread(req.thread_id, cleaned_question, budget=budget)
+                    try:
+                        saved_user_images = save_user_images(
+                            decoded_images, mineru_dir=mineru_dir, thread_id=req.thread_id
+                        )
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                    result = service.ask_in_thread(
+                        req.thread_id,
+                        cleaned_question,
+                        budget=budget,
+                        user_images=saved_user_images or None,
+                    )
                 elif req.annotation_id:
                     try:
                         opened = store_inst.open_annotation(req.annotation_id)
@@ -95,27 +119,66 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         ) from exc
                     if opened["annotation"]["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="标签与当前论文不匹配。")
+                    try:
+                        saved_user_images = save_user_images(
+                            decoded_images, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
+                        )
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
                     result = service.ask_in_thread(
-                        opened["thread_id"], cleaned_question, budget=budget
+                        opened["thread_id"],
+                        cleaned_question,
+                        budget=budget,
+                        user_images=saved_user_images or None,
                     )
                 elif req.region is not None:
                     try:
                         region = Region(pdf_page=req.region.pdf_page, bbox=req.region.bbox)
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    result = service.ask_with_selection(
-                        cleaned_question,
-                        region,
-                        selected_text=req.selected_text,
-                        note=req.note,
-                        budget=budget,
+                    new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    saved_user_images = save_user_images(
+                        decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
+                    try:
+                        result = service.ask_with_selection(
+                            cleaned_question,
+                            region,
+                            selected_text=req.selected_text,
+                            note=req.note,
+                            thread_id=new_thread_id,
+                            budget=budget,
+                            user_images=saved_user_images or None,
+                        )
+                    except Exception:
+                        if saved_user_images:
+                            delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
+                        raise
                 else:
-                    result = service.ask_new_thread(cleaned_question, budget=budget)
+                    new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    saved_user_images = save_user_images(
+                        decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
+                    )
+                    try:
+                        result = service.ask_new_thread(
+                            cleaned_question,
+                            thread_id=new_thread_id,
+                            budget=budget,
+                            user_images=saved_user_images or None,
+                        )
+                    except Exception:
+                        if saved_user_images:
+                            delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
+                        raise
 
                 result = dict(result)
                 result["sent_images"] = enrich_sent_images(
                     result.get("sent_images") or [],
+                    paper_id=paper_id,
+                    mineru_dir=mineru_dir,
+                )
+                result["user_images"] = enrich_user_images(
+                    result.get("user_images") or [],
                     paper_id=paper_id,
                     mineru_dir=mineru_dir,
                 )
@@ -140,27 +203,46 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             paper_id = opened["annotation"]["paper_id"]
             try:
                 paper = ctx.get_paper_record(paper_id)
+                mineru_dir = Path(paper["mineru_dir"])
                 latest_run = opened.get("latest_run")
                 if isinstance(latest_run, dict) and latest_run.get("sent_images"):
                     latest_run = dict(latest_run)
                     latest_run["sent_images"] = enrich_sent_images(
                         latest_run["sent_images"],
                         paper_id=paper_id,
-                        mineru_dir=Path(paper["mineru_dir"]),
+                        mineru_dir=mineru_dir,
                     )
                     opened["latest_run"] = latest_run
+                if opened.get("messages"):
+                    opened["messages"] = enrich_message_user_images(
+                        opened["messages"],
+                        paper_id=paper_id,
+                        mineru_dir=mineru_dir,
+                    )
             except HTTPException:
                 pass
         return opened
 
     @router.delete("/api/annotations/{annotation_id}")
     def delete_annotation(annotation_id: str) -> dict[str, Any]:
-        """删除指定文档标签及其绑定的会话、消息历史与纪元状态。"""
+        """删除指定文档标签及其绑定的会话、消息历史、纪元状态与该会话上传的图片目录。"""
         with ctx.lock:
             try:
-                return ctx.get_store().delete_annotation(annotation_id)
+                deleted = ctx.get_store().delete_annotation(annotation_id)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=f"未找到标签：{annotation_id}") from exc
+            tid = str(deleted.get("thread_id") or "")
+            pid = str(deleted.get("paper_id") or "")
+            if tid and pid:
+                try:
+                    paper = ctx.get_paper_record(pid)
+                    delete_thread_user_images(
+                        mineru_dir=Path(paper["mineru_dir"]),
+                        thread_id=tid,
+                    )
+                except HTTPException:
+                    pass
+            return deleted
 
     @router.get("/api/papers/{paper_id}/threads")
     def list_paper_threads(paper_id: str) -> dict[str, Any]:
@@ -183,17 +265,24 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}")
             messages = store_inst.get_thread_history(thread_id)
             latest_run = store_inst.get_latest_run(thread_id)
-            if isinstance(latest_run, dict) and latest_run.get("sent_images"):
-                try:
-                    paper = ctx.get_paper_record(thread_record["paper_id"])
+            try:
+                paper = ctx.get_paper_record(thread_record["paper_id"])
+                mineru_dir = Path(paper["mineru_dir"])
+                if isinstance(latest_run, dict) and latest_run.get("sent_images"):
                     latest_run = dict(latest_run)
                     latest_run["sent_images"] = enrich_sent_images(
                         latest_run["sent_images"],
                         paper_id=thread_record["paper_id"],
-                        mineru_dir=Path(paper["mineru_dir"]),
+                        mineru_dir=mineru_dir,
                     )
-                except HTTPException:
-                    pass
+                if messages:
+                    messages = enrich_message_user_images(
+                        messages,
+                        paper_id=thread_record["paper_id"],
+                        mineru_dir=mineru_dir,
+                    )
+            except HTTPException:
+                pass
         return {
             "thread": thread_record,
             "messages": messages,
@@ -237,8 +326,10 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
     def ask_paper_stream(paper_id: str, req: AskRequest, request: Request) -> StreamingResponse:
         """SSE 流式问答入口：实时推送节点进度（status）、回答增量（token）与最终结果（done）。"""
         user_llm = ctx.require_user_llm(request)
-        if not (req.question or "").strip():
-            raise HTTPException(status_code=400, detail="问题不能为空。")
+        if not (req.question or "").strip() and not req.images:
+            raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
+        # 在开启 SSE 流与获取全局锁前完成图片格式与体积校验，不合法时直接返回 400。
+        validate_and_decode_user_images(req.images)
 
         events_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 

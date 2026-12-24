@@ -151,7 +151,9 @@ class PaperAgentService:
         selected_text: str = "",
         note: str = "",
         title: str | None = None,
+        thread_id: str | None = None,
         budget: RunBudget | None = None,
+        user_images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """基于 PDF 选区创建 1:1 绑定的文档标签与会话，并执行首轮多模态问答。
 
@@ -161,7 +163,9 @@ class PaperAgentService:
             selected_text：可选划选原文摘录，默认空串。
             note：可选用户笔记，默认空串。
             title：可选会话标题；省略时由存储层生成默认标题。
+            thread_id：可选预分配会话 ID，用于按最终会话 ID 隔离归档上传图片。
             budget：可选本轮预算覆盖配置。
+            user_images：可选用户上传截图元数据列表。
 
         返回：
             包含 `annotation_id`、`thread_id`、`run_id`、`answer`、`citations`、
@@ -180,6 +184,7 @@ class PaperAgentService:
             anchor_block_ids=anchor.anchor_block_ids,
             note=note,
             title=title,
+            thread_id=thread_id,
         )
         effective_budget = budget if budget is not None else self.budget
         toolchain = self._new_toolchain(effective_budget)
@@ -195,6 +200,7 @@ class PaperAgentService:
             origin_anchor=anchor,
             history=[],
             budget=effective_budget,
+            user_images=user_images,
         )
         return {
             **result,
@@ -209,6 +215,7 @@ class PaperAgentService:
         question: str,
         *,
         budget: RunBudget | None = None,
+        user_images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """在已有会话中续聊：自动加载 SQLite 历史与绑定的选区锚点，且不锁死全篇检索。
 
@@ -216,6 +223,7 @@ class PaperAgentService:
             thread_id：已有会话 ID（可来自无选区会话或文档标签绑定会话）。
             question：用户本轮追问文本。
             budget：可选本轮预算覆盖配置。
+            user_images：可选用户上传截图元数据列表。
 
         返回：
             包含 `annotation_id`、`thread_id`、`run_id`、`answer`、`citations`、
@@ -237,6 +245,7 @@ class PaperAgentService:
             origin_anchor=origin_anchor,
             history=history,
             budget=effective_budget,
+            user_images=user_images,
         )
         return {
             **result,
@@ -249,14 +258,18 @@ class PaperAgentService:
         question: str,
         *,
         title: str | None = None,
+        thread_id: str | None = None,
         budget: RunBudget | None = None,
+        user_images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """新建不绑定文档选区的全篇自由问答会话并执行首轮问答。
 
         参数：
             question：用户本轮提问文本。
             title：可选会话标题；省略时截取问题前 40 个字符作为默认标题。
+            thread_id：可选预分配会话 ID，用于按最终会话 ID 隔离归档上传图片。
             budget：可选本轮预算覆盖配置。
+            user_images：可选用户上传截图元数据列表。
 
         返回：
             包含 `annotation_id`（为 None）、`thread_id`、`run_id`、`answer`、`citations`、
@@ -264,7 +277,8 @@ class PaperAgentService:
         """
         thread = self.store.create_thread(
             self.paper_id,
-            title=title if title is not None else question.strip()[:40],
+            title=title if title is not None else (question.strip()[:40] or "图片提问"),
+            thread_id=thread_id,
         )
         effective_budget = budget if budget is not None else self.budget
         toolchain = self._new_toolchain(effective_budget)
@@ -280,6 +294,7 @@ class PaperAgentService:
             origin_anchor=None,
             history=[],
             budget=effective_budget,
+            user_images=user_images,
         )
         return {
             **result,

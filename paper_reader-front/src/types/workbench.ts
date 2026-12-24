@@ -131,6 +131,19 @@ export interface CitationTarget {
   text?: string;
 }
 
+export interface UserImagePayload {
+  data_url: string;
+  name?: string;
+}
+
+export interface ChatUserImage {
+  path?: string;
+  name?: string;
+  url?: string;
+  /** 仅发送中的本地乐观预览用，不持久化 */
+  previewUrl?: string;
+}
+
 export interface SentImage {
   citation_id?: string;
   kind?: string;
@@ -170,6 +183,7 @@ export interface RunMeta {
   answer?: string;
   citation_targets?: Record<string, CitationTarget>;
   sent_images?: SentImage[];
+  user_images?: ChatUserImage[];
   tool_traces?: ToolTraceItem[];
   trace?: ToolTraceItem[];
   usage?: RunUsage;
@@ -182,6 +196,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   citation_targets?: Record<string, CitationTarget>;
+  user_images?: ChatUserImage[];
   created_at?: string;
   runMeta?: RunMeta | null;
   _runMeta?: RunMeta | null;
@@ -272,6 +287,7 @@ export interface UpdateAnnotationRequest {
 
 export interface AskStreamRequest {
   question: string;
+  images?: UserImagePayload[];
   thread_id?: string;
   annotation_id?: string;
   region?: PendingRegion;

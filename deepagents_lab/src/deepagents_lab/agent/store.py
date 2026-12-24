@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
     content TEXT NOT NULL,
     citation_targets_json TEXT NOT NULL DEFAULT '{}',
+    user_images_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE,
     FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE SET NULL
@@ -254,6 +255,18 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
     参数：
         row：sqlite3.Row 查询结果行。
     """
+    keys = row.keys()
+    raw_user_images = (
+        row["user_images_json"]
+        if "user_images_json" in keys and row["user_images_json"]
+        else "[]"
+    )
+    try:
+        user_images = json.loads(raw_user_images)
+        if not isinstance(user_images, list):
+            user_images = []
+    except (ValueError, TypeError):
+        user_images = []
     return {
         "message_id": row["message_id"],
         "thread_id": row["thread_id"],
@@ -261,6 +274,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         "role": row["role"],
         "content": row["content"],
         "citation_targets": json.loads(row["citation_targets_json"]),
+        "user_images": user_images,
         "created_at": row["created_at"],
     }
 
@@ -323,6 +337,14 @@ class AgentStore:
         if "usage_json" not in run_cols:
             self._conn.execute(
                 "ALTER TABLE runs ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        msg_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        if "user_images_json" not in msg_cols:
+            self._conn.execute(
+                "ALTER TABLE messages ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]'"
             )
         ppt_run_cols = {
             row["name"]
@@ -687,6 +709,7 @@ class AgentStore:
         *,
         run_id: str | None = None,
         citation_targets: dict[str, Any] | None = None,
+        user_images: list[dict[str, Any]] | None = None,
         message_id: str | None = None,
     ) -> dict[str, Any]:
         """向指定会话追加一条用户或助手消息，并同步更新会话的 updated_at。
@@ -697,6 +720,7 @@ class AgentStore:
             content：消息正文内容。
             run_id：可选关联的运行轮次 ID。
             citation_targets：可选引用回指高亮字典（键为 `E1`/`R1` 等引用编号），默认空字典。
+            user_images：可选用户附图轻量元数据列表（仅存相对路径 `path` 与文件名 `name`）。
             message_id：可选自定义消息 ID；省略时自动生成唯一 ID。
 
         返回：
@@ -708,15 +732,33 @@ class AgentStore:
         msg_id = message_id or _new_id("msg")
         now = _utc_now()
         targets = dict(citation_targets or {})
+        safe_user_images = [
+            {
+                "path": str(item.get("path") or ""),
+                "name": str(item.get("name") or ""),
+            }
+            for item in (user_images or [])
+            if isinstance(item, dict) and str(item.get("path") or "").strip()
+        ]
         with self._conn:
             self._conn.execute(
                 """
                 INSERT INTO messages (
-                    message_id, thread_id, run_id, role, content, citation_targets_json, created_at
+                    message_id, thread_id, run_id, role, content,
+                    citation_targets_json, user_images_json, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (msg_id, thread_id, run_id, role, content, _dump_json(targets), now),
+                (
+                    msg_id,
+                    thread_id,
+                    run_id,
+                    role,
+                    content,
+                    _dump_json(targets),
+                    _dump_json(safe_user_images),
+                    now,
+                ),
             )
             self._conn.execute(
                 "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
