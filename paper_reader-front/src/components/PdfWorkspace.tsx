@@ -23,6 +23,7 @@ import { PdfSearchBar } from './PdfSearchBar';
 import { TextSelectionPopover } from './TextSelectionPopover';
 import { PdfLoadingSkeleton } from './pdf-workspace/PdfLoadingSkeleton';
 import { PdfPageView } from './pdf-workspace/PdfPageView';
+import { resolveCrossRegionHighlights } from './pdf-workspace/resolveCrossRegionHighlights';
 import { usePdfDocument } from './pdf-workspace/usePdfDocument';
 import { usePdfEscapeKey } from './pdf-workspace/usePdfEscapeKey';
 import { usePdfPages } from './pdf-workspace/usePdfPages';
@@ -31,7 +32,7 @@ import { usePdfScrollTracking } from './pdf-workspace/usePdfScrollTracking';
 import { usePdfSearch } from './pdf-workspace/usePdfSearch';
 import { usePdfSelectionInteraction } from './pdf-workspace/usePdfSelectionInteraction';
 import type { PdfWorkspaceHandle, PdfWorkspaceProps } from './pdf-workspace/types';
-import type { BBox } from '../types/workbench';
+import type { BBox, CitationHighlight, TranslationBlock } from '../types/workbench';
 
 type PendingScrollTarget =
   | { kind: 'page'; pdfPage: number; smooth: boolean }
@@ -99,6 +100,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const containerRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pagesLayerRef = useRef<HTMLDivElement | null>(null);
+  const crossRegionCacheRef = useRef<Map<string, CitationHighlight[]>>(new Map());
   const devicePixelRatio = useDevicePixelRatio(260);
   const [highlightStyle, setHighlightStyle] = useState<HighlightDisplayStyle>(() =>
     readStoredHighlightStyle()
@@ -262,6 +264,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
 
   useEffect(() => {
     pendingScrollRef.current = null;
+    crossRegionCacheRef.current.clear();
     resetInteraction();
     setSearchMatches([]);
   }, [paperId, resetInteraction, setSearchMatches]);
@@ -284,6 +287,14 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
         scrollToHighlight(pdfPage, bbox, align);
       },
       computeFitWidthScale: () => computeFitWidthScale(4.0),
+      resolveBlockHighlights: (block: TranslationBlock) =>
+        resolveCrossRegionHighlights({
+          pdfDoc,
+          getCachedTextContent,
+          block,
+          cache: crossRegionCacheRef.current,
+          paperId,
+        }),
       clearHighlightInteraction,
       clearTextBoxInteraction,
       clearAnnotationInteraction,
@@ -293,7 +304,10 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       clearHighlightInteraction,
       clearTextBoxInteraction,
       computeFitWidthScale,
+      getCachedTextContent,
       isSidebarAnimatingRef,
+      paperId,
+      pdfDoc,
       pendingGpuCleanupRef,
       scrollToPage,
       scrollToHighlight,

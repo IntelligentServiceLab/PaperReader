@@ -96,6 +96,7 @@ export function usePaperTranslation({
   const fullTransAbortRef = useRef<AbortController | null>(null);
   const syncLockUntilRef = useRef<number>(0);
   const initialSplitFitPaperRef = useRef<string | null>(null);
+  const selectBlockSeqRef = useRef<number>(0);
 
   const abortTranslationStreams = useCallback(() => {
     fetchTransAbortRef.current?.abort();
@@ -420,18 +421,51 @@ export function usePaperTranslation({
 
   const handleSelectTranslationBlock = (block: TranslationBlock) => {
     syncLockUntilRef.current = Date.now() + 900;
+    const seq = ++selectBlockSeqRef.current;
     setActiveTransBlockId(block.block_id);
+    const regions =
+      block.source_regions && block.source_regions.length > 0
+        ? block.source_regions.filter((r) => r.pdf_page >= 1 && r.bbox?.length === 4)
+        : [];
+
+    if (regions.length > 1) {
+      setActiveHighlights(
+        regions.map((r) => ({
+          pdf_page: r.pdf_page,
+          bbox: r.bbox,
+          kind: block.block_type,
+          source_block_id: block.block_id,
+        }))
+      );
+      setActiveCitationId(null);
+      setHighlightVersion((v) => v + 1);
+      pdfRef.current?.scrollToHighlight(regions[0].pdf_page, regions[0].bbox);
+      return;
+    }
+
     if (block.bbox && block.bbox.length === 4) {
       setActiveHighlights([
         {
           pdf_page: block.pdf_page,
           bbox: block.bbox,
           kind: block.block_type,
+          source_block_id: block.block_id,
         },
       ]);
       setActiveCitationId(null);
       setHighlightVersion((v) => v + 1);
       pdfRef.current?.scrollToHighlight(block.pdf_page, block.bbox);
+
+      // Layer 2 兜底：异步通过 pdf.js 文本层定向补齐老论文跨栏/跨页第二框
+      const handle = pdfRef.current;
+      if (handle && block.block_type === 'text' && (block.source_text?.length ?? 0) >= 120) {
+        void handle.resolveBlockHighlights(block).then((resolved) => {
+          if (selectBlockSeqRef.current !== seq) return;
+          if (resolved.length > 1) {
+            setActiveHighlights(resolved);
+          }
+        });
+      }
     } else if (block.pdf_page) {
       pdfRef.current?.scrollToPage(block.pdf_page, true);
     }

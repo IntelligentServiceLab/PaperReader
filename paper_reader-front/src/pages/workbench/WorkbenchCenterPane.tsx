@@ -371,6 +371,7 @@ export function WorkbenchCenterPane({
           onStopFull={onStopFull}
           onRetryBlock={onRetryBlock}
           onSelectBlock={onSelectBlock}
+          onAskTextSelection={onAskTextSelection}
           onEnablePaperAi={onEnablePaperAi}
           onOpenAiSettings={onOpenAiSettings}
           onReuploadPaper={onReuploadPaper}

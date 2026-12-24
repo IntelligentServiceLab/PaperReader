@@ -1605,6 +1605,7 @@
   min-width: 56px;
   text-align: left;
   vertical-align: top;
+  white-space: pre-line;
   word-break: normal;
   overflow-wrap: break-word;
 }

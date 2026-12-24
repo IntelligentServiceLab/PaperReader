@@ -69,6 +69,18 @@ _ABNORMAL_MATH_REPAIR_INSTRUCTION = (
     "请先将其修正为语法合法的 LaTeX 公式（保留 `$...$` 或 `$$...$$` 定界符）再输出到译文中；"
     "所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符仍须原样保留。"
 )
+_TABLE_TRANSLATION_INSTRUCTION = (
+    "对于 `kind == \"table\"` 的表格文本：各单元格以 `\" | \"` 分隔，"
+    "**必须严格保持 `\" | \"` 的数量与顺序不变**；同一单元格内部以 `<br>` 标记分隔的多条条目"
+    "（如方法名列表、编号列表），**必须原样保留所有 `<br>` 标记，严禁删除或将多行合并粘连成一行**；"
+    "专有名词、方法缩写与引用编号保持清晰独立。"
+)
+_ALGORITHM_TRANSLATION_INSTRUCTION = (
+    "对于 `kind == \"algorithm\"` 的算法伪代码块：必须翻译算法标题与每一步的自然语言描述为简洁准确的科研中文；"
+    "**严格保留原有的逐行换行、缩进层级、步骤编号（如 `1:`、`2:`、`1.`）、控制流关键字"
+    "（如 `Require:`、`Ensure:`、`Input:`、`Output:`、`for ... do`、`if ... then`、`else`、`while`、`end for`、`end if`、`return` 可保留英文或规范对照）"
+    "以及所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符原样不动**。"
+)
 _NESTED_MATH_DELIMITER_RE = re.compile(r"(?:^|[^\\])(?:\\\(|\\\)|\\\[|\\\]|\$)")
 _DANGLING_SCRIPT_RE = re.compile(r"(?:^|[^\\])[_^]+(?=\s*(?:$|[)}\]]))")
 _ENV_TAG_RE = re.compile(r"(?:^|[^\\])\\(begin|end)\{([a-zA-Z*]+)\}")
@@ -100,6 +112,7 @@ CREATE TABLE IF NOT EXISTS translation_blocks (
     block_type TEXT NOT NULL,
     text_level INTEGER NOT NULL DEFAULT 0,
     bbox_json TEXT NOT NULL DEFAULT '[]',
+    source_regions_json TEXT NOT NULL DEFAULT '[]',
     source_text TEXT NOT NULL DEFAULT '',
     translated_text TEXT NOT NULL DEFAULT '',
     img_path TEXT NOT NULL DEFAULT '',
@@ -379,22 +392,96 @@ def _is_untranslated_zh(source_text: str, translated_text: str, target_lang: str
     return False
 
 
+def _normalize_cell_lines(raw_text: str) -> str:
+    """规范化单个表格单元格内的多行文本，以 `<br>` 保留显式换行边界。
+
+    参数：
+        raw_text：单元格内部拼接后的原始文本（含 `\\n` 换行标记）。
+    """
+    lines = [
+        re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+        for line in (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    non_empty = [line for line in lines if line]
+    return "<br>".join(non_empty)
+
+
 class _TableTextExtractor(HTMLParser):
-    """从 MinerU 表格 HTML 中提取可读单元格文本片段，用于参与翻译。"""
+    """从 MinerU 表格 HTML 中按单元格 `td`/`th` 提取文本，保留单元格内 `<br>` 换行边界。"""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
+        self.cells: list[str] = []
         self.segments: list[str] = []
+        self._cell_depth = 0
+        self._cell_parts: list[str] = []
+        self._outside_parts: list[str] = []
+
+    def _flush_outside(self) -> None:
+        """将单元格外部的非空兜底文本按行刷入 `segments`，防止极端 HTML 丢字。"""
+        if not self._outside_parts:
+            return
+        raw = "".join(self._outside_parts)
+        self._outside_parts = []
+        for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            cleaned = re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+            if cleaned:
+                self.segments.append(cleaned)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """追踪单元格边界及 `<br>` 换行标签。参数：tag 为标签名，attrs 为属性列表。"""
+        low = tag.lower()
+        if low in ("td", "th"):
+            if self._cell_depth == 0:
+                self._flush_outside()
+                self._cell_parts = []
+            self._cell_depth += 1
+        elif low == "br":
+            if self._cell_depth > 0:
+                self._cell_parts.append("\n")
+            else:
+                self._flush_outside()
+
+    def handle_endtag(self, tag: str) -> None:
+        """闭合单元格或块级子标签时保留换行与单元格分段。参数：tag 为标签名。"""
+        low = tag.lower()
+        if low in ("td", "th") and self._cell_depth > 0:
+            self._cell_depth -= 1
+            if self._cell_depth == 0:
+                cell_text = _normalize_cell_lines("".join(self._cell_parts))
+                self._cell_parts = []
+                if cell_text:
+                    self.cells.append(cell_text)
+                    self.segments.append(cell_text)
+        elif low in ("p", "div", "li"):
+            if self._cell_depth > 0:
+                self._cell_parts.append("\n")
+            else:
+                self._flush_outside()
+        elif low == "caption" and self._cell_depth == 0:
+            self._flush_outside()
 
     def handle_data(self, data: str) -> None:
-        """收集非空文本节点。参数：data 为 HTML 标签内的文本内容。"""
-        cleaned = data.strip()
-        if cleaned:
-            self.segments.append(cleaned)
+        """收集单元格内部或外部的文本数据。参数：data 为 HTML 标签内的文本内容。"""
+        if self._cell_depth > 0:
+            self._cell_parts.append(data)
+        else:
+            self._outside_parts.append(data)
+
+    def close(self) -> None:
+        """结束解析时冲刷任何未闭合的单元格或兜底文本。"""
+        super().close()
+        if self._cell_parts:
+            cell_text = _normalize_cell_lines("".join(self._cell_parts))
+            self._cell_parts = []
+            if cell_text:
+                self.cells.append(cell_text)
+                self.segments.append(cell_text)
+        self._flush_outside()
 
 
 def _extract_table_readable_text(table_html: str) -> str:
-    """提取表格 HTML 中的可读文本（以换行分隔），纯标签或空白时返回空串。
+    """提取表格 HTML 中的可读文本（单元格间以 ` | ` 分隔，单元格内换行保留为 `<br>`）。
 
     参数：
         table_html：MinerU 表格块的 HTML 字符串。
@@ -405,6 +492,52 @@ def _extract_table_readable_text(table_html: str) -> str:
     parser.feed(table_html)
     parser.close()
     return " | ".join(parser.segments)
+
+
+def _normalize_source_regions(
+    raw_regions: Any,
+    *,
+    fallback_page: int,
+    fallback_bbox: Any,
+) -> list[dict[str, Any]]:
+    """规整块的 1 对多 `source_regions` 列表；缺失时按主锚点 `(fallback_page, fallback_bbox)` 兜底。
+
+    参数：
+        raw_regions：来自 MinerU 或 SQLite 的原始区域列表。
+        fallback_page：主锚点 1-based 页码。
+        fallback_bbox：主锚点四元坐标框。
+    """
+    regions: list[dict[str, Any]] = []
+    if isinstance(raw_regions, list):
+        for item in raw_regions:
+            if not isinstance(item, dict):
+                continue
+            try:
+                page = int(item.get("pdf_page"))
+            except (TypeError, ValueError):
+                continue
+            bbox = item.get("bbox")
+            if (
+                page >= 1
+                and isinstance(bbox, (list, tuple))
+                and len(bbox) == 4
+            ):
+                try:
+                    coords = [float(v) for v in bbox]
+                except (TypeError, ValueError):
+                    continue
+                if coords[2] > coords[0] and coords[3] > coords[1]:
+                    regions.append({"pdf_page": page, "bbox": [round(v) for v in coords]})
+    if regions:
+        return regions
+    if isinstance(fallback_bbox, (list, tuple)) and len(fallback_bbox) == 4 and fallback_page >= 1:
+        try:
+            coords = [float(v) for v in fallback_bbox]
+        except (TypeError, ValueError):
+            return []
+        if coords[2] > coords[0] and coords[3] > coords[1]:
+            return [{"pdf_page": int(fallback_page), "bbox": [round(v) for v in coords]}]
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +562,19 @@ class TranslationStore:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA busy_timeout=5000;")
         self._conn.executescript(_TRANSLATE_SCHEMA_SQL)
+        self._migrate_schema()
         self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """检查老库表结构并平滑补齐新增列（如 `source_regions_json`），避免零停机升级报错。"""
+        cols = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(translation_blocks)").fetchall()
+        }
+        if "source_regions_json" not in cols:
+            self._conn.execute(
+                "ALTER TABLE translation_blocks ADD COLUMN source_regions_json TEXT NOT NULL DEFAULT '[]'"
+            )
 
     def close(self) -> None:
         """关闭底层 SQLite 数据库连接。"""
@@ -462,6 +607,7 @@ class TranslationStore:
                 (lang,),
             ).fetchone()
             if row is not None and row["content_list_sha256"] == sha256:
+                self._backfill_source_regions(lang, document)
                 self._backfill_structured_blocks(lang, document)
                 self.repair_untranslated_blocks(lang)
                 return {
@@ -483,6 +629,12 @@ class TranslationStore:
                 btype = str(block.get("type") or "text")
                 text_level = int(block.get("text_level") or 0)
                 bbox_json = json.dumps(block.get("bbox") or [], ensure_ascii=False)
+                source_regions = _normalize_source_regions(
+                    block.get("source_regions"),
+                    fallback_page=pdf_page,
+                    fallback_bbox=block.get("bbox"),
+                )
+                source_regions_json = json.dumps(source_regions, ensure_ascii=False)
                 img_path = str(block.get("img_path") or "")
                 table_html = ""
                 source_text = ""
@@ -500,7 +652,10 @@ class TranslationStore:
                         status = "skipped"
                     else:
                         status = "pending"
-                elif btype in ("equation", "ref_text", "algorithm", "code"):
+                elif btype == "algorithm":
+                    source_text = (block.get("text") or "").strip()
+                    status = "pending" if source_text else "skipped"
+                elif btype in ("equation", "ref_text", "code"):
                     source_text = (block.get("text") or "").strip()
                     translated_text = source_text
                     status = "skipped"
@@ -535,6 +690,7 @@ class TranslationStore:
                         btype,
                         text_level,
                         bbox_json,
+                        source_regions_json,
                         source_text,
                         translated_text,
                         img_path,
@@ -572,9 +728,9 @@ class TranslationStore:
                     """
                     INSERT INTO translation_blocks (
                         target_lang, block_id, pdf_page, block_index, block_type,
-                        text_level, bbox_json, source_text, translated_text,
+                        text_level, bbox_json, source_regions_json, source_text, translated_text,
                         img_path, table_html, status, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     block_rows,
                 )
@@ -791,18 +947,68 @@ class TranslationStore:
             )
         return self.get_page_blocks(target_lang, pdf_page)
 
+    def _backfill_source_regions(self, target_lang: str, document: MinerUDocument) -> int:
+        """在不重译的前提下，为旧缓存块补写从 `layout.json` 等提取的 1 对多 `source_regions_json`。
+
+        参数：
+            target_lang：目标翻译语种（如 `"zh-CN"`）。
+            document：当前论文的 `MinerUDocument` 实例。
+        """
+        candidates: list[tuple[str, str]] = []
+        for idx, block in enumerate(document.blocks):
+            regions = _normalize_source_regions(
+                block.get("source_regions"),
+                fallback_page=int(block.get("page_idx", 0)) + 1,
+                fallback_bbox=block.get("bbox"),
+            )
+            if len(regions) > 1:
+                candidates.append((document.block_id(idx), json.dumps(regions, ensure_ascii=False)))
+        if not candidates:
+            return 0
+
+        with self._lock:
+            existing_rows = self._conn.execute(
+                "SELECT block_id, source_regions_json FROM translation_blocks WHERE target_lang = ?",
+                (target_lang,),
+            ).fetchall()
+            existing_map = {str(r["block_id"]): str(r["source_regions_json"] or "[]") for r in existing_rows}
+            updates: list[tuple[str, str, str, str]] = []
+            now = _utc_now()
+            for bid, regions_json in candidates:
+                if bid not in existing_map:
+                    continue
+                try:
+                    cur = json.loads(existing_map[bid])
+                except ValueError:
+                    cur = []
+                if not isinstance(cur, list) or len(cur) < len(json.loads(regions_json)):
+                    updates.append((regions_json, now, target_lang, bid))
+            if not updates:
+                return 0
+            with self._conn:
+                self._conn.executemany(
+                    """
+                    UPDATE translation_blocks
+                    SET source_regions_json = ?, updated_at = ?
+                    WHERE target_lang = ? AND block_id = ?
+                    """,
+                    updates,
+                )
+            return len(updates)
+
     def _backfill_structured_blocks(self, target_lang: str, document: MinerUDocument) -> int:
-        """为旧缓存中缺失原文或被标为待译的 `algorithm`/`code` 块补写原文并设为原样保留（`skipped`）。
+        """迁移旧缓存结构化块：保持 `code` 原样 `skipped`，自动解锁未译 `algorithm` 为 `pending`。
 
         参数：
             target_lang：目标翻译语种（如 `"zh-CN"`）。
             document：当前论文的 `MinerUDocument` 实例。
 
         返回：
-            本次补写或规范化的块数量。
+            本次补写或解锁迁移的块数量。
         """
         lang = (target_lang or "zh-CN").strip() or "zh-CN"
-        candidates: list[tuple[str, int, str, str]] = []
+        code_candidates: list[tuple[str, int, str, str]] = []
+        algo_candidates: list[tuple[str, int, str, str]] = []
         for idx, block in enumerate(document.blocks):
             btype = str(block.get("type") or "")
             if btype not in ("algorithm", "code"):
@@ -811,15 +1017,19 @@ class TranslationStore:
             if not source_text:
                 continue
             img_path = str(block.get("img_path") or "")
-            candidates.append((document.block_id(idx), int(block.get("page_idx", 0)) + 1, source_text, img_path))
+            entry = (document.block_id(idx), int(block.get("page_idx", 0)) + 1, source_text, img_path)
+            if btype == "code":
+                code_candidates.append(entry)
+            else:
+                algo_candidates.append(entry)
 
-        if not candidates:
+        if not code_candidates and not algo_candidates:
             return 0
 
         with self._lock:
             existing_rows = self._conn.execute(
                 """
-                SELECT block_id, source_text, translated_text, status
+                SELECT block_id, block_type, source_text, translated_text, status
                 FROM translation_blocks
                 WHERE target_lang = ?
                   AND block_type IN ('algorithm', 'code')
@@ -827,9 +1037,10 @@ class TranslationStore:
                 (lang,),
             ).fetchall()
             existing_map = {str(r["block_id"]): r for r in existing_rows}
-            to_update = [
+
+            code_updates = [
                 (bid, page, src, img_path)
-                for bid, page, src, img_path in candidates
+                for bid, page, src, img_path in code_candidates
                 if bid in existing_map
                 and (
                     str(existing_map[bid]["source_text"] or "").strip() != src
@@ -837,43 +1048,85 @@ class TranslationStore:
                     or str(existing_map[bid]["status"] or "") != "skipped"
                 )
             ]
-            if not to_update:
+
+            algo_updates: list[tuple[str, int, str, str]] = []
+            for bid, page, src, img_path in algo_candidates:
+                row = existing_map.get(bid)
+                if row is None:
+                    continue
+                cur_src = str(row["source_text"] or "").strip()
+                cur_dst = str(row["translated_text"] or "").strip()
+                cur_status = str(row["status"] or "")
+                same_verbatim = bool(cur_dst) and re.sub(r"\s+", "", cur_dst) == re.sub(r"\s+", "", src)
+                needs_unlock = (
+                    cur_src != src
+                    or cur_status == "skipped"
+                    or (same_verbatim and _is_untranslated_zh(src, cur_dst, lang))
+                )
+                if needs_unlock:
+                    algo_updates.append((bid, page, src, img_path))
+
+            if not code_updates and not algo_updates:
                 return 0
 
             now = _utc_now()
-            affected_pages = sorted({page for _, page, _, _ in to_update})
             with self._conn:
-                self._conn.executemany(
-                    """
-                    UPDATE translation_blocks
-                    SET source_text = ?,
-                        translated_text = ?,
-                        img_path = CASE WHEN trim(img_path) = '' THEN ? ELSE img_path END,
-                        status = 'skipped',
-                        updated_at = ?
-                    WHERE target_lang = ? AND block_id = ?
-                    """,
-                    [(src, src, img_path, now, lang, bid) for bid, _, src, img_path in to_update],
-                )
-                for page in affected_pages:
-                    rem = self._conn.execute(
+                if code_updates:
+                    self._conn.executemany(
                         """
-                        SELECT COUNT(1) AS cnt
-                        FROM translation_blocks
-                        WHERE target_lang = ? AND pdf_page = ? AND status IN ('pending', 'failed')
+                        UPDATE translation_blocks
+                        SET source_text = ?,
+                            translated_text = ?,
+                            img_path = CASE WHEN trim(img_path) = '' THEN ? ELSE img_path END,
+                            status = 'skipped',
+                            updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
                         """,
-                        (lang, page),
-                    ).fetchone()
-                    if rem is not None and int(rem["cnt"]) == 0:
+                        [(src, src, img_path, now, lang, bid) for bid, _, src, img_path in code_updates],
+                    )
+                    for page in sorted({page for _, page, _, _ in code_updates}):
+                        rem = self._conn.execute(
+                            """
+                            SELECT COUNT(1) AS cnt
+                            FROM translation_blocks
+                            WHERE target_lang = ? AND pdf_page = ? AND status IN ('pending', 'failed')
+                            """,
+                            (lang, page),
+                        ).fetchone()
+                        if rem is not None and int(rem["cnt"]) == 0:
+                            self._conn.execute(
+                                """
+                                UPDATE translation_pages
+                                SET status = 'done', error = NULL, updated_at = ?
+                                WHERE target_lang = ? AND pdf_page = ?
+                                """,
+                                (now, lang, page),
+                            )
+
+                if algo_updates:
+                    self._conn.executemany(
+                        """
+                        UPDATE translation_blocks
+                        SET source_text = ?,
+                            translated_text = '',
+                            img_path = CASE WHEN trim(img_path) = '' THEN ? ELSE img_path END,
+                            status = 'pending',
+                            updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
+                        """,
+                        [(src, img_path, now, lang, bid) for bid, _, src, img_path in algo_updates],
+                    )
+                    for page in sorted({page for _, page, _, _ in algo_updates}):
                         self._conn.execute(
                             """
                             UPDATE translation_pages
-                            SET status = 'done', error = NULL, updated_at = ?
-                            WHERE target_lang = ? AND pdf_page = ?
+                            SET status = 'idle', error = NULL, updated_at = ?
+                            WHERE target_lang = ? AND pdf_page = ? AND status = 'done'
                             """,
                             (now, lang, page),
                         )
-            return len(to_update)
+
+            return len(code_updates) + len(algo_updates)
 
     def repair_untranslated_blocks(self, target_lang: str) -> int:
         """扫描已标为 `done` 但实际未译出中文的块并复位，同时自愈误判失败的作者/元数据块。
@@ -945,7 +1198,7 @@ class TranslationStore:
                 FROM translation_blocks
                 WHERE target_lang = ?
                   AND status = 'done'
-                  AND block_type IN ('title', 'text', 'image', 'table')
+                  AND block_type IN ('title', 'text', 'image', 'table', 'algorithm')
                 """,
                 (lang,),
             ).fetchall()
@@ -1088,13 +1341,26 @@ class TranslationStore:
     @staticmethod
     def _row_to_block(row: sqlite3.Row) -> dict[str, Any]:
         """将 `translation_blocks` 表行转换为前端/API 兼容字典。"""
+        pdf_page = int(row["pdf_page"])
+        bbox = json.loads(row["bbox_json"] or "[]")
+        raw_regions_str = row["source_regions_json"] if "source_regions_json" in row.keys() else "[]"
+        try:
+            parsed_regions = json.loads(raw_regions_str or "[]")
+        except ValueError:
+            parsed_regions = []
+        source_regions = _normalize_source_regions(
+            parsed_regions,
+            fallback_page=pdf_page,
+            fallback_bbox=bbox,
+        )
         return {
             "block_id": row["block_id"],
             "block_index": int(row["block_index"]),
-            "pdf_page": int(row["pdf_page"]),
+            "pdf_page": pdf_page,
             "block_type": row["block_type"],
             "text_level": int(row["text_level"]),
-            "bbox": json.loads(row["bbox_json"] or "[]"),
+            "bbox": bbox,
+            "source_regions": source_regions,
             "source_text": row["source_text"],
             "translated_text": row["translated_text"],
             "img_path": row["img_path"],
@@ -1326,6 +1592,12 @@ def _translate_single_block_plain(
             math_json = json.dumps(math_placeholders, ensure_ascii=False)
             extra_rules += f"\n{rule_idx}. `math_placeholders_readonly`（仅用于推断乱码符号，输出时仍必须保留 `<<MATH_*>>` 占位符）：{math_json}"
             rule_idx += 1
+    if block_type == "table":
+        extra_rules += f"\n{rule_idx}. {_TABLE_TRANSLATION_INSTRUCTION}"
+        rule_idx += 1
+    elif block_type == "algorithm":
+        extra_rules += f"\n{rule_idx}. {_ALGORITHM_TRANSLATION_INSTRUCTION}"
+        rule_idx += 1
     if has_abnormal_math:
         extra_rules += f"\n{rule_idx}. {_ABNORMAL_MATH_REPAIR_INSTRUCTION}"
     messages = [
@@ -1388,9 +1660,15 @@ def translate_single_page(
         batch_ids: list[str] = []
         has_fffd = False
         has_abnormal_math = False
+        has_table = False
+        has_algorithm = False
         for blk in batch:
             bid = blk["block_id"]
             batch_ids.append(bid)
+            if blk["block_type"] == "table":
+                has_table = True
+            elif blk["block_type"] == "algorithm":
+                has_algorithm = True
             protected, pmap = protect_placeholders(blk["source_text"], keep_abnormal_math=True)
             placeholders_by_id[bid] = pmap
             protected_by_id[bid] = protected
@@ -1417,6 +1695,12 @@ def translate_single_page(
         }
         extra_batch_rules = ""
         next_rule = 5
+        if has_table:
+            extra_batch_rules += f"\n{next_rule}. {_TABLE_TRANSLATION_INSTRUCTION}"
+            next_rule += 1
+        if has_algorithm:
+            extra_batch_rules += f"\n{next_rule}. {_ALGORITHM_TRANSLATION_INSTRUCTION}"
+            next_rule += 1
         if has_fffd:
             extra_batch_rules += f"\n{next_rule}. {_FFFD_REPAIR_INSTRUCTION}"
             next_rule += 1
@@ -1430,7 +1714,7 @@ def translate_single_page(
                     "严格遵守以下规则：\n"
                     "1. 原样保留所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符，绝不修改、拆分或删除；\n"
                     "2. 严格遵循 `glossary` 术语表中的译名保持全篇一致；\n"
-                    "3. `previous_page_context_readonly` 仅供跨页衔接参考，切勿重复翻译或输出；\n"
+                    "3. `previous_page_context_readonly` 仅供跨页衔接与术语一致参考，切勿重复翻译、合并吞并到本页段落，或将本页独立块合并输出；\n"
                     f"4. 仅输出一个严格 JSON 对象 `{{\"<block_id>\": \"<译文>\", ...}}`，键名与输入 `id` 一一对应，不要输出多余说明。{extra_batch_rules}"
                 ),
             },
@@ -1496,7 +1780,7 @@ def retry_single_block(
     """
     blk = store.get_block(target_lang, block_id)
     source = (blk.get("source_text") or "").strip()
-    if not source or blk["block_type"] in ("equation", "ref_text", "algorithm", "code"):
+    if not source or blk["block_type"] in ("equation", "ref_text", "code"):
         return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
     if blk["block_type"] == "text" and _is_passthrough_metadata(source):
         updated = store.save_single_block_translation(target_lang, block_id, source, status="skipped")
@@ -1508,6 +1792,10 @@ def retry_single_block(
     has_abnormal_math = any(_is_abnormal_latex_formula(m.group(0)) for m in _MATH_PATTERNS.finditer(source))
     math_refs = {k: v for k, v in pmap.items() if k.startswith("<<MATH_")} if has_fffd else {}
     extra_retry_rules = ""
+    if blk["block_type"] == "table":
+        extra_retry_rules += f"\n{_TABLE_TRANSLATION_INSTRUCTION}"
+    elif blk["block_type"] == "algorithm":
+        extra_retry_rules += f"\n{_ALGORITHM_TRANSLATION_INSTRUCTION}"
     if has_fffd:
         extra_retry_rules += f"\n{_FFFD_REPAIR_INSTRUCTION}"
     if has_abnormal_math:

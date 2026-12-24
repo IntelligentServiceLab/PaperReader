@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sqlite3
 from types import SimpleNamespace
 import unittest
 
@@ -13,6 +14,7 @@ from deepagents_lab.mineru import MinerUDocument
 from deepagents_lab.translation import (
     TranslationCoordinator,
     TranslationStore,
+    _extract_table_readable_text,
     _is_abnormal_latex_formula,
     _is_passthrough_metadata,
     _is_untranslated_zh,
@@ -563,8 +565,8 @@ class TranslationTests(unittest.TestCase):
                 self.assertIn(r"$G = (V, I, \mathcal{E})$", blocks[0]["translated_text"])
                 self.assertIn("异常/损坏公式", captured[0][0]["content"])
 
-    def test_algorithm_and_code_blocks_preserved_verbatim_without_llm(self) -> None:
-        """验证 MinerU algorithm 与 code 块完整提取原文且原样保留不送 LLM 翻译。"""
+    def test_algorithm_unlocked_and_code_preserved_verbatim(self) -> None:
+        """验证 algorithm 块初始化为 pending 并注入专用 Prompt 参与翻译，code 块保持 skipped 不翻。"""
         with TempDir(prefix="translation-algo-") as tmp:
             paper_dir = Path(tmp) / "paper"
             paper_dir.mkdir(parents=True, exist_ok=True)
@@ -574,7 +576,7 @@ class TranslationTests(unittest.TestCase):
                         "type": "algorithm",
                         "bbox": [60, 80, 940, 520],
                         "content": {
-                            "algorithm_caption": [{"type": "text", "content": "Table 1 Pseudocode of Algorithm"}],
+                            "algorithm_caption": [{"type": "text", "content": "Algorithm 1 Overall Procedure"}],
                             "algorithm_content": [
                                 {"type": "text", "content": "1. Obtain raw grid data "},
                                 {"type": "equation_inline", "content": "\\mathbf{D}"},
@@ -598,7 +600,7 @@ class TranslationTests(unittest.TestCase):
             )
             doc = MinerUDocument(paper_dir)
             self.assertEqual(doc.blocks[0]["type"], "algorithm")
-            self.assertIn("Table 1 Pseudocode of Algorithm", doc.blocks[0]["text"])
+            self.assertIn("Algorithm 1 Overall Procedure", doc.blocks[0]["text"])
             self.assertIn("1. Obtain raw grid data", doc.blocks[0]["text"])
             self.assertIn("$\\mathbf{D}$", doc.blocks[0]["text"])
             self.assertEqual(doc.blocks[0]["img_path"], "images/algo1.jpg")
@@ -606,23 +608,65 @@ class TranslationTests(unittest.TestCase):
             self.assertIn("Listing 1 Helper", doc.blocks[1]["text"])
             self.assertIn("def run_step(x):", doc.blocks[1]["text"])
 
-            def fail_if_called(_messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
-                raise AssertionError("algorithm/code 块不应调用 LLM 翻译")
+            captured_sys_prompts: list[str] = []
+
+            def fake_algo_llm(messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
+                captured_sys_prompts.append(messages[0]["content"])
+                payload = json.loads(messages[-1]["content"])
+                if "blocks" in payload:
+                    item = payload["blocks"][0]
+                    self.assertEqual(item["kind"], "algorithm")
+                    tokens = " ".join(re.findall(r"<<(?:MATH|CITE)_\d+>>", item["text"]))
+                    return (
+                        json.dumps(
+                            {item["id"]: f"算法 1 整体流程\n1. 获取原始电网数据 {tokens}\n2. for t = 1 to T do\n训练弱学习器\nend for"},
+                            ensure_ascii=False,
+                        ),
+                        {"prompt_tokens": 40, "completion_tokens": 30, "total_tokens": 70, "cached_tokens": 0},
+                    )
+                tokens = " ".join(re.findall(r"<<(?:MATH|CITE)_\d+>>", payload["text"]))
+                return (
+                    json.dumps(
+                        {"id": payload["id"], "text": f"重译算法 1 整体流程\n1. 获取原始电网数据 {tokens}"},
+                        ensure_ascii=False,
+                    ),
+                    {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50, "cached_tokens": 0},
+                )
 
             with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
                 store.ensure_initialized(doc, "zh-CN")
                 p1_init = store.get_page_blocks("zh-CN", 1)
-                self.assertEqual([b["status"] for b in p1_init], ["skipped", "skipped"])
-                self.assertEqual(p1_init[0]["translated_text"], p1_init[0]["source_text"])
+                self.assertEqual([b["status"] for b in p1_init], ["pending", "skipped"])
+                self.assertEqual(p1_init[0]["translated_text"], "")
                 self.assertEqual(p1_init[1]["translated_text"], p1_init[1]["source_text"])
-                self.assertEqual(store.get_page_status("zh-CN", 1), "done")
+                self.assertEqual(store.get_page_status("zh-CN", 1), "idle")
 
-                retried, usage = retry_single_block(store, p1_init[0]["block_id"], "zh-CN", fail_if_called)
-                self.assertEqual(retried["translated_text"], p1_init[0]["source_text"])
-                self.assertEqual(usage["total_tokens"], 0)
+                # code 块调用单块重试仍然原样跳过且零 Token 消耗
+                code_retried, code_usage = retry_single_block(
+                    store,
+                    p1_init[1]["block_id"],
+                    "zh-CN",
+                    lambda _m: (_ for _ in ()).throw(AssertionError("code 块不应调用 LLM")),
+                )
+                self.assertEqual(code_retried["translated_text"], p1_init[1]["source_text"])
+                self.assertEqual(code_usage["total_tokens"], 0)
 
-    def test_legacy_cache_backfills_empty_skipped_algorithm_block(self) -> None:
-        """验证旧缓存中空 skipped 或 pending 的 algorithm 块在重读时自动补写原文并原样保留。"""
+                # algorithm 块走整页翻译并验证专用 Prompt 规则注入
+                p1_after, _ = translate_single_page(store, 1, "zh-CN", fake_algo_llm)
+                self.assertEqual(p1_after[0]["status"], "done")
+                self.assertIn("算法 1 整体流程", p1_after[0]["translated_text"])
+                self.assertIn(r"$\mathbf{D}$", p1_after[0]["translated_text"])
+                self.assertIn('kind == "algorithm"', captured_sys_prompts[0])
+
+                # algorithm 块单块重译也注入专用 Prompt 规则
+                retried, usage = retry_single_block(store, p1_init[0]["block_id"], "zh-CN", fake_algo_llm)
+                self.assertEqual(retried["status"], "done")
+                self.assertIn("重译算法 1 整体流程", retried["translated_text"])
+                self.assertGreater(usage["total_tokens"], 0)
+                self.assertIn('kind == "algorithm"', captured_sys_prompts[-1])
+
+    def test_legacy_cache_unlocks_skipped_algorithm_block_to_pending(self) -> None:
+        """验证旧缓存中空 skipped 或原样 skipped 的 algorithm 块在重读时自动迁移解锁为 pending。"""
         with TempDir(prefix="translation-backfill-") as tmp:
             paper_dir = Path(tmp) / "paper"
             paper_dir.mkdir(parents=True, exist_ok=True)
@@ -634,7 +678,7 @@ class TranslationTests(unittest.TestCase):
                         "content": {
                             "algorithm_caption": [],
                             "algorithm_content": [
-                                {"type": "text", "content": "1. Obtain raw grid voltage and current data."},
+                                {"type": "text", "content": "1. Obtain raw grid voltage and current data for training."},
                             ],
                         },
                     }
@@ -648,22 +692,340 @@ class TranslationTests(unittest.TestCase):
             with TranslationStore(db_path) as store:
                 store.ensure_initialized(doc, "zh-CN")
                 bid = doc.block_id(0)
-                # 模拟旧版缓存状态：source_text 为空、translated_text 为空、status='skipped'
+                # 模拟旧版缓存状态：source_text 有值或为空、status='skipped'、页 status='done'
                 with store._conn:  # noqa: SLF001
                     store._conn.execute(  # noqa: SLF001
                         "UPDATE translation_blocks SET source_text = '', translated_text = '', status = 'skipped' WHERE block_id = ?",
                         (bid,),
                     )
                     store._conn.execute(  # noqa: SLF001
-                        "UPDATE translation_pages SET status = 'idle' WHERE pdf_page = 1"
+                        "UPDATE translation_pages SET status = 'done' WHERE pdf_page = 1"
                     )
 
                 store.ensure_initialized(doc, "zh-CN")
                 blocks = store.get_page_blocks("zh-CN", 1)
-                self.assertEqual(blocks[0]["status"], "skipped")
+                self.assertEqual(blocks[0]["status"], "pending")
                 self.assertIn("Obtain raw grid voltage and current data", blocks[0]["source_text"])
-                self.assertEqual(blocks[0]["translated_text"], blocks[0]["source_text"])
+                self.assertEqual(blocks[0]["translated_text"], "")
+                self.assertEqual(store.get_page_status("zh-CN", 1), "idle")
+
+                # 若旧缓存把未译英文 algorithm 块误标为 done，repair_untranslated_blocks 也应重置为 pending
+                store.save_page_translations("zh-CN", 1, {bid: blocks[0]["source_text"]})
                 self.assertEqual(store.get_page_status("zh-CN", 1), "done")
+                repaired = store.repair_untranslated_blocks("zh-CN")
+                self.assertEqual(repaired, 1)
+                self.assertEqual(store.get_page_status("zh-CN", 1), "idle")
+                self.assertEqual(store.get_page_blocks("zh-CN", 1)[0]["status"], "pending")
+
+    def test_extract_table_readable_text_preserves_cell_line_breaks(self) -> None:
+        """验证表格 HTML 按单元格粒度提取，单元格内 <br>/<p>/\\n 保留为 <br> 且跨单元格以 | 分隔。"""
+        table_html = (
+            "<table>"
+            "<thead><tr><th>Category</th><th>Methods</th></tr></thead>"
+            "<tbody>"
+            "<tr>"
+            "<td><b>LLM</b> <span>Evolution</span></td>"
+            "<td>OPRO<br>LMX<br/>LMEA</td>"
+            "</tr>"
+            "<tr>"
+            "<td><p>Line 1</p><p>Line 2</p></td>"
+            "<td>Item A\n  Item B\n</td>"
+            "</tr>"
+            "</tbody>"
+            "</table>"
+        )
+        extracted = _extract_table_readable_text(table_html)
+        self.assertEqual(
+            extracted,
+            "Category | Methods | LLM Evolution | OPRO<br>LMX<br>LMEA | Line 1<br>Line 2 | Item A<br>Item B",
+        )
+        self.assertNotIn("\n", extracted)
+
+        # 极端兜底：无 td/th 包裹的纯文本不丢字
+        stray_html = "<div>Alpha</div><div>Beta</div>"
+        self.assertEqual(_extract_table_readable_text(stray_html), "Alpha | Beta")
+
+    def test_table_translation_prompt_rule_injected_in_batch_fallback_and_retry(self) -> None:
+        """验证包含 table 块时批量、纯文本兜底与单块重试 Prompt 均注入 <br> 与 | 保留规则。"""
+        with TempDir(prefix="translation-table-prompt-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "table",
+                        "bbox": [100, 100, 900, 350],
+                        "content": {
+                            "table_caption": [{"type": "text", "content": "Table 2 Baseline comparison."}],
+                            "table_footnote": [],
+                            "html": "<table><tr><th>Method</th><th>Variants</th></tr><tr><td>LLM</td><td>OPRO<br>LMX</td></tr></table>",
+                        },
+                    }
+                ]
+            ]
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            sys_prompts: list[str] = []
+
+            def fake_table_llm(messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
+                sys_msg = messages[0]["content"]
+                sys_prompts.append(sys_msg)
+                user_msg = messages[-1]["content"]
+                if "仅输出该段的中文译文纯文本" in sys_msg:
+                    return (
+                        "表 2 基线对比。\n方法 | 变体 | 大语言模型 | OPRO<br>LMX",
+                        {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35, "cached_tokens": 0},
+                    )
+                payload = json.loads(user_msg)
+                if "blocks" in payload:
+                    # 模拟批量返回漏译以触发 _translate_single_block_plain 兜底校验
+                    return (
+                        json.dumps({payload["blocks"][0]["id"]: payload["blocks"][0]["text"]}, ensure_ascii=False),
+                        {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35, "cached_tokens": 0},
+                    )
+                return (
+                    json.dumps(
+                        {"id": payload["id"], "text": "表 2 重译对比。\n方法 | 变体 | 大语言模型 | OPRO<br>LMX"},
+                        ensure_ascii=False,
+                    ),
+                    {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35, "cached_tokens": 0},
+                )
+
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                blocks, _ = translate_single_page(store, 1, "zh-CN", fake_table_llm)
+                self.assertEqual(blocks[0]["status"], "done")
+                self.assertIn("OPRO<br>LMX", blocks[0]["translated_text"])
+                # 批量与兜底两个 Prompt 均应包含表格专用规则
+                self.assertEqual(len(sys_prompts), 2)
+                for p in sys_prompts:
+                    self.assertIn('kind == "table"', p)
+                    self.assertIn("<br>", p)
+
+                retried, _ = retry_single_block(store, blocks[0]["block_id"], "zh-CN", fake_table_llm)
+                self.assertEqual(retried["status"], "done")
+                self.assertIn('kind == "table"', sys_prompts[-1])
+                self.assertIn("<br>", sys_prompts[-1])
+
+    def test_source_regions_extracted_from_layout_cross_column_and_cross_page(self) -> None:
+        """验证从 MinerU layout.json 逐行 lines 聚类提取同页跨栏与跨页（含隐式跨页）source_regions。"""
+        with TempDir(prefix="translation-regions-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            # 1000x1000 页面简化坐标：p1 块 0 为左栏底→右栏顶，p1 块 1 为左栏底→右栏底→第 2 页左栏顶（隐式跨页）
+            pages = [
+                [
+                    {
+                        "type": "paragraph",
+                        "bbox": [70, 700, 490, 900],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Cross column paragraph."}]},
+                    },
+                    {
+                        "type": "paragraph",
+                        "bbox": [70, 920, 490, 960],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Cross col and cross page paragraph."}]},
+                    },
+                ],
+                [
+                    {
+                        "type": "paragraph",
+                        "bbox": [70, 300, 490, 420],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Independent page 2 paragraph."}]},
+                    }
+                ],
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "page_idx": 0,
+                        "para_blocks": [
+                            {
+                                "type": "text",
+                                "bbox": [70, 700, 490, 900],
+                                "lines": [
+                                    {"bbox": [75, 705, 488, 725]},
+                                    {"bbox": [75, 875, 488, 895]},
+                                    {"bbox": [510, 120, 920, 140]},
+                                    {"bbox": [510, 260, 880, 280]},
+                                ],
+                            },
+                            {
+                                "type": "text",
+                                "bbox": [70, 920, 490, 960],
+                                "lines": [
+                                    {"bbox": [75, 922, 488, 940]},
+                                    {"bbox": [75, 942, 488, 958]},
+                                    {"bbox": [510, 860, 920, 880]},
+                                    {"bbox": [510, 910, 920, 930]},
+                                    # 隐式跨页至第 2 页左上角（无 page_idx）
+                                    {"bbox": [75, 60, 488, 80]},
+                                    {"bbox": [75, 85, 340, 105]},
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "page_size": [1000, 1000],
+                        "page_idx": 1,
+                        "para_blocks": [
+                            {
+                                "type": "text",
+                                "bbox": [70, 300, 490, 420],
+                                "lines": [
+                                    {"bbox": [75, 305, 488, 325]},
+                                    {"bbox": [75, 395, 420, 415]},
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            (paper_dir / "layout.json").write_text(
+                json.dumps(layout, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(
+                doc.blocks[0]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [75, 705, 488, 895]},
+                    {"pdf_page": 1, "bbox": [510, 120, 920, 280]},
+                ],
+            )
+            self.assertEqual(
+                doc.blocks[1]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [75, 922, 488, 958]},
+                    {"pdf_page": 1, "bbox": [510, 860, 920, 930]},
+                    {"pdf_page": 2, "bbox": [75, 60, 488, 105]},
+                ],
+            )
+            # 单栏普通块保持单框
+            self.assertEqual(len(doc.blocks[2]["source_regions"]), 1)
+
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                snap = store.get_snapshot("zh-CN")
+                p1_blocks = snap["pages"][0]["blocks"]
+                self.assertEqual(len(p1_blocks[0]["source_regions"]), 2)
+                self.assertEqual(len(p1_blocks[1]["source_regions"]), 3)
+                self.assertEqual(p1_blocks[1]["source_regions"][2]["pdf_page"], 2)
+
+    def test_legacy_sqlite_migrates_source_regions_column_and_backfills(self) -> None:
+        """验证无 source_regions_json 列的老库自动执行 ALTER TABLE 并无损回填多框坐标。"""
+        with TempDir(prefix="translation-migrate-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "paragraph",
+                        "bbox": [70, 700, 490, 900],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Legacy cached cross-column paragraph."}]},
+                    }
+                ]
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "page_idx": 0,
+                        "para_blocks": [
+                            {
+                                "type": "text",
+                                "bbox": [70, 700, 490, 900],
+                                "lines": [
+                                    {"bbox": [75, 705, 488, 895]},
+                                    {"bbox": [510, 80, 920, 210]},
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+            v2_path = paper_dir / "sample_content_list_v2.json"
+            v2_path.write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+            (paper_dir / "layout.json").write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
+
+            import hashlib
+
+            sha = hashlib.sha256(v2_path.read_bytes()).hexdigest()
+            db_path = paper_dir / "translation" / "cache.sqlite3"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            legacy_conn = sqlite3.connect(str(db_path))
+            legacy_conn.executescript(
+                """
+                CREATE TABLE translation_meta (
+                    target_lang TEXT PRIMARY KEY,
+                    content_list_sha256 TEXT NOT NULL,
+                    source_lang TEXT NOT NULL DEFAULT '',
+                    glossary_json TEXT NOT NULL DEFAULT '{}',
+                    model_name TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE translation_pages (
+                    target_lang TEXT NOT NULL,
+                    pdf_page INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'idle',
+                    error TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (target_lang, pdf_page)
+                );
+                CREATE TABLE translation_blocks (
+                    target_lang TEXT NOT NULL,
+                    block_id TEXT NOT NULL,
+                    pdf_page INTEGER NOT NULL,
+                    block_index INTEGER NOT NULL,
+                    block_type TEXT NOT NULL,
+                    text_level INTEGER NOT NULL DEFAULT 0,
+                    bbox_json TEXT NOT NULL DEFAULT '[]',
+                    source_text TEXT NOT NULL DEFAULT '',
+                    translated_text TEXT NOT NULL DEFAULT '',
+                    img_path TEXT NOT NULL DEFAULT '',
+                    table_html TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (target_lang, block_id)
+                );
+                """
+            )
+            legacy_conn.execute(
+                "INSERT INTO translation_meta VALUES ('zh-CN', ?, '', '{}', 'old', '2026-01-01')",
+                (sha,),
+            )
+            legacy_conn.execute(
+                "INSERT INTO translation_pages VALUES ('zh-CN', 1, 'done', NULL, '2026-01-01')"
+            )
+            legacy_conn.execute(
+                """
+                INSERT INTO translation_blocks VALUES (
+                    'zh-CN', 'p1-b0', 1, 0, 'text', 0, '[70, 700, 490, 900]',
+                    'Legacy cached cross-column paragraph.', '旧缓存跨栏译文。', '', '', 'done', '2026-01-01'
+                )
+                """
+            )
+            legacy_conn.commit()
+            legacy_conn.close()
+
+            doc = MinerUDocument(paper_dir)
+            with TranslationStore(db_path) as store:
+                store.ensure_initialized(doc, "zh-CN")
+                snap = store.get_snapshot("zh-CN")
+                blk = snap["pages"][0]["blocks"][0]
+                self.assertEqual(blk["translated_text"], "旧缓存跨栏译文。")
+                self.assertEqual(blk["status"], "done")
+                self.assertEqual(
+                    blk["source_regions"],
+                    [
+                        {"pdf_page": 1, "bbox": [75, 705, 488, 895]},
+                        {"pdf_page": 1, "bbox": [510, 80, 920, 210]},
+                    ],
+                )
 
 
 if __name__ == "__main__":

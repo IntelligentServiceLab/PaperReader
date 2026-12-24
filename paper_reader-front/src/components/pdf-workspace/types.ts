@@ -9,6 +9,7 @@ import type {
   PdfHighlightItem,
   PendingRegion,
   TocHighlightTarget,
+  TranslationBlock,
   ViewportAnchor,
 } from '../../types/workbench';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
@@ -20,6 +21,7 @@ export interface PdfWorkspaceHandle {
   scrollToPage: (pdfPage: number, smooth?: boolean) => void;
   scrollToHighlight: (pdfPage: number, bbox?: BBox, align?: ScrollAlign) => void;
   computeFitWidthScale: () => Promise<number | null>;
+  resolveBlockHighlights: (block: TranslationBlock) => Promise<CitationHighlight[]>;
   clearHighlightInteraction: () => void;
   clearTextBoxInteraction: () => void;
   clearAnnotationInteraction: () => void;

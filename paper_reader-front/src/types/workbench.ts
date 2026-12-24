@@ -396,10 +396,16 @@ export type TranslationBlockStatus =
   | 'error'
   | 'skipped';
 
+export interface SourceRegion {
+  pdf_page: number;
+  bbox: BBox;
+}
+
 export interface TranslationBlock {
   block_id: string;
   pdf_page: number;
   bbox?: BBox | null;
+  source_regions?: SourceRegion[];
   block_type: TranslationBlockType;
   text_level?: number | null;
   source_text?: string | null;

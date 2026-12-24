@@ -5,8 +5,8 @@
 > - 每次新增问题、方案对齐或问题修复验收后，必须同步更新对应条目的状态、实际落地方案、涉及文件、验证结果与更新时间。
 > - 严格区分**「已落地实现」**与**「拟定解决方案（尚未落地）」**，不混淆现状与规划。
 
-- **最后更新时间**：2026-12-23
-- **进度总览**：共 **33** 项 ｜ ✅ 已完成 **13** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **20** 项
+- **最后更新时间**：2026-12-24
+- **进度总览**：共 **33** 项 ｜ ✅ 已完成 **18** 项 ｜ 🔄 进行中 **0** 项 ｜ ⬜ 待排期 **15** 项
 
 ---
 
@@ -25,10 +25,10 @@
 | **A9** | 体验 Bug | AI 配置/额度 | 预设模型版本异常与免费解析次数提示混淆 | 无 | S | ✅ 已完成 |
 | **A10** | 交互优化 | 论文上传 | 拖拽/选择上传仅支持单篇，缺少多篇批量上传 | 无 | S | ✅ 已完成 |
 | **A11** | 交互优化 | AI 提问 | AI 对话框不支持粘贴/上传截图提问 | 无 | M | ⬜ 待排期 |
-| **A12** | 体验 Bug | 全文翻译 | 跨页翻译对应中英文框选不对称/错位 | 无 | S | ⬜ 待排期 |
-| **A13** | 体验 Bug | 表格翻译 | 表格翻译单元格文字粘连重叠 | 无 | S | ⬜ 待排期 |
-| **A14** | 交互优化 | 译文阅读 | 右侧译文面板缺少划词交互功能 | 无 | S | ⬜ 待排期 |
-| **A15** | 体验 Bug | 算法块翻译 | 算法伪代码块（Algorithm）整块未被翻译 | 无 | S | ⬜ 待排期 |
+| **A12** | 体验 Bug | 全文翻译 | 跨页翻译对应中英文框选不对称/错位 | 无 | S | ✅ 已完成 |
+| **A13** | 体验 Bug | 表格翻译 | 表格翻译单元格文字粘连重叠 | 无 | S | ✅ 已完成 |
+| **A14** | 交互优化 | 译文阅读 | 右侧译文面板缺少划词交互功能 | 无 | S | ✅ 已完成 |
+| **A15** | 体验 Bug | 算法块翻译 | 算法伪代码块（Algorithm）整块未被翻译 | 无 | S | ✅ 已完成 |
 | **A16** | 体验 Bug | 前端顶栏 | 窄屏/高缩放倍率下顶栏导航与右侧按钮重叠 | 无 | S | ✅ 已完成 |
 | **A17** | 体验 Bug | 前端主题 | 夜间模式对话输入框聚焦时变纯白发亮 | A1 | S | ✅ 已完成 |
 | **A18** | 体验优化 | 前端动效与性能 | 工作台侧栏平滑开合、PDF 同频适配、全站动效与中英对照防卡顿 | A7, A8 | M | ✅ 已完成 |
@@ -40,7 +40,7 @@
 | **B6** | 功能演进 | 笔记体系 | 笔记碎片化，难以检索回链与复用为综述素材 | B2, B7 | L | ⬜ 待排期 |
 | **B7** | 功能演进 | 引文写作 | 缺少规范引文生成、条目导出及 Word/WPS 插件 | B2 | M / XL | ⬜ 待排期 |
 | **B8** | 功能演进 | 关联阅读 | 缺少文内参考文献跳转与书架相关论文推荐 | B2, C2 | M / L | ⬜ 待排期 |
-| **B9** | 功能演进 | 多模态翻译 | 图片内英文翻译成中文呈现与纯译文对称体验优化 | 无 | L | ⬜ 待排期 |
+| **B9** | 体验优化 | 译文排版 | 纯译文连续文章流排版优化（图内英文翻译已决策不做） | 与 A13/A15 合并 | S | ✅ 已完成 |
 | **C1** | 工程债务 | 安全与收口 | 工作区临时文件清理与上线安全短板修复 | 无 | S | ⬜ 待排期 |
 | **C2** | 底层底座 | AI / RAG | SQLite FTS5、向量模型演进与 L1 论文卡片 | 支撑 B4/B5/B8 | L | ⬜ 待排期 |
 | **C3** | 高可用 | PDF 解析 | MinerU 45s 熔断降级备用解析通道（2C2G 安全） | 无 | M | ⬜ 待排期 |
@@ -317,30 +317,113 @@
 ---
 
 ### A12. 跨页翻译对应中英文框选不对称
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #6）
-- **所属模块**：`paper_reader-front`（双栏对照与译文同步）+ `deepagents_lab`
-- **问题描述**：双栏对照模式下，跨页段落对应的左侧英文 PDF 框选高亮与右侧中文译文块出现错位/不对称。
+- **状态**：✅ 已完成（2026-12-24，包 2 与 A14 合并落地）
+- **所属模块**：`paper_reader-front`（双栏对照与译文同步）+ `deepagents_lab`（MinerU 块坐标提取与翻译快照）
+- **问题描述**：双栏对照模式下，同页跨栏（左栏底→右栏顶）或跨页续段（第 N 页底→第 N+1 页顶）对应的左侧英文 PDF 框选高亮与右侧中文译文块出现漏框/不对称。
+- **根因分析**：
+  1. **数据契约降维丢失**：MinerU 会将跨栏/跨页自然段合并为单个译文块，但既有契约把“1 个译文块 ↔ 多个物理矩形（1 对多）”压缩为单个 `(pdf_page, bbox)`，导致单矩形只能覆盖前半截而丢失右栏顶部或下一页顶部的后半截；
+  2. **MinerU 产物结构实证发现**：核查仓库真实 MinerU 输出（`mineru-sample` 21 页英文综述与 `2022-mineru` 8 页中文论文）确认，`*_content_list_v2.json` 仅保留起始段单框且丢失行级坐标，而同目录的 `layout.json` 完整保存了 `para_blocks[].lines[].bbox`；**更关键的是，MinerU 对部分跨页合并段（如 `mineru-sample` 的 6 处、`2022-mineru` 的 4 处，含 1 处左栏底→右栏底→次页左栏顶 3 段合并）并未在续页行上标注 `page_idx`**，仅表现为行坐标从页底/右栏大幅回跳到左上角。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **1 对多向后兼容契约（Primary Anchor + `source_regions[]`）**：
+     - 保留原有 `pdf_page`、`bbox` 作为主锚点（继续服务目录跳转、滚动居中与历史调用方，零破坏性变更），新增可选有序数组 `source_regions?: Array<{ pdf_page, bbox }>` 完整表达同一逻辑段分布在同页多栏或跨页多处的全部物理矩形；前端合并块更新时保护既有非空 `source_regions` 不被缺失字段的增量事件覆盖。
+  2. **Layer 1 后端真源提取与零停机平滑升级**：
+     - **优先级与行框聚类算法**：优先兼容未来版本可能直接在 `content_list_v2` 输出的 `source_regions`/`bboxes`/`lines`；缺失时自动关联同目录 `layout.json`/`*_middle.json`，按“块类型兼容 + 交并比（IoU ≥ 0.70）或四边贴近”精准匹配到对应 `para_block`，将其有序行框归一化至 0–1000 空间后按**三种物理跳变规则**聚类切段并求紧凑外接矩形：
+       1. *显式跨页*：`page_idx`/`pdf_page` 变化；
+       2. *同页换栏*：前一行位于左半栏、后一行位于右半栏且纵向明显上跳（`y0` 回跳 > 30），防止双栏合并框横穿中缝；
+       3. *隐式跨页*：行未携带 `page_idx`，但坐标从页底右栏（或单栏页底）大幅回跳至页面左上区（且受总页数上限约束防止越界）。
+     - **实测效果**：在真实样本上精准识别出 `mineru-sample` 的 **16 个**多区域块（10 同页跨栏 + 6 跨页）及 `2022-mineru` 的 **7 个**多区域块（含 **3 区域**跨栏+跨页段落），普通单栏块零误拆。
+     - **SQLite 零停机迁移 + 惰性回填**：建库/打开老库时通过 `PRAGMA table_info` 检测缺失列并自动 `ALTER TABLE` 增补 `source_regions_json`；对 SHA-256 未变化的存量缓存直接按 `layout.json` 惰性回填多框坐标，**无需重跑 LLM 翻译或重新上传论文**；同步收紧 `previous_page_context_readonly` 提示词，明确禁止将上一页上下文重复翻译或吞并本页独立块。
+  3. **Layer 2 前端 `pdf.js` 文本层定向几何补齐兜底（拯救无 `layout.json` 的老论文）**：
+     - **为何需要双层互补**：仅靠后端真源无法挽救历史仅导入 `content_list_v2` 或 MinerU 自身漏行坐标的老论文；而全量在前端做全页文本搜索既慢又易误框重复词。
+     - **4 步低延迟定向匹配（零等待交互 + 防竞态）**：点击译文块时先**立即高亮并滚动主框**（有真源多框时 0ms 同步全亮），仅对无多框且长度 ≥ 120 的正文块异步复用 `usePdfDocument` 已缓存的 `TextContent`：
+       1. *覆盖率短路*：用 `convertToViewportPoint` 换算 0–1000 坐标，统计原框覆盖文本占比（≥ 75% 即视为完整，直接短路返回）；
+       2. *剩余锚点提取*：切出未覆盖文本并提取头尾锚点（同时适配英文词序列与中文无空格二元组）；
+       3. *双定向候选区搜索*：仅搜索「同页右栏顶部」与「下一页上半区（双栏优先左半栏）」，绝不扫描全页正文；
+       4. *置信度校验与缓存*：要求词/二元组重叠率 ≥ 60% 且双栏不跨中缝才输出第二框并按 `paperId + block_id` 缓存，配合单调递增序号防快速连点竞态覆盖；任一步置信度不足均静默回退单框，宁可少框绝不误框。
+- **涉及文件**：`deepagents_lab/src/deepagents_lab/mineru.py`、`deepagents_lab/src/deepagents_lab/translation.py`、`deepagents_lab/tests/test_translation.py`、`paper_reader-front/src/types/workbench.ts`、`paper_reader-front/src/pages/workbench/translationState.ts`、`paper_reader-front/src/components/pdf-workspace/resolveCrossRegionHighlights.ts`、`paper_reader-front/src/components/pdf-workspace/types.ts`、`paper_reader-front/src/components/PdfWorkspace.tsx`、`paper_reader-front/src/pages/workbench/hooks/usePaperTranslation.ts`。
+- **验证结果**：
+  - 真实 MinerU 样本核验：`mineru-sample`（21 页 / 572 块）检出 16 个多区域块（10 同页跨栏 + 6 跨页），`2022-mineru`（8 页 / 182 块）检出 7 个多区域块（含 3 区域跨栏+跨页段 `p1-b15`）；
+  - Python 单元测试（`deepagents_lab\.venv\Scripts\python.exe -m unittest tests.test_translation tests.test_mineru_api -v`）：**18/18 OK**（1.689s，含同页跨栏、隐式跨页及老 SQLite `ALTER TABLE` + 惰性回填用例）；
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.90s`）；
+  - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 已确认 `ENABLE_PPT_STUDIO = false` 未变；待用户启动服务在真实双栏/跨页论文上做手工终验。
 
 ---
 
 ### A13. 表格翻译渲染文字粘连重叠
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #7）
+- **状态**：✅ 已完成（2026-12-24，包 1 与 A15 + B9 合并落地）
 - **所属模块**：`deepagents_lab`（表格翻译）+ `paper_reader-front`（表格 HTML 渲染）
 - **问题描述**：部分英文表格翻译后，单元格内多行内容丢失换行或样式异常，导致文字粘连重叠（如多行方法名挤成一串）难以阅读。
+- **根因分析**：
+  1. **提取粒度错位（节点级 vs 单元格级）**：原 `_TableTextExtractor` 在 `HTMLParser.handle_data` 中将每个裸文本节点直接按 `" | "` 扁平拼接，一方面丢失了 `td`/`th` 单元格内的 `<br>`、`<p>`、`<div>`、`<li>` 与原始 `\n` 换行边界，另一方面还会把同一单元格内的行内标签（如 `<b>`、`<span>`）误拆成多个列分段；
+  2. **协议歧义风险**：前端 `buildTableRenderData` 依赖按 `\r?\n` 切分表题行（caption）、表格数据行（pipeLine）与表注行（footnote）；若单元格内部直接使用裸 `\n`，会把一条表格数据行截断成多行导致 `isPipeTableLine` 识别失败；
+  3. **回填与 CSS 折叠**：前端原按裸 `SHOW_TEXT` 节点回填，无法重建被压平的换行节点，且 `.translation-table-wrap td/th` 缺少 `white-space: pre-line`，导致浏览器把文本中的 `\n` 折叠成单空格而发生粘连。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **单元格边界状态机提取 + 零歧义 `<br>` 行内换行协议**：
+     - **底层机制**：在 HTML 解析器中维护单元格嵌套深度，将 `<td>`/`<th>` 视为独立语义单元。进入单元格后收集全部子文本，仅在 `<br>`、块级闭合标签（`</p>`/`</div>`/`</li>`）或原文 `\n` 处插入逻辑换行，行内多余水平空白折叠为单空格、空行剔除，再统一以 **`<br>`** 串接成单条单元格文本；单元格之间继续沿用 `" | "` 分隔，同时对无 `<td>`/`<th>` 包裹的极端 HTML 保留兜底冲刷不丢字。
+     - **为何选 `<br>` 而非裸 `\n`（关键协议取舍）**：
+       1. *与现有行协议零冲突*：整张表格的单元格序列依然严格落在一行 `pipeLine` 内，完全不破坏表题/表格/表注的三段式按行切分；
+       2. *LLM 指令遵循率更高*：大语言模型在 JSON 字符串中容易吞掉或误转义 `\\n`，而对显式 HTML 标记 `<br>` 的位置与数量保留率显著更稳定；
+       3. *顺带修复行内标签误拆列*：同一单元格内的 `<b>`、`<span>` 不再被误切成多个 `" | "` 列段。
+  2. **双路 Prompt 约束注入**：
+     - 在批量翻译、纯文本兜底与单块重试三条路径中，只要包含 `table` 块，均动态追加表格专用规则，要求严格保持 `" | "` 数量顺序与单元格内所有 `<br>` 标记，避免将多条方法缩写合并成一行。
+  3. **XSS 安全的单元格 1:1 DOM 注入 + 老缓存兼容 + CSS 防折叠双保险**：
+     - **注入优先级策略**：前端优先按非空 `th`/`td` 单元格数量与 `" | "` 分段 1:1 匹配回填，将 `<br>`（以及模型偶尔吐出的 `\n`）按正则拆行后通过 `createTextNode` + `createElement('br')` 逐节点安全构造——**绝不直接拼接未转义 HTML 字符串**，并继续经过 `DOMPurify.sanitize` 白名单净化与 `renderLatexInHtmlElement` 逐文本节点渲染 KaTeX 公式（公式节点不干扰 `<br>`）；
+     - **向后兼容**：分段数与单元格数不一致时，自动回退到原有的裸文本节点映射及兜底重建表逻辑（二者均同步支持 `<br>`/`\n` 换行），保证历史老缓存零回归；
+     - **CSS 兜底**：在表格单元格样式中增加 `white-space: pre-line;`，在保留换行符语义的同时允许超长单词自然折行，杜绝任何渲染路径下的文字粘连。
+- **涉及文件**：`deepagents_lab/src/deepagents_lab/translation.py`、`deepagents_lab/tests/test_translation.py`、`paper_reader-front/src/components/PaperTranslationPane.tsx`、`paper_reader-front/src/index.css`。
+- **验证结果**：
+  - Python 翻译单测（`.venv` 未装 `pytest`，使用标准库 `python -m unittest tests.test_translation -v`）：**13/13 OK**（含新增表格 `<br>`/`<p>`/`\n` 保留、行内标签不拆列、无 `td`/`th` 兜底及批量/兜底/单块重试 Prompt 注入用例）；
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 4.56s`）；
+  - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 待用户启动服务对含多行方法名单元格的论文表格重译做手工终验（换行清晰、无粘连、LaTeX 正常）。
 
 ---
 
 ### A14. 右侧译文面板缺少划词交互功能
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #8）
+- **状态**：✅ 已完成（2026-12-24，包 2 与 A12 合并落地）
 - **所属模块**：`paper_reader-front`（右侧翻译面板）
-- **问题描述**：目前仅左侧 PDF 原文支持划词操作，建议右侧译文面板选中文字时也支持类似划词功能（如划词提问 AI / 复制 / 批注等）。
+- **问题描述**：目前仅左侧 PDF 原文支持划词操作，右侧译文面板选中文字时无法快捷提问 AI、复制或反查定位左侧原文，且拖选松手容易误触发整块点击导致左侧 PDF 滚动跳走。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **轻量化范围收敛（拒绝脆弱的译文侧持久化划线）**：
+     - 译文属于由 LLM 动态生成且支持单块重译的派生内容，若把字符偏移或划词坐标持久化落库，重译后极易发生错位失效；因此聚焦高频、零错位的纯前端轻量动作——**问 AI / 复制 / 定位原文（仅中英对照模式）**，直接复用左侧既有的 `onAskTextSelection` 提问链路与 A12 多框高亮定位链路，零后端改动。
+  2. **原生 `Selection` 边界校验 + 自适应防裁切定位**：
+     - 在译文正文滚动区 `mouseup` 时读取 `window.getSelection()` 与 `Range`，通过起止节点祖先校验确保选区真正落在 `[data-trans-block]` 正文内并排除按钮、输入框与浮层自身；经 `O(1)` 块索引映射取回所属 `TranslationBlock` 的 `pdf_page` 与 `bbox`。
+     - 将选区 `range.getBoundingClientRect()` 换算为相对译文 `<section>` 外框的局部坐标：水平方向按浮层半宽 `clamp` 防左右溢出裁切，顶部余白 `< 56px` 时自动翻转到选区下方弹出。
+  3. **交互视觉同源与零冲突事件模型**：
+     - 复刻左侧 `TextSelectionPopover` 的深色毛玻璃胶囊（外层负责绝对定位与居中变换、内层挂载 `.ios-popover-enter` 避免动画覆盖 `translate` 产生横向跳动），并给浮层 `mousedown` 加 `preventDefault()` 防止点击按钮瞬间丢失原生文本选区；
+     - **拦截划词松手误触整块点击**：浏览器拖拽选词松手时会依次触发 `mouseup → click`，在译文块点击处理器入口检查是否存在非折叠非空 `window.getSelection()`，若存在立即短路跳过，彻底消除拖选译文时左侧 PDF 意外跳动；
+     - **衍生作用域收起（无 `useEffect` 级联渲染）**：为划词态绑定 `scopeKey = paperId + viewMode` 在渲染期自然失效（规避 Lint `set-state-in-effect` 警告），同时在滚动、按 `Esc`、点击外部空白或切换论文/模式时立即收起，并在复制成功 650ms 后平滑关闭（卸载自动清理定时器）。
+- **涉及文件**：`paper_reader-front/src/components/PaperTranslationPane.tsx`、`paper_reader-front/src/pages/workbench/WorkbenchCenterPane.tsx`。
+- **验证结果**：
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 3.90s`）；
+  - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告，消除 `useEffect` 重置状态引发的额外警告）；
+  - 已确认 `WorkbenchPage.tsx` 原已将 `conversation.handleRegionSelected` 透传给 `WorkbenchCenterPane` 作为 `onAskTextSelection`，直接复用零冗余改动；待用户在「中英对照」与「纯译文」两种模式及三套主题下手工终验。
 
 ---
 
 ### A15. 算法伪代码块（Algorithm）整块未被翻译
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #9）
-- **所属模块**：`deepagents_lab`（MinerU 块分类与翻译流水线）
+- **状态**：✅ 已完成（2026-12-24，包 1 与 A13 + B9 合并落地）
+- **所属模块**：`deepagents_lab`（MinerU 块分类与翻译流水线）+ `paper_reader-front`（译文块交互与样式）
 - **问题描述**：论文中的 `Algorithm` 伪代码块（如算法标题 `Algorithm 1 Overall procedure...`、输入输出与自然语言步骤）未被翻译，整块保持英文原样。
+- **根因分析**：后端初始化、旧缓存回填与单块重试三条路径均把 `algorithm` 与纯程序 `code` 一并硬编码为 `skipped` 并原样抄回英文，且未译检测未覆盖 `algorithm`；前端 `blockCanTranslate` 亦屏蔽了 `algorithm` 的单块翻译按钮与状态统计。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **语义边界区分：`algorithm`（自然语言伪代码）vs `code`（可执行源码）**：
+     - 科研论文中的 `Algorithm` 块包含算法标题、输入输出说明与大量自然语言步骤描述，读者强烈需要中文译文；而真实程序 `code` 块（如 Python 函数实现）对关键字、标识符与缩进极其敏感，翻译极易破坏语义。
+     - 因此将二者拆开治理：`algorithm` 解锁进入 `pending` 正常参与翻译流水线、单块重译与未译中文自检（`repair_untranslated_blocks`）；`code` 继续保持 `skipped` 原样透传、零 LLM 消耗。
+  2. **幂等式老缓存无感迁移（Schema/Data Lazy Migration）**：
+     - **设计思路**：相比要求用户重新上传/重新解析论文（耗费 MinerU 额度与等待时间），采用在 `ensure_initialized` 读取缓存时触发的惰性幂等迁移——对历史缓存中处于 `skipped` 状态、原文变更或与英文原文完全一致且未译出中文的 `algorithm` 块，自动清空占位译文并复位为 `pending`，同时仅将原本 `done` 的对应页回退至 `idle`；而已成功译出中文的 `algorithm` 块绝不回退覆盖。
+     - **工程收益**：存量老论文无需重跑解析即可自动解锁“一键翻全篇”与单块翻译，重复打开同一论文幂等零副作用。
+  3. **结构保留型伪代码 Prompt 工程**：
+     - 沿用既有的 `<<MATH_*>>` 与 `<<CITE_*>>` 无损占位保护机制，在批量、兜底与单块重试三条路径为 `algorithm` 动态注入专用指令：仅翻译标题与自然语言步骤，严格保留逐行换行、缩进层级、步骤编号与 `Require:`/`for ... do`/`if ... then`/`end for`/`return` 等控制流结构，兼顾可读性与学术严谨性。
+  4. **前端三线伪代码（Booktabs）学术排版与单块交互放行**：
+     - 放行 `algorithm` 的单块翻译/重译交互与页面状态统计，并渲染为学术论文经典的上下实线（三线表风格）柔和底色块，交由 `MarkdownContent` 解析换行（`breaks: true`）与行内/行间 `$LaTeX$` 公式（特意未叠外层 `whitespace-pre-wrap`，避免与 `marked` 生成的 `<br>\n` 叠出双倍空行）；译文为空时以略柔化的原文展示，支持悬停「翻译 / 原文对比 / 复制」。
+- **涉及文件**：`deepagents_lab/src/deepagents_lab/translation.py`、`deepagents_lab/tests/test_translation.py`、`paper_reader-front/src/components/PaperTranslationPane.tsx`。
+- **验证结果**：
+  - Python 翻译单测（`.venv` 未装 `pytest`，使用标准库 `python -m unittest tests.test_translation -v`）：**13/13 OK**（含新增 `algorithm` 初始化 `pending` / `code` 保持 `skipped`、专用 Prompt 注入、老缓存 `skipped` 自动解锁迁移及 `repair_untranslated_blocks` 覆盖 `algorithm` 用例）；
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 4.56s`）；
+  - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 待用户打开含 `Algorithm` 的历史论文复测自动解锁、译文质量、数学公式渲染与三线排版。
 
 ---
 
@@ -528,12 +611,26 @@
 
 ---
 
-### B9. 图片内英文翻译成中文呈现与纯译文对称体验优化
-- **状态**：⬜ 待排期（2026-12-22 新增，来源：Notion 用户体验反馈 #5）
-- **所属模块**：`deepagents_lab`（多模态翻译）+ `paper_reader-front`（译文展示）
-- **问题描述**：
-  1. 全文翻译目前不支持将论文图片内部的英文文字翻译为中文呈现；
-  2. 纯译文翻译初期呈逐块拆解形态，用户希望更自然地直接对称呈现全文中文译文以方便对照阅读。
+### B9. 纯译文连续文章流排版优化（原“图片内英文翻译”已决策不做）
+- **状态**：✅ 已完成（2026-12-24，包 1 与 A13 + A15 合并落地）
+- **所属模块**：`paper_reader-front`（译文展示）
+- **范围决策与取舍**：
+  1. **放弃项（不做）**：图片内英文原位翻译替换需要 OCR + Inpainting 擦除重绘或生图大模型重绘，既超出 2C2G 服务器算力边界，又存在篡改学术图表坐标/数值/公式的高失真风险，已明确决策不做；
+  2. **保留项（已落地）**：仅优化 `viewMode === 'only'`（纯译文）为连续文章流纸面排版，保持 `viewMode === 'split'`（中英对照）既有分页卡片结构不变。
+- **具体解决方式（已落地实现，核心技术、底层机制与工程取舍）**：
+  1. **双模式视觉隐喻解耦（对照模式 vs 沉浸阅读模式）**：
+     - 中英对照模式的核心心智是“与左侧 PDF 逐页 1:1 映射校对”，因此继续保留独立的圆角页卡片、边框与清晰页头状态徽章；
+     - 纯译文模式的核心心智是“阅读一整篇连贯中文论文”，将全部页面收拢进单一居中舒适行宽（`max-w-[820px]`，约合中文阅读最佳行长）的纸面容器内，去除各页重复边框、阴影与厚重页头，使跨页阅读心流不再被硬切打断，同时顶部的提示条（如未配 API Key）与加载骨架也统一对齐该行宽。
+  2. **无损虚拟化与双向锚点兼容（保留 DOM 语义边界）**：
+     - 虽然视觉上连成一张纸面，但底层仍严格保留每页独立的 `<article data-trans-page={pageNum}>` 容器与块级 `data-trans-block` 属性，因此既继续受益于既有的 **`content-visibility: auto`** 离屏虚拟化渲染性能，又不破坏目录点击跳转与滚动反向高亮同步。
+  3. **轻量化印刷风页码分割 + 隐形交互**：
+     - 第 1 页隐藏多余页头（仅在翻译中时右上角轻显呼吸状态点）；第 2 页起在页首渲染一条柔和虚线分割线与居中细小页码标（`第 N 页`，翻译中附带呼吸点），兼顾“连续感”与“溯源核对原文页码”；
+     - 段间收敛为自然论文阅读节奏（`space-y-3`），默认零边框零底色，仅在悬停、选中或出错时轻显柔和底色与浮动操作栏，所有颜色均复用 `--pdf-page-bg`、`--border-subtle`、`--bg-subtle` 主题语义变量，天然适配浅色/护眼/深色三套主题。
+- **涉及文件**：`paper_reader-front/src/components/PaperTranslationPane.tsx`。
+- **验证结果**：
+  - 前端 `npm --prefix paper_reader-front run build`（`tsc -b && vite build`）：退出码 `0`（`✓ built in 4.56s`）；
+  - 前端 `npm --prefix paper_reader-front run lint`（`oxlint`）：退出码 `0`（`0 errors`，`26 warnings`，无新增警告）；
+  - 待用户手工复测：纯译文模式连续单卷纸面与页间虚线分割、目录跳转/滚动高亮同步、三套主题对比度，以及切回中英对照模式无回归。
 
 ---
 

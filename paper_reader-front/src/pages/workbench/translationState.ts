@@ -18,7 +18,16 @@ export function upsertBlockInList(blocks: TranslationBlock[], incoming: Translat
   const idx = blocks.findIndex((b) => b.block_id === incoming.block_id);
   if (idx >= 0) {
     const next = [...blocks];
-    next[idx] = { ...next[idx], ...incoming };
+    const prev = next[idx];
+    const mergedRegions =
+      incoming.source_regions && incoming.source_regions.length > 0
+        ? incoming.source_regions
+        : prev.source_regions;
+    next[idx] = {
+      ...prev,
+      ...incoming,
+      ...(mergedRegions ? { source_regions: mergedRegions } : {}),
+    };
     return next;
   }
   const next = [...blocks, incoming];

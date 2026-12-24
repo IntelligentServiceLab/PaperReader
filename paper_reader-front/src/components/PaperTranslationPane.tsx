@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Crosshair,
   FileUp,
   Image as ImageIcon,
   KeyRound,
@@ -35,6 +36,7 @@ import type {
   BBox,
   PaperStatusResponse,
   PaperTranslationState,
+  PendingRegion,
   TranslationBlock,
   TranslationPage,
   TranslationViewMode,
@@ -83,6 +85,7 @@ interface PaperTranslationPaneProps {
   onStopFull: () => void;
   onRetryBlock: (blockId: string) => void;
   onSelectBlock: (block: TranslationBlock) => void;
+  onAskTextSelection?: (region: PendingRegion) => void;
   onEnablePaperAi: () => void;
   onOpenAiSettings: (notice?: string) => void;
   onReuploadPaper?: () => void;
@@ -144,6 +147,27 @@ function splitPipeSegments(line: string): string[] {
     .filter((part) => part.length > 0);
 }
 
+const CELL_LINE_BREAK_RE = /<br\s*\/?>|\r?\n/i;
+
+function escapeCellWithBreaks(cell: string): string {
+  return cell
+    .split(CELL_LINE_BREAK_RE)
+    .map((line) => escapeHtml(line))
+    .join('<br />');
+}
+
+function appendMultilineText(container: Node, doc: Document, text: string): void {
+  const lines = text.split(CELL_LINE_BREAK_RE);
+  lines.forEach((line, idx) => {
+    if (idx > 0) {
+      container.appendChild(doc.createElement('br'));
+    }
+    if (line.length > 0) {
+      container.appendChild(doc.createTextNode(line));
+    }
+  });
+}
+
 function buildHtmlTableFromSegments(segments: string[], colCount: number, hasHeader: boolean): string {
   const cols = Math.max(2, colCount);
   const rows: string[][] = [];
@@ -155,7 +179,7 @@ function buildHtmlTableFromSegments(segments: string[], colCount: number, hasHea
   if (!rows.length) return '';
 
   const renderCells = (cells: string[], tag: 'th' | 'td') =>
-    `<tr>${cells.map((c) => `<${tag}>${escapeHtml(c)}</${tag}>`).join('')}</tr>`;
+    `<tr>${cells.map((c) => `<${tag}>${escapeCellWithBreaks(c)}</${tag}>`).join('')}</tr>`;
 
   if (hasHeader && rows.length > 1) {
     const head = `<thead>${renderCells(rows[0], 'th')}</thead>`;
@@ -180,6 +204,21 @@ function injectTranslatedCellsIntoTableHtml(
     return { html: sanitized, matched: false };
   }
 
+  // 1) 优先按非空单元格（th/td）1:1 注入，将 <br> 或 \n 安全转为 DOM <br> 节点
+  const nonEmptyCells = Array.from(tableEl.querySelectorAll<HTMLElement>('th, td')).filter(
+    (cell) => (cell.textContent ?? '').trim().length > 0
+  );
+  if (segments.length > 0 && nonEmptyCells.length === segments.length) {
+    for (let i = 0; i < nonEmptyCells.length; i += 1) {
+      const cell = nonEmptyCells[i];
+      cell.textContent = '';
+      appendMultilineText(cell, doc, segments[i]);
+    }
+    const clean = DOMPurify.sanitize(tableEl.outerHTML);
+    return { html: formatSanitizedTableHtml(clean), matched: true };
+  }
+
+  // 2) 向后兼容老缓存：若分段数与裸文本节点数一致，逐节点替换并支持换行
   const walker = doc.createTreeWalker(tableEl, NodeFilter.SHOW_TEXT);
   const textNodes: Text[] = [];
   let current = walker.nextNode();
@@ -192,7 +231,14 @@ function injectTranslatedCellsIntoTableHtml(
 
   if (segments.length > 0 && textNodes.length === segments.length) {
     for (let i = 0; i < textNodes.length; i += 1) {
-      textNodes[i].nodeValue = segments[i];
+      const node = textNodes[i];
+      if (CELL_LINE_BREAK_RE.test(segments[i])) {
+        const frag = doc.createDocumentFragment();
+        appendMultilineText(frag, doc, segments[i]);
+        node.replaceWith(frag);
+      } else {
+        node.nodeValue = segments[i];
+      }
     }
     const clean = DOMPurify.sanitize(tableEl.outerHTML);
     return { html: formatSanitizedTableHtml(clean), matched: true };
@@ -394,13 +440,14 @@ function blockHasTranslation(block: TranslationBlock): boolean {
   return Boolean((block.translated_text || '').trim());
 }
 
-/** 后端只对正文类块调用翻译模型，公式/参考文献等原文保留块不提供单块翻译动作 */
+/** 后端对正文、标题、图表及算法伪代码块调用翻译模型；纯公式/参考文献/代码等原文保留块不提供单块翻译动作 */
 function blockCanTranslate(block: TranslationBlock): boolean {
   if (
     block.block_type !== 'title' &&
     block.block_type !== 'text' &&
     block.block_type !== 'image' &&
-    block.block_type !== 'table'
+    block.block_type !== 'table' &&
+    block.block_type !== 'algorithm'
   ) {
     return false;
   }
@@ -432,10 +479,126 @@ function isRenderableBlock(block: TranslationBlock): boolean {
   return true;
 }
 
+function hasActiveTextSelection(): boolean {
+  const activeSel = window.getSelection();
+  return Boolean(activeSel && !activeSel.isCollapsed && activeSel.toString().trim().length > 0);
+}
+
+interface TransSelectionState {
+  scopeKey: string;
+  text: string;
+  block: TranslationBlock;
+  left: number;
+  top: number;
+  placeBelow: boolean;
+}
+
+function TranslationSelectionPopover({
+  selection,
+  canLocateOriginal,
+  onAskAi,
+  onLocateOriginal,
+  onDismiss,
+}: {
+  selection: TransSelectionState;
+  canLocateOriginal: boolean;
+  onAskAi: () => void;
+  onLocateOriginal: () => void;
+  onDismiss: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await copyTextToClipboard(selection.text);
+      setCopied(true);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        onDismiss();
+      }, 650);
+    } catch {
+      onDismiss();
+    }
+  };
+
+  return (
+    <div
+      data-trans-selection-popover
+      style={{
+        left: selection.left,
+        top: selection.top,
+        transform: selection.placeBelow
+          ? 'translate(-50%, 8px)'
+          : 'translate(-50%, calc(-100% - 8px))',
+      }}
+      onMouseDown={(e) => e.preventDefault()}
+      className="absolute z-30 select-none"
+    >
+      <div className="ios-popover-enter inline-flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] border border-white/15">
+        <button
+          type="button"
+          onClick={onAskAi}
+          className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-[#FBBF24]" />
+          <span>问 AI</span>
+        </button>
+
+        <div className="w-px h-4 bg-white/15" />
+
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-[#34D399]" />
+              <span className="text-[#34D399]">已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5 text-[#D6D3CD]" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+
+        {canLocateOriginal && (
+          <>
+            <div className="w-px h-4 bg-white/15" />
+            <button
+              type="button"
+              onClick={onLocateOriginal}
+              className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#93C5FD]" />
+              <span>定位原文</span>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const TranslationBlockCard = memo(function TranslationBlockCard({
   block,
   isActive,
   isRetrying,
+  isOnlyMode,
   onSelect,
   onRetryBlock,
   onPreviewImage,
@@ -443,6 +606,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
   block: TranslationBlock;
   isActive: boolean;
   isRetrying: boolean;
+  isOnlyMode: boolean;
   onSelect: (block: TranslationBlock) => void;
   onRetryBlock: (blockId: string) => void;
   onPreviewImage: (blobUrl: string, caption: string) => void;
@@ -483,7 +647,10 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         data-trans-block-page={block.pdf_page}
         data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
         data-trans-block-active={isActive ? 'true' : undefined}
-        onClick={() => onSelect(block)}
+        onClick={() => {
+        if (hasActiveTextSelection()) return;
+        onSelect(block);
+      }}
         className={`group/block rounded-xl border transition-colors cursor-pointer ${
           isActive
             ? 'border-[#D97706] bg-[#FFFBEB]/60 ring-2 ring-[#D97706]/15'
@@ -568,6 +735,22 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         return eq ? (
           <MarkdownContent content={eq} className="py-1 overflow-x-auto" />
         ) : null;
+      }
+
+      case 'algorithm': {
+        const translatedAlgo = (block.translated_text || '').trim();
+        const algoContent = translatedAlgo || (block.source_text || '').trim();
+        if (!algoContent) return null;
+        return (
+          <div className="my-1 border-y-[1.5px] border-[var(--border-strong)] bg-[var(--bg-subtle)]/55 px-4 py-3 rounded-sm overflow-x-auto">
+            <MarkdownContent
+              content={algoContent}
+              className={`text-[13px] leading-[1.68] [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 ${
+                translatedAlgo ? 'text-[var(--text-main)]' : 'text-[var(--text-sub)] opacity-80'
+              }`}
+            />
+          </div>
+        );
       }
 
       case 'image': {
@@ -676,7 +859,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
             ) : tableData.markdownTable ? (
               <MarkdownContent content={tableData.markdownTable} />
             ) : tableData.fallbackPipeText ? (
-              <div className="px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-main)] leading-relaxed">
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-main)] leading-relaxed whitespace-pre-line">
                 {tableData.fallbackPipeText}
               </div>
             ) : tableData.originalTableHtml ? (
@@ -750,11 +933,18 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
       data-trans-block-page={block.pdf_page}
       data-trans-block-y0={block.bbox ? block.bbox[1] : undefined}
       data-trans-block-active={isActive ? 'true' : undefined}
-      onClick={() => onSelect(block)}
-      className={`group/block relative rounded-xl px-3 py-2 -mx-3 transition-all cursor-pointer ${
+      onClick={() => {
+        if (hasActiveTextSelection()) return;
+        onSelect(block);
+      }}
+      className={`group/block relative rounded-xl px-3 -mx-3 transition-all cursor-pointer ${
+        isOnlyMode ? 'py-1.5' : 'py-2'
+      } ${
         isActive
           ? 'bg-[#FFFBEB]/75 ring-1 ring-[#D97706]/55 shadow-[0_2px_10px_rgba(217,119,6,0.08)]'
-          : 'hover:bg-[var(--bg-subtle)]/85'
+          : isOnlyMode
+            ? 'hover:bg-[var(--bg-subtle)]/55'
+            : 'hover:bg-[var(--bg-subtle)]/85'
       }`}
     >
       {/* Floating Hover Action Toolbar */}
@@ -998,6 +1188,7 @@ export const PaperTranslationPane = forwardRef<
     onStopFull,
     onRetryBlock,
     onSelectBlock,
+    onAskTextSelection,
     onEnablePaperAi,
     onOpenAiSettings,
     onReuploadPaper,
@@ -1005,11 +1196,16 @@ export const PaperTranslationPane = forwardRef<
   },
   ref
 ) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentInnerRef = useRef<HTMLDivElement | null>(null);
   const prevLayoutKeyRef = useRef(layoutTransitionKey);
   const widthLockTimerRef = useRef<number | null>(null);
   const lastReportedAnchorRef = useRef<ViewportAnchor | null>(null);
+  const [transSelection, setTransSelection] = useState<TransSelectionState | null>(null);
+  const selectionScopeKey = `${paperId ?? ''}:${viewMode}`;
+  const activeTransSelection =
+    transSelection && transSelection.scopeKey === selectionScopeKey ? transSelection : null;
   const onSelectBlockRef = useRef(onSelectBlock);
   const onRetryBlockRef = useRef(onRetryBlock);
   const onPreviewImageRef = useRef(onPreviewImage);
@@ -1017,9 +1213,27 @@ export const PaperTranslationPane = forwardRef<
   onRetryBlockRef.current = onRetryBlock;
   onPreviewImageRef.current = onPreviewImage;
 
+  const clearTransSelection = useCallback((clearNative = false) => {
+    setTransSelection(null);
+    if (clearNative) {
+      window.getSelection()?.removeAllRanges();
+    }
+  }, []);
+
   useEffect(() => {
     lastReportedAnchorRef.current = null;
   }, [paperId]);
+
+  useEffect(() => {
+    if (!activeTransSelection) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setTransSelection(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTransSelection]);
 
   // 侧栏折叠/展开动画期间锁定译文内容宽为 max(当前宽, 目标宽)，把 22 次表格/KaTeX 全量重排压到 1 次
   useLayoutEffect(() => {
@@ -1105,7 +1319,86 @@ export const PaperTranslationPane = forwardRef<
     []
   );
 
+  const blockByIdMap = useMemo(() => {
+    const map = new Map<string, TranslationBlock>();
+    for (const p of translation?.pages ?? []) {
+      for (const b of p.blocks ?? []) {
+        map.set(b.block_id, b);
+      }
+    }
+    return map;
+  }, [translation?.pages]);
+
+  const handlePaneMouseUp = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setTransSelection(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setTransSelection(null);
+      return;
+    }
+    const sectionEl = sectionRef.current;
+    if (!sectionEl) return;
+
+    const toElement = (node: Node): Element | null =>
+      node instanceof Element ? node : node.parentElement;
+
+    const range = sel.getRangeAt(0);
+    const startEl = toElement(range.startContainer);
+    const endEl = toElement(range.endContainer);
+    if (!startEl || !endEl) {
+      setTransSelection(null);
+      return;
+    }
+    if (
+      startEl.closest('button, input, textarea, [data-trans-selection-popover]') ||
+      endEl.closest('button, input, textarea, [data-trans-selection-popover]')
+    ) {
+      setTransSelection(null);
+      return;
+    }
+
+    const startBlockEl = startEl.closest<HTMLElement>('[data-trans-block]');
+    const endBlockEl = endEl.closest<HTMLElement>('[data-trans-block]');
+    if (!startBlockEl || !endBlockEl || !sectionEl.contains(startBlockEl)) {
+      setTransSelection(null);
+      return;
+    }
+
+    const blockId = startBlockEl.getAttribute('data-trans-block');
+    const block = blockId ? blockByIdMap.get(blockId) : undefined;
+    if (!block) {
+      setTransSelection(null);
+      return;
+    }
+
+    const rangeRect = range.getBoundingClientRect();
+    if (rangeRect.width <= 0 && rangeRect.height <= 0) {
+      setTransSelection(null);
+      return;
+    }
+
+    const sectionRect = sectionEl.getBoundingClientRect();
+    const halfPopoverPad = viewMode === 'split' ? 128 : 96;
+    const rawCenterX = rangeRect.left + rangeRect.width / 2 - sectionRect.left;
+    const left = Math.min(
+      Math.max(halfPopoverPad, rawCenterX),
+      Math.max(halfPopoverPad, sectionRect.width - halfPopoverPad)
+    );
+    const relTop = rangeRect.top - sectionRect.top;
+    const placeBelow = relTop < 56;
+    const top = placeBelow ? rangeRect.bottom - sectionRect.top : relTop;
+
+    setTransSelection({ scopeKey: selectionScopeKey, text, block, left, top, placeBelow });
+  };
+
   const handlePaneScroll = () => {
+    if (activeTransSelection) {
+      setTransSelection(null);
+    }
     if (viewMode !== 'only') return;
     const container = scrollRef.current;
     if (!container) return;
@@ -1251,15 +1544,48 @@ export const PaperTranslationPane = forwardRef<
 
   return (
     <section
+      ref={sectionRef}
       aria-label="全文译文阅读区"
-      className={`flex-1 min-w-0 flex flex-col min-h-0 bg-[var(--bg-paper)] overflow-hidden ${
+      onMouseDown={(e) => {
+        if (
+          activeTransSelection &&
+          !(e.target instanceof HTMLElement && e.target.closest('[data-trans-selection-popover]'))
+        ) {
+          setTransSelection(null);
+        }
+      }}
+      className={`relative flex-1 min-w-0 flex flex-col min-h-0 bg-[var(--bg-paper)] overflow-hidden ${
         viewMode === 'split' ? 'border-l border-[var(--border-subtle)]' : ''
       }`}
     >
+      {/* Lightweight Translation Text Selection Popover (A14) */}
+      {activeTransSelection && (
+        <TranslationSelectionPopover
+          selection={activeTransSelection}
+          canLocateOriginal={viewMode === 'split'}
+          onAskAi={() => {
+            const { block, text } = activeTransSelection;
+            clearTransSelection(true);
+            onAskTextSelection?.({
+              pdf_page: block.pdf_page,
+              bbox: block.bbox ?? [0, 0, 1000, 1000],
+              selected_text: text,
+            });
+          }}
+          onLocateOriginal={() => {
+            const { block } = activeTransSelection;
+            clearTransSelection(false);
+            onSelectBlockRef.current(block);
+          }}
+          onDismiss={() => clearTransSelection(true)}
+        />
+      )}
+
       {/* Main Scrollable Container (Top Bar scrolls naturally with content) */}
       <div
         ref={scrollRef}
         onScroll={handlePaneScroll}
+        onMouseUp={handlePaneMouseUp}
         onWheel={onUserScrollIntent}
         onTouchStart={onUserScrollIntent}
         onPointerDown={onUserScrollIntent}
@@ -1379,7 +1705,7 @@ export const PaperTranslationPane = forwardRef<
       {/* Main Content Body */}
       <div
         className={
-          viewMode === 'only' ? 'px-3 sm:px-5 py-4' : 'px-2.5 sm:px-3.5 py-4'
+          viewMode === 'only' ? 'px-4 sm:px-7 py-6' : 'px-2.5 sm:px-3.5 py-4'
         }
       >
         {!paperId ? (
@@ -1490,7 +1816,10 @@ export const PaperTranslationPane = forwardRef<
             )}
           </div>
         ) : (
-          <div ref={contentInnerRef} className="w-full space-y-4">
+          <div
+            ref={contentInnerRef}
+            className={viewMode === 'only' ? 'w-full max-w-[820px] mx-auto space-y-4' : 'w-full space-y-4'}
+          >
             {!llmConfigured && (
               <div className="ios-card p-3.5 border-[#FDE68A] bg-[#FFFBEB] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-[12.5px] text-[#92400E]">
@@ -1522,6 +1851,80 @@ export const PaperTranslationPane = forwardRef<
               <div className="ios-card p-8 text-center text-[13px] text-[var(--text-sub)]">
                 暂无可翻译页信息，等待 PDF 页面加载完成…
               </div>
+            ) : viewMode === 'only' ? (
+              <div
+                style={{ backgroundColor: 'var(--pdf-page-bg)' }}
+                className="rounded-[20px] border border-[var(--border-subtle)] shadow-[var(--card-shadow)] px-7 sm:px-12 py-7 sm:py-9"
+              >
+                {pageNumbers.map((pageNum) => {
+                  const page = pageMap.get(pageNum);
+                  const status = getEffectivePageStatus(page);
+                  const rawBlocks = page?.blocks ?? [];
+                  const visibleBlocks = rawBlocks.filter(isRenderableBlock);
+
+                  return (
+                    <article
+                      key={pageNum}
+                      data-trans-page={pageNum}
+                      className="bg-transparent"
+                    >
+                      {/* Lightweight print-style divider for page 2+; subtle indicator on page 1 only while translating */}
+                      {pageNum === 1 ? (
+                        status === 'translating' && visibleBlocks.length > 0 ? (
+                          <div className="mb-3 flex justify-end">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#B45309] font-medium">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
+                              <span>翻译中…</span>
+                            </span>
+                          </div>
+                        ) : null
+                      ) : (
+                        <div
+                          className="my-7 flex items-center gap-3 select-none"
+                          aria-label={`第 ${pageNum} 页`}
+                        >
+                          <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] tabular-nums tracking-wide text-[var(--text-faint)] shrink-0">
+                            <span>第 {pageNum} 页</span>
+                            {status === 'translating' && (
+                              <span className="inline-flex items-center gap-1 text-[#B45309]">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] animate-pulse" />
+                                <span>翻译中</span>
+                              </span>
+                            )}
+                          </span>
+                          <div className="flex-1 border-t border-dashed border-[var(--border-subtle)]" />
+                        </div>
+                      )}
+
+                      {/* Continuous article blocks */}
+                      {visibleBlocks.length === 0 ? (
+                        <PageSkeleton translating={status === 'translating'} />
+                      ) : (
+                        <div className="space-y-3">
+                          {visibleBlocks.map((block) => (
+                            <TranslationBlockCard
+                              key={block.block_id}
+                              block={block}
+                              isActive={activeBlockId === block.block_id}
+                              isRetrying={retryingBlockIds.has(block.block_id)}
+                              isOnlyMode
+                              onSelect={stableSelectBlock}
+                              onRetryBlock={stableRetryBlock}
+                              onPreviewImage={stablePreviewImage}
+                            />
+                          ))}
+                          {status === 'translating' && (
+                            <div className="pt-2 border-t border-dashed border-[var(--border-subtle)]">
+                              <PageSkeleton translating />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
             ) : (
               pageNumbers.map((pageNum) => {
                 const page = pageMap.get(pageNum);
@@ -1539,9 +1942,7 @@ export const PaperTranslationPane = forwardRef<
                     key={pageNum}
                     data-trans-page={pageNum}
                     style={{ backgroundColor: 'var(--pdf-page-bg)' }}
-                    className={`rounded-[18px] border shadow-[var(--card-shadow)] transition-colors ${
-                      viewMode === 'only' ? 'px-6 sm:px-8 py-5' : 'px-4 sm:px-6 py-4.5'
-                    } ${
+                    className={`rounded-[18px] border shadow-[var(--card-shadow)] transition-colors px-4 sm:px-6 py-4.5 ${
                       isCurrent
                         ? 'border-[#D97706]/45'
                         : 'border-[var(--border-subtle)]'
@@ -1590,6 +1991,7 @@ export const PaperTranslationPane = forwardRef<
                             block={block}
                             isActive={activeBlockId === block.block_id}
                             isRetrying={retryingBlockIds.has(block.block_id)}
+                            isOnlyMode={false}
                             onSelect={stableSelectBlock}
                             onRetryBlock={stableRetryBlock}
                             onPreviewImage={stablePreviewImage}
