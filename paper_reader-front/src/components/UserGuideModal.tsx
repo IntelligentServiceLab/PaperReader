@@ -159,13 +159,13 @@ export function UserGuideModal({
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">2. 填写 LLM 与 MinerU 密钥</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">2. 填写 LLM 与 MinerU 密钥（两套额度相互独立）</div>
                     <ul className="list-disc pl-4 space-y-1 text-[#57534E] text-[12.5px]">
                       <li>
-                        <strong>LLM API 配置</strong>：填写 OpenAI 兼容接口的 <code>Base URL</code>、<code>Model ID</code> 与 <code>API Key</code>，推荐支持视觉理解的多模态模型以准确解读图表和公式。
+                        <strong>大模型（LLM / VLM）API Key（必填）</strong>：仅用于 AI 问答与全文翻译。填写后可点<strong>「获取模型」</strong>拉取账号可用列表，如需看图框选提问推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
                       </li>
                       <li>
-                        <strong>MinerU Token</strong>：用于上传解析新的本地 PDF；若仅阅读同组或全站已解析过的论文，可无需重复解析。
+                        <strong>MinerU Token（选填，与大模型 Key 独立）</strong>：专门用于新论文 PDF 深度解析。未填写时新解析消耗平台免费额度（秒传不扣次）；前往 MinerU 官网免费申请个人 Token（每日免费 5000 页）填入后即可使用个人额度。
                       </li>
                     </ul>
                   </div>
@@ -187,9 +187,9 @@ export function UserGuideModal({
                 </div>
                 <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">上传与去重解析</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">单篇 / 批量队列上传与秒传去重</div>
                     <p>
-                      在「我的书架」点击上传 PDF。系统按文件内容自动去重，并调用 MinerU 完成版面解析与图/表/公式提取，界面会实时展示解析进度。
+                      在「我的书架」支持一次性拖拽或多选最多 20 篇 PDF 批量上传，按内容 SHA-256 全站秒传去重，单篇独立展示状态并支持失败项单独重试。
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
@@ -212,25 +212,25 @@ export function UserGuideModal({
                 </div>
                 <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">左侧导航与 PDF 浏览</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">目录联动、光标缩放与纯净阅读</div>
                     <p>
-                      左侧栏汇总论文章节目录（TOC）、全部高亮批注、原文问答标签与历史会话；中间 PDF 区支持多档缩放、适应宽度、页码跳转及页内关键词搜索。
+                      点击目录可精准定位到章节并同步右侧译文；支持 <code>Ctrl/Cmd + 滚轮</code> 或触控板以鼠标光标为中心 60fps 丝滑缩放；点击顶部<strong>纯净阅读（眼睛图标）</strong>可一键临时隐藏全部笔记，不删除任何数据。
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
                     <div className="font-semibold text-[#1C1917] mb-1">多色划线高亮与文字框批注</div>
                     <ul className="list-disc pl-4 space-y-1">
-                      <li>直接划选 PDF 正文即可添加多色高亮与批注备注，所有批注自动持久化。</li>
-                      <li>开启顶部<strong>文字框</strong>工具，可在页面空白处插入自由笔记文本框。</li>
+                      <li>划选正文支持 5 色高亮并在浮层一键切换<strong>荧光色块 / 彩色下划线</strong>风格，跨行自动防重叠、公式区自动跳过防误画。</li>
+                      <li>开启顶部<strong>添加文字</strong>工具，可在页面空白处插入自由笔记文本框。</li>
                     </ul>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
                     <div className="font-semibold text-[#1C1917] mb-1 flex items-center gap-1.5">
                       <Languages className="w-3.5 h-3.5 text-[#D97706]" />
-                      <span>全文结构化翻译</span>
+                      <span>全文结构化翻译与译文划词</span>
                     </div>
                     <p>
-                      在顶部工具栏可一键切换 <strong>原文 / 中英对照 / 纯译文</strong> 三种阅读模式。翻译自动保留公式与引用编号，支持分页流式翻译、全文翻译以及对单个译文块点击<strong>重试</strong>。
+                      支持 <strong>原文 / 中英对照 / 纯译文</strong> 三种视图，涵盖表格多行保真、<strong>Algorithm 伪代码块翻译</strong>与纯译文连续纸面阅读；中英对照支持跨栏/跨页双框精准对齐，右侧译文划词可直接<strong>问 AI / 复制</strong>，点击译文块可联动左侧原文定位。
                     </p>
                   </div>
                 </div>
@@ -254,7 +254,7 @@ export function UserGuideModal({
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
                     <div className="font-semibold text-[#1C1917] mb-1">钉在原文上的标签与引用回指</div>
                     <ul className="list-disc pl-4 space-y-1">
-                      <li>每次框选提问都会在原文对应区域生成持久化<strong>文档标签</strong>，下次打开点击即可恢复原会话。</li>
+                      <li>每次框选提问都会在原文对应区域生成持久化<strong>文档标签</strong>，外框支持事件穿透不挡二次划词/框选，点击左上角 <code>#xxxxxx</code> 角标即可恢复原会话。</li>
                       <li>回答中的 <code>[E1]</code> / <code>[R1]</code> 均为可点击引用，点击可<strong>一键跳页并高亮原文或图表框</strong>。</li>
                     </ul>
                   </div>
@@ -282,9 +282,9 @@ export function UserGuideModal({
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">共享论文库与组长推荐导读</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">批量共享论文库与组长推荐导读</div>
                     <ul className="list-disc pl-4 space-y-1">
-                      <li>组内共享论文直接复用已有解析产物，无需每个成员重复上传解析。</li>
+                      <li>支持多选与一键全选将个人书架论文批量共享至小组，直接复用已有解析产物，零重复解析。</li>
                       <li>组长可将重点论文设为<strong>组内推荐</strong>（面向全组或指定成员）并附带导读语，帮助成员快速抓住精读重点。</li>
                     </ul>
                   </div>

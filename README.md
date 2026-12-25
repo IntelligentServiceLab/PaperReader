@@ -1,296 +1,146 @@
-# my-agent — 科研论文多模态智能阅读与问答工作台
+# PaperReader — 科研论文多模态智能阅读与协作工作台
 
-> 一个面向科研论文 PDF 阅读场景的**多模态智能问答与知识库工具集**。
->
-> 📋 查看最新用户反馈与优化进度：[docs/PROGRESS.md](docs/PROGRESS.md)
+> 面向科研论文 PDF 精读场景的**多模态智能阅读、全文翻译与科研小组协同平台**。
+
+📖 [用户使用指南](docs/USER_GUIDE.md) ｜ 📋 [用户反馈与优化进度](docs/PROGRESS.md) ｜ 🚀 [Docker 部署指南](deploy/DEPLOY.md)
 
 ---
 
 ## 项目能做什么？
 
-针对科研人员读论文时“**图表看不懂、公式难核对、跨页找依据麻烦、讨论记录找不到原文位置**”等日常需求，本项目提供以下核心功能：
+针对科研人员读论文时“**图表看不懂、公式难核对、跨页找依据麻烦、讨论记录找不到原文位置**”等日常需求，PaperReader 提供以下核心能力：
 
-### 1. 论文 PDF 智能解析与结构化整理
+### 1. 个人书架与论文入库
 
-- **高精度版面解析**：对接 MinerU 官方解析服务，自动提取论文正文、章节层级、插图、表格与数学公式，并保留原始页码与精准区域位置。
+- **单篇 / 批量上传**：支持拖拽或多选最多 20 篇 PDF 批量队列上传，按文件内容 SHA-256 全站秒传去重；单篇失败不影响其他文件，并支持单独重试。
+- **高精度版面解析**：对接 MinerU 官方解析服务，自动提取正文、章节层级、插图、表格与数学公式，保留原始页码与精准区域位置，并实时展示解析进度。
+- **书架管理**：支持论文重命名、已读 / 未读标记、上次阅读页码记录与移除；提供 **纸感浅色 / 暖黄护眼 / 夜间深色** 三种主题。
+- **个人 AI 配置（BYOK）**：大模型 API Key（LLM / VLM，必填）与 MinerU 个人 Token（选填）为两套独立额度；支持从 OpenAI 兼容接口拉取真实模型列表与测试连接，密钥使用 AES-256-GCM 加密存储。
 
-### 2. 图文混合检索与“顺藤摸瓜”
+### 2. 三栏精读工作台
 
-- **语义向量混合检索**：支持按需开启语义向量检索，与关键词检索结果智能融合，提升跨语言（中/英文）和同义表达的召回效果。
-- **VLM 图表语义增强**：可调用视觉大模型提前为论文中的插图、无题注表格和公式生成文字摘要，让“画在图里、写在表里”的内容也能被直接搜到。
-- **上下文自动关联**：搜到正文中某段话时，自动带出同一章节上下文及紧邻的插图、表格和公式，避免断章取义。
+- **目录联动**：点击目录精准滚动定位到章节标题并同步右侧译文面板，阅读滚动时目录高亮实时跟随。
+- **丝滑阅读**：支持以鼠标光标为中心 60fps 连续缩放、预设缩放档位、适应宽度、页码直跳与 `Ctrl+F` 页内全文搜索。
+- **批注与高亮**：5 色高亮并支持「荧光色块 / 彩色下划线」切换，跨行防重叠、独立公式与编号自动跳过；支持页面任意位置添加文字框批注。
+- **无笔记纯净阅读**：一键临时隐藏全部高亮、文字框与 AI 标签，不删除任何笔记数据，再次点击即可恢复。
+- **全文结构化翻译**：支持 **原文 / 中英对照 / 纯译文** 三种视图，覆盖跨栏与跨页段落双框对齐、表格多行内容保真、`Algorithm` 算法伪代码块翻译与单块重译；纯译文采用居中连续单卷纸面排版。
+- **译文划词**：在右侧译文面板选中句子可直接「问 AI / 复制」；点击任意译文块可联动左侧原文定位并高亮。
 
-### 3. 多模态论文问答与严谨核查
+### 3. 多模态 AI 助手与可核验溯源
 
-- **看图回答**：针对论文中的模型结构图、实验折线图、数据表格与复杂公式，直接结合高清裁图进行多模态理解与作答，不靠纯文本瞎猜。
-- **可追溯引用标注**：回答中的关键结论和数值均附带可核验的来源编号（如 `[E1]`、`[R1]`），并对应原 PDF 的具体页码和区域框，方便一键回查原文。
-- **智能路由与反问澄清**：自动判断问题是“通用背景闲聊”“指代不明确需要澄清”还是“需要查证论文”，避免无意义的检索开销。
-- **自动补查与数值复算**：当首轮检索证据不足时会自动换词补查或按需看图；涉及论文实验数据的提升比例、均值等计算时，可自动进行精确计算，避免模型心算出错。
+- **多模态问答**：结合全文混合检索、章节上下文与图 / 表 / 公式官方裁图进行多模态理解；支持在输入框直接 `Ctrl+V` 粘贴截图或上传图片提问。
+- **框选 / 划词提问**：在 PDF 任意区域（正文、插图、表格或公式）发起局部提问，自动消解指代，同时支持跨页全篇查证。
+- **钉在原文上的持久化标签**：每次框选提问都会生成与独立会话绑定的文档标签；标签外框支持事件穿透，不影响二次划词或二次框选，点击即可恢复历史对话与引用定位。
+- **可核验引用回指**：回答中的关键结论与数值附带 `[E1]` / `[R1]` 等引用编号，点击可一键跳页并精准高亮原文段落或图表区域。
+- **Agent 编排**：基于 LangGraph 状态机完成意图路由、受控工具调用、证据充分性反思与自动补查，并通过白名单计算器复算论文数值，避免心算出错。
+- **会话能力**：多轮对话持久化、会话上下文压缩，以及 Token 消耗与 KV-Cache 命中率用量统计。
 
-### 4. 文档选区提问与会话持久化
+### 4. 多论文知识库与科研小组协同
 
-- **框选/划选即提问**：支持在 PDF 指定页码的任意矩形区域（文字段落、插图、表格或公式）发起提问，自动理解“这张图里的箭头代表什么”等局部指代，同时支持跨页全篇查证。
-- **问答标签钉在原文上**：每次选区提问都会生成一个持久化文档标签并与独立会话绑定。关闭侧栏、切换论文或重启程序后，点击原标签即可直接恢复历史对话与引用定位，无需重新提问。
-- **执行轨迹回溯**：完整记录每轮问答的检索过程、查看过的图片与运行状态，支持查看诊断轨迹和异常中断标记。
-
-### 5. 多论文个人知识库管理
-
-- **多论文统一入库**：支持将多篇已解析论文集中存入云端向量知识库（Zilliz Cloud / Milvus），并支持将已有本地索引直接迁移入库。
-- **单篇聚焦与跨论文检索**：既可以限定在某篇论文内精读问答，也可以在多篇论文之间进行横向主题检索与对比。
-- **知识库管理**：提供论文入库、列表查看与单篇删除等完整命令行管理能力。
+- **多论文知识库**：基于 Zilliz Cloud / Milvus 与 BM25 + 向量 + VLM 图表语义增强的混合检索，支持单篇聚焦问答与跨论文对比检索。
+- **科研小组**：支持创建小组与口令加入；支持多选或一键全选将个人书架论文批量共享至小组库，复用已有解析结果实现零重复解析；组长可设置组内推荐论文并附带导读语或思考题。
+- **数据隔离**：业务权限由 Spring Boot 统一校验，跨论文检索按当前用户 / 小组可见的 `paper_ids` 做标量过滤。
 
 ---
 
-## 仓库目录
+## 系统架构
+
+```mermaid
+flowchart LR
+    U[浏览器] --> F["paper_reader-front<br/>React + Vite + PDF.js"]
+    F -->|"/api/*"| B["paper_reader-backed<br/>Spring Boot 2.7 业务网关"]
+    B --> DB[("MySQL 5.7<br/>用户 / 论文 / 批注 / 会话 / 小组")]
+    B -->|"HTTP + SSE · X-Internal-Token"| P["deepagents_lab<br/>FastAPI + LangGraph AI/RAG 引擎"]
+    P --> Z[("Zilliz Cloud / Milvus<br/>向量知识库")]
+    P --> M[MinerU API<br/>PDF 版面解析]
+    P --> L["OpenAI 兼容 LLM / VLM<br/>百炼 Embedding"]
+```
+
+| 层 | 职责边界 |
+|---|---|
+| `paper_reader-front` | 三栏阅读工作台、PDF 渲染与交互、翻译视图、AI 对话框；只调用 Spring Boot 业务 API |
+| `paper_reader-backed` | 唯一业务真相源与统一网关：用户认证 / JWT、论文与文件权限、批注与会话持久化、小组与推荐、用户密钥加密存储；通过内网 HTTP / SSE 调用 AI 引擎 |
+| `deepagents_lab` | 无用户态 AI / RAG 计算引擎：MinerU 解析、对象语义增强、混合检索、LangGraph 多模态问答与全文翻译 |
+| 存储与部署 | 业务数据在 MySQL，向量在 Zilliz Cloud / Milvus；Docker 部署时仅前端 Nginx 暴露端口，其余服务只在 `app-net` 内网互通 |
+
+---
+
+## 仓库结构
 
 ```text
-my-agent/
-├─ deepagents_lab/                 # 核心项目：科研论文多模态阅读与问答工作台
-│  ├─ pyproject.toml               # 项目依赖与环境配置
-│  ├─ README.md                    # MinerU 解析与离线检索使用说明
-│  ├─ docs/roadmap.md              # 项目规划与演进路线
-│  ├─ src/deepagents_lab/          # 解析、检索、多模态问答、Agent 与知识库源码
-│  ├─ tests/                       # 离线单元测试与回归套件
-│  └─ archive/                     # 历史方案归档
-└─ s07_task_persistence/           # 独立练习：轻量级 JSON 任务依赖与持久化工具
-   ├─ task_store.py
-   ├─ test_task_store.py
-   └─ README.md
+PaperReader/
+├─ paper_reader-front/      # React 19 + Vite + TypeScript + Tailwind CSS + PDF.js 前端
+├─ paper_reader-backed/     # Spring Boot 2.7 (JDK 8) + MySQL 5.7 业务网关（sql/ 含 schema 与迁移脚本）
+├─ deepagents_lab/          # Python 3.12 + FastAPI + LangGraph 无状态 AI/RAG 引擎
+├─ deploy/                  # Docker Compose、Nginx、环境变量模板与部署指南
+├─ docs/                    # 用户使用指南、用户反馈与优化进度
+├─ agent-eval-starter/      # Agent 评测脚手架（任务格式、沙箱、grader、LLM judge 与 CI 示例）
+├─ README.md
+└─ .gitignore
 ```
 
 ---
 
 ## 快速开始
 
-### 1. 环境准备
+### 方式一：Docker Compose 一键部署（推荐）
 
-需要 **Python 3.12+** 与 **[uv](https://docs.astral.sh/uv/)**：
-
-```bash
-cd deepagents_lab
-uv sync
-```
-
-### 2. 配置环境变量
-
-在 `deepagents_lab/.env` 中按需填写配置（请勿将真实密钥提交到 Git）：
-
-```env
-# 对话与视觉模型（OpenAI 兼容接口，多模态问答与图表语义增强必填）
-OPENAI_API_KEY=your_api_key
-OPENAI_BASE_URL=https://your-endpoint/v1
-MODEL_ID=your_model_id
-
-# MinerU PDF 解析（仅上传解析新 PDF 时需要）
-MINERU_API_TOKEN=your_mineru_token
-
-# 百炼向量模型（仅开启语义向量检索时需要）
-DASHSCOPE_API_KEY=your_dashscope_key
-DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-
-# Zilliz Cloud / Milvus（仅使用多论文知识库时需要）
-ZILLIZ_URI=your_zilliz_endpoint
-ZILLIZ_TOKEN=your_zilliz_token
-```
-
----
-
-## 常用功能示例
-
-以下命令均在 `deepagents_lab/` 目录下执行：
-
-```bash
-# 1. 解析 PDF 并解包到本地目录
-uv run python -m deepagents_lab.run_mineru_parse --pdf paper.pdf --output paper-mineru.zip --confirm-upload
-uv run python -m deepagents_lab.mineru paper-mineru.zip output/paper
-
-# 2. （可选）为论文中的图、表、公式生成语义摘要
-uv run python -m deepagents_lab.object_enrich --mineru output/paper --output output/paper/enrich.json
-
-# 3. 离线检索论文内容与图表裁图
-uv run python -m deepagents_lab.visual_search "cross-modal interactions" --mineru output/paper --attach figure --attach formula
-
-# 4. 单轮多模态论文问答
-uv run python -m deepagents_lab.rag_answer "这篇论文的核心方法是什么？" --mineru output/paper
-
-# 5. 框选区域发起多轮 Agent 问答，并管理持久化文档标签
-uv run python -m deepagents_lab.agent.runner ask "这张图展示了什么流程？" --mineru output/paper --page 3 --bbox 120,280,880,560
-uv run python -m deepagents_lab.agent.runner annotations --paper-id paper
-uv run python -m deepagents_lab.agent.runner open-annotation <annotation_id>
-
-# 6. 多论文知识库入库与跨论文检索
-uv run python -m deepagents_lab.zilliz_store ingest --mineru output/paper --paper-id paper
-uv run python -m deepagents_lab.zilliz_store search "attention mechanism"
-
-# 7. 运行离线回归测试
-uv run python -m unittest discover -s tests -p "test_*.py" -v
-```
-
----
-
-## Docker 部署（服务器上线）
-
-前端、Spring Boot 业务网关、Python AI/RAG 服务与 MySQL 已提供完整容器化编排，单机一键启动：
+需要 Linux 服务器与 Docker Engine 20.10+ / Docker Compose v2：
 
 ```bash
 cd deploy
 cp .env.example .env
 sh init-env.sh          # 生成随机 JWT / 加密密钥与数据库密码
-vim .env                # 补齐 OPENAI_*、ZILLIZ_*、MINERU_API_TOKEN 等
+vim .env                # 补齐 OPENAI_*、ZILLIZ_*、DASHSCOPE_*、MINERU_API_TOKEN 等
 docker compose up -d --build
 ```
 
-完成后浏览器访问 `http://服务器IP` 即可注册使用。只有前端容器暴露端口，数据库与两个后端服务仅在 Docker 内网互通。
+完成后访问 `http://服务器IP` 即可注册使用。完整说明（环境变量、数据备份与恢复、HTTPS 升级、ARM64 适配与故障排查）见 **[deploy/DEPLOY.md](deploy/DEPLOY.md)**。
 
-完整步骤、环境变量说明、数据备份与恢复、HTTPS 升级、ARM64 适配和故障排查见 **[deploy/DEPLOY.md](deploy/DEPLOY.md)**。
+### 方式二：本地开发
 
----
+依赖：Node.js 22+、JDK 8 + Maven 3.9、Python 3.12+ 与 [uv](https://docs.astral.sh/uv/)、MySQL 5.7+。启动前请参考 `deploy/.env.example` 配置环境变量（数据库连接、`JWT_SECRET`、`AI_KEY_ENCRYPTION_SECRET`、`OPENAI_*`、`ZILLIZ_*` 等），并初始化 `paper_reader-backed/sql/` 下的数据库结构。
 
-# 科研阅读工作台 RAG & Agent 演进规划
+```bash
+# 1. Python AI/RAG 服务（默认 127.0.0.1:8000）
+cd deepagents_lab
+uv sync
+uv run python -m deepagents_lab.web.api --host 127.0.0.1 --port 8000
 
-> 本文档记录项目从单轮多模态 RAG 底座迈向“生产级科研阅读工作台 Agent”的完整路线。开发顺序坚持 **先评测校准（阶段一）→ 再建高 Agent（阶段二）→ 再扩展多文档向量库 Qdrant（阶段三）→ 最后产品化与前端联动（阶段四）**。
+# 2. Spring Boot 业务网关（默认 127.0.0.1:8080）
+cd paper_reader-backed
+mvn spring-boot:run
 
----
-
-## 当前已完成基线（v1 单轮多模态 RAG 底座）
-
-- **解析层**：`run_mineru_parse.py` + `mineru.py`（基于官方 `*_content_list_v2.json`，零 AGPL 依赖、零 `layout.json` 负担，图/表/公式直读官方裁图，保留正文列表并过滤 `reference_list`）。
-- **对象提取与语义增强**：`object_extract.py` + `object_enrich.py`（VLM 看官方裁图 + 前后相邻文本窗口生成可检索语义摘要，按 `source_block_id` 原子落盘并支持断点续跑）。
-- **父子块与上下文关联**：`parent_chlid.py`（章节边界父子块 + 同章节最近父块兜底，消除章节首尾/边界孤儿对象）。
-- **混合检索与持久化**：`bm25_search.py` + `vector_search.py` + `hybrid_search.py`（面向 `VectorStore` 基类，为 Qdrant 预留接口）+ `visual_search.py`（支持 `--index-dir` 本地落盘复用）。
-- **顺藤摸瓜与多模态回答**：`answer_context.py`（多父块展开 + 顺藤摸瓜带出同父块关联对象裁图 + `max_images` 限额）+ `rag_answer.py`（图/表/公式统一直传官方裁图，缺图兜底 HTML/LaTeX，带 `[E*]`/`[R*]` 引用合法性校验，全链路仅从 `.env` 读取模型配置）。
-
----
-
-## 阶段一：真实论文实测与 RAG 评测体系建设
-
-> **目标**：用量化指标代替“肉眼感觉”，在进入 Agent 编排和 Qdrant 迁移前，先摸清当前 RAG 底座在真实中英文论文上的召回率、排序质量和短板。
-
-### 1. 构建 Golden Eval Dataset（首期 15~20 题）
-基于手头 2~3 篇真实论文（如 `mineru-sample` 英文综述 + 2022 中文电力论文），覆盖 6 类典型问题：
-1. **正文事实与细节**：单段可直接定位的定义、方法步骤。
-2. **跨页/复合问题**：需要命中多段或多父块才能回答完整的对比类问题。
-3. **插图理解**：如“Fig. 2 展示了哪些跨模态交互方式？”（检验图片 VLM 增强 + 顺藤摸瓜带图）。
-4. **表格数值查询**：包含带表题的表格与无表题的表格（如 `mineru-sample` 第 6 页无表题的 `p6-b103`），检验直接传表裁图给 LLM 的读数准确度。
-5. **公式含义与符号**：检验公式裁图 + 前后文变量解释的召回效果。
-6. **负样本（论文未提及）**：检验系统是否诚实说明信息缺口、不编造引用。
-
-### 2. 建立轻量自动化评测脚本与指标体系
-- **检索层指标（可离线快速回归）**：
-  - `Hit@K`：Top-K 证据或展开父块是否命中预期 `pdf_pages`。
-  - `MRR`（Mean Reciprocal Rank）：首个命中预期页的倒数排名，衡量排序精度。
-  - `Object Hit@K`：对于图/表/公式题，是否通过“直接命中”或“父块 `related_objects` 顺藤摸瓜”成功带出目标对象及官方裁图。
-  - `Avg Sent Images`：平均单轮送图数，监控多模态延迟与成本。
-- **生成层指标（抽样实测）**：
-  - 引用合法率（`citations.ok`）、关键数值/结论忠实度（无幻觉）、负样本拒答率。
-
-### 3. 消融对比与调优决策
-用同一批评测集跑 3 组对照实验：
-1. 纯离线 BM25；
-2. BM25 + 百炼向量（`--vector`）；
-3. BM25 + 百炼向量 + VLM 对象语义增强（`--enrichment`）。
-
-**退出条件（进入阶段二前）**：拿到基线报告，依据数据决定是否需要引入 Reranker（如百炼 `gte-rerank`）或微调 `PARENT_MAX_CHARS` / `window` / `max_images`。
-
----
-
-## 阶段二：科研阅读工作台 Agent（基于 LangGraph + SQLite）
-
-
-### 1. 四大核心产品场景（一等公民设计）
-
-| 场景 | 设计约定与技术落点 |
-| :--- | :--- |
-| **一、坐标统一** | 全链路统一采用 MinerU v2 标准化空间：`pdf_page`（从 1 开始）+ `bbox = [x0, y0, x1, y1]`（左上原点、0–1000 归一化空间，`coord_space = "norm_1000_top_left"`）。选区、检索命中、引用高亮、文档标签共用同一坐标协议，跨分辨率/缩放无关。 |
-| **二、选区锚定** | 用户划选文字或框选图表/公式时，通过空间重叠计算（`resolve_selection`）在同页定位命中的正文块、图、表或公式及官方裁图，作为 `origin_anchor` 注入路由与上下文，用于消解指代（如“图里这个箭头什么意思？”）；**但绝不把检索锁死在选区页**，跨页追问仍全篇查证。 |
-| **三、引用回指** | 回答中的每个 `[E1]` / `[R1]` 经过硬校验后，绑定结构化 `citation_targets`（包含 `kind`、`pdf_pages`、`highlights: [{pdf_page, source_block_id, bbox}]` 及可选 `image_path`），供前端点击引用一键跳页并精准高亮原文/图表框。 |
-| **四、标签与会话钉在文档上** | SQLite 强持久化 `annotations ↔ threads ↔ messages / runs`：框选开聊生成稳定 `annotation_id`（钉在 `paper_id + pdf_page + bbox + anchor_block_ids`）并 1:1 绑定 `thread_id`；同时也支持无选区的全篇会话。关闭侧栏、切换论文或重启应用后，点标签直接恢复原 `thread_id` 的消息、引用坐标与状态，不新建会话、不自动重跑回答。 |
-
-### 2. LangGraph 可控状态机编排
-
-```mermaid
-flowchart TD
-    A["用户问题 + 近期会话 + 可选选区 origin_anchor"] --> B["1. plan_and_route\n意图路由 / 指代消解 / 复合问题拆解"]
-    B -->|闲聊或通用知识| E["4. synthesize_answer\n直接回答（跳过检索）"]
-    B -->|指代不清| H["澄清回复（跳过取证）"]
-    B -->|需查论文| C["2. execute_tools\n受控工具集执行"]
-    C --> D["3. reflect_and_decide\n证据充分性反思 + 硬预算检查"]
-    D -->|证据不足且未超步数/预算\n改写子查询或补看指定裁图| C
-    D -->|证据充分或达预算上限| E["4. synthesize_answer\n多模态图文融合生成 + 引用标注"]
-    E --> F["5. verify_and_persist\n引用硬校验 + 生成回指高亮坐标 + SQLite 落盘"]
+# 3. React 前端开发服务（默认 127.0.0.1:5173）
+cd paper_reader-front
+npm install
+npm run dev
 ```
 
-### 3. 受控工具集（`agent/tools.py`）
-- `search_paper(query)`：调用现有混合检索 + 顺藤摸瓜，返回文本证据与关联对象摘要。
-- `inspect_visual(object_ids)`：**渐进式按需读图**——先看文本/语义摘要，需要核对具体图结构、表数值、公式符号时再按需加载官方裁图（受单轮 `max_images` 预算约束）。
-- `read_parent_context(parent_id)`：按需展开完整父块正文，避免整页灌入上下文。
-- `safe_calculate(expression)`：基于 AST 白名单的确定性计算器，用于复算论文中的提升比例、均值和单位换算，杜绝 LLM 心算出错。
-
-### 4. 模块划分与分步落地顺序
-
-```text
-src/deepagents_lab/agent/
-├─ state.py     # Region / CitationTarget / Annotation / LangGraph AgentState 与预算配置
-├─ store.py     # SQLite 持久化（annotations / threads / messages / runs，支持恢复与中断标记）
-├─ spatial.py   # 0–1000 坐标选区空间解析 + 引用回指高亮包生成
-├─ tools.py     # 受控工具集（search_paper / inspect_visual / read_parent / safe_calculate）
-├─ graph.py     # LangGraph 状态机（plan_route → execute_tools → reflect → answer → verify_save）
-└─ runner.py    # 统一服务入口与 CLI（建标签问答 / 重开标签续聊 / 查 Trace / 中断恢复）
-```
-
-分 4 个独立可测试的增量落地：
-1. **增量 A**：`agent/state.py` + `agent/store.py`（统一坐标协议 + SQLite 标签/会话/运行轨迹持久化）。
-2. **增量 B**：`agent/spatial.py` + `agent/tools.py`（选区空间锚定 + 引用回指高亮 + 受控工具集）。
-3. **增量 C**：`agent/graph.py`（LangGraph 状态机 + 反思补查 + 硬预算护栏 + 全链路离线单测）。
-4. **增量 D**：`agent/runner.py`（多轮续聊、标签恢复与 Trace 诊断 CLI，并用阶段一评测集回归对比）。
+Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](deepagents_lab/README.md)**。
 
 ---
 
-## 阶段三（已完成）：接入 Zilliz Cloud（Milvus），升级为多论文知识库
+## 最新进展
 
-- 选用商业友好（Apache 2.0）的 `pymilvus>=3.0.3` 接入 **Zilliz Cloud**，实现 `src/deepagents_lab/zilliz_store.py`（`PaperKnowledgeBase` + `ZillizPaperView`）。
-- Zilliz 向量层按 `paper_id`、`kind` 建标量过滤索引，支持**单篇强隔离检索 + 多论文跨文档检索**；本地 `kb_meta.sqlite3` 级联管理 `papers / chunks / parents / entries`。
-- 提供 `import_from_index_dir` 零 Embedding 费用迁移通道，已完成阶段一 15 篇真实索引导入、列表核对、跨论文检索与 Agent 问答云端闭环验证。
+> 截至 2026-12-25：体验问题 **A1–A18 全部完成**，产品演进 **B9 已完成**；完整清单与逐项说明见 [docs/PROGRESS.md](docs/PROGRESS.md)。
 
-### 产品主路径 vs 测试/离线层分层约定
-
-> 明确以 **Zilliz + `agent/`** 作为唯一产品主路径；早期本地索引代码仅保留作零网络离线单测、消融评测与一次性迁移工具，不接入后续 Web 产品层：
-
-- **产品主路径**：`mineru.py`、`object_extract.py`、`object_enrich.py`、`parent_chlid.py`、`bm25_search.py`、`hybrid_search.py`、`vector_search.py`（`BailianEmbeddings`）、`answer_context.py`、`zilliz_store.py`（云端后端）、`agent/*`（Zilliz 模式）、以及阶段四 `web/*`。
-- **测试 / 离线评测 / 调试专用**：`visual_search.py`（`VisualIndex` 与 `--index-dir`）、`vector_search.py`（`build_vector_store` 内存向量库）、`zilliz_store.py`（`InMemoryMilvusClient` 纯内存替身）、`agent/runner.py`（`--index-dir` 本地兼容分支）、`eval_rag.py`、`rag_answer.py`（单轮无记忆 CLI；其中 `verify_citations` 作为公共函数保留）。
-
----
-
-## 阶段四： 双后端架构（Python AI+RAG 微服务 + Spring Boot/MySQL + 类 NeoRead 前端）
-
-采用标准 双后端分工：**Spring Boot（MySQL 8.0）为唯一业务真相源与统一网关，Python FastAPI（`deepagents_lab`）为无用户态纯 AI + RAG 计算引擎**。
-
-### 阶段 4A（本仓库 Python 收官）：纯 AI + RAG FastAPI 微服务
-- **工程护栏**：外部模型 API 瞬态错误指数退避重试（仅 429/5xx/超时/断连，绝不对 400/401/404 重试）；单轮耗时 `duration_ms`、`llm_calls` 与 `token_usage` 统计落盘。
-- **纯 Zilliz 无状态内网接口（`web/api.py`）**：仅对接 `zilliz_store.PaperKnowledgeBase` + `agent/`，不兼容旧 `--index-dir` / `VisualIndex` 本地分支；支持可选内网鉴权头 `X-Internal-Token`（从 `.env` 读取）。
-- **核心能力端点**：
-  - 异步入库与进度查询（`POST /internal/ai/papers/{paper_id}/ingest` → `202 + job_id`，`GET /internal/ai/jobs/{job_id}`）；
-  - 论文目录与删除（`GET /internal/ai/papers/{paper_id}/toc`、`DELETE /internal/ai/papers/{paper_id}`）；
-  - 选区空间锚定（`POST /internal/ai/papers/{paper_id}/resolve-selection`，统一 0–1000 坐标）；
-  - 多模态 Agent 问答——同时提供同步 JSON（`POST /internal/ai/papers/{paper_id}/ask`）与 **SSE 流式推送**（`POST /internal/ai/papers/{paper_id}/ask/stream`，实时推送 `status` / `token` / `done`）；
-  - 单篇与跨论文混合检索（`POST /internal/ai/search`）。
-
-### 阶段 4B（独立业务工程）：Spring Boot 2.7 (JDK 8) + MySQL 5.7 + 类 NeoRead 前端
-- **Spring Boot 2.7.18（JDK 8 + Maven 3.9）+ MySQL 5.7**：负责用户登录/JWT、论文文件存储与 SHA-256 去重、PDF 与裁图鉴权下发，以及 `users / papers / annotations / threads / messages / runs` 业务数据持久化（兼容 MySQL 5.7 原生 `JSON` + `utf8mb4`）；通过 `WebClient` / `SseEmitter` 内网调用阶段 4A 的 FastAPI 服务。
-- **前端（Node 22 + npm + React + Vite + TypeScript + Tailwind/shadcn + PDF.js）**：参考 `cynicalight/NeoRead` 的三栏式学术阅读工作台，实现拖拽框选（0–1000 坐标）→ 文档钉标签 → 点击 `[E1]`/`[R1]` 跳页高亮 `bbox` 的完整闭环。
+| 方向 | 近期已落地内容 |
+|---|---|
+| 阅读交互 | 光标锚定 60fps PDF 缩放（A7/A8）、三态侧栏平滑开合与防卡顿动效（A18）、目录精准定位联动（A2）、无笔记纯净阅读（A6）、夜间模式与顶栏响应式修复（A1/A16/A17） |
+| 批注与标签 | 多行高亮防重叠、5 色高亮 / 下划线切换、公式自动跳过（A3）、AI 标签框事件穿透与二次划词 / 框选（A5） |
+| 全文翻译 | 跨栏跨页双框对齐（A12）、表格单元格保真（A13）、Algorithm 伪代码块翻译（A15）、译文划词问 AI / 复制（A14）、纯译文连续单卷排版（B9） |
+| 上传与提问 | 多篇 PDF 批量队列上传与失败重试（A10）、LLM Key 与 MinerU 额度拆分及模型拉取（A9）、AI 对话框粘贴 / 上传截图多模态提问（A11） |
+| 科研小组 | 支持多选与一键全选批量共享论文至小组库（A4） |
 
 ---
 
-## 阶段五（后续演进）：科研小组协同与导读工作台
+## 相关文档
 
-> **定位**：基于阶段四“Spring Boot 业务网关 + Python 无状态 AI/RAG 引擎 + Zilliz 向量库”的双后端底座，从个人阅读器升级为**课题组/科研小组协同研读平台**，与 Local-first 的单机阅读器形成本质差异。
-
-### 1. 小组与共享论文库（Spring Boot + MySQL 侧）
-- **建组与密码加入**：支持小组队长（教师/组长）创建小组并设置加组口令（加盐哈希存储）；小组成员通过小组标识 + 口令加入，形成 `groups` 与 `group_members`（区分 `LEADER` / `MEMBER` 角色）。
-- **共享论文库与全局去重复用**：复用阶段 4B 的 PDF **SHA-256 去重机制**，同一篇论文的物理文件、MinerU 解析产物、VLM 图表摘要与 Zilliz 向量仅生成一份；小组论文库通过 `group_papers` 关联关系实现零重复解析的组内共享。
-- **组内跨论文检索边界**：Spring Boot 校验成员权限后，将当前小组可见的 `paper_ids` 列表传入 FastAPI 检索接口（`/internal/ai/search`）做标量过滤，实现“仅在当前课题组论文库内跨论文对比问答”，保证不同小组间的数据隔离。
-
-### 2. 队长推荐阅读与原文导读（阅读器协同增强）
-- **论文推荐队列与阅读状态**：支持队长从小组论文库中选定论文推荐给小组成员（`group_recommendations`，包含推荐导读语等），并追踪成员的阅读状态（未读 / 在读 / 已读）。
-- **原文钉“导读标签”（共享 vs 私有标注）**：为 `annotations` 增加可见性范围（`PRIVATE` 个人私有 / `GROUP_PUBLIC` 组内共享）。队长可在推荐论文的关键插图、表格或公式上预先框选并钉下“导读批注/思考题”，成员打开推荐论文即可沿原生 `0–1000` 坐标高亮直接精读重点并展开组内讨论。
-- **阅读器体验持续完善**：在单人三栏工作台基础上，逐步补齐个人库/小组库视图切换、推荐必读清单侧栏、以及更丰富的阅读辅助能力。
+| 文档 | 说明 |
+|---|---|
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 完整功能使用指南、快捷键、常见问题与 QQ 反馈群 |
+| [docs/PROGRESS.md](docs/PROGRESS.md) | 用户反馈与优化进度总表 |
+| [deploy/DEPLOY.md](deploy/DEPLOY.md) | 单机 Docker 生产部署、升级与故障排查 |
+| [deepagents_lab/README.md](deepagents_lab/README.md) | MinerU 解析、离线检索与 Python 引擎回归测试说明 |
+| [agent-eval-starter/README.md](agent-eval-starter/README.md) | Agent 评测骨架：任务、沙箱、grader、LLM judge 与指标 |
