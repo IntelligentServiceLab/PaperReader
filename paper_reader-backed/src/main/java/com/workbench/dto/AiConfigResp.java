@@ -44,6 +44,9 @@ public class AiConfigResp {
     @JsonProperty("platform_mineru_limit")
     private int platformMineruLimit;
 
+    @JsonProperty("auto_enrich_on_shelf")
+    private boolean autoEnrichOnShelf;
+
     @JsonProperty("last_verified_at")
     private LocalDateTime lastVerifiedAt;
 }

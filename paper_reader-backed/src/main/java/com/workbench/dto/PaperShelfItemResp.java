@@ -7,9 +7,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
- * 书架论文条目响应。
+ * 书架/论文库论文条目响应。
  */
 @Data
 @Builder
@@ -45,6 +46,21 @@ public class PaperShelfItemResp {
 
     @JsonProperty("last_page")
     private Integer lastPage;
+
+    @JsonProperty("reading_status")
+    private String readingStatus;
+
+    @JsonProperty("source_type")
+    private String sourceType;
+
+    @JsonProperty("last_opened_at")
+    private LocalDateTime lastOpenedAt;
+
+    @JsonProperty("collection_ids")
+    private List<Long> collectionIds;
+
+    @JsonProperty("tag_ids")
+    private List<Long> tagIds;
 
     @JsonProperty("is_completed")
     private Boolean isCompleted;

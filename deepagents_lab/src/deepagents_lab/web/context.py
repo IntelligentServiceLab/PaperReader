@@ -336,6 +336,7 @@ class AppContext:
     lock: threading.RLock = field(default_factory=threading.RLock)
     documents: dict[str, MinerUDocument] = field(default_factory=dict)
     views: dict[str, Any] = field(default_factory=dict)
+    active_paper_jobs: dict[str, str] = field(default_factory=dict)
     translation_stores: dict[str, TranslationStore] = field(default_factory=dict)
     translation_coordinators: dict[tuple[str, str], TranslationCoordinator] = field(default_factory=dict)
 

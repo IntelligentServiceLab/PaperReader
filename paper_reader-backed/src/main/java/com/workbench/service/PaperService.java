@@ -16,11 +16,15 @@ import com.workbench.dto.PythonJobStatusResponse;
 import com.workbench.dto.UpdatePaperAliasRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
+import com.workbench.entity.UserCollectionPaperRel;
 import com.workbench.entity.UserPaperRel;
+import com.workbench.entity.UserPaperTagRel;
 import com.workbench.entity.UserPdfHighlight;
 import com.workbench.mapper.PaperDocMapper;
 import com.workbench.mapper.UserAnnotationAclMapper;
+import com.workbench.mapper.UserCollectionPaperRelMapper;
 import com.workbench.mapper.UserPaperRelMapper;
+import com.workbench.mapper.UserPaperTagRelMapper;
 import com.workbench.mapper.UserPdfHighlightMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
@@ -38,8 +42,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -50,25 +56,43 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 论文书架、PDF 上传秒传去重、异步解析进度、Zilliz 同步、阅读进度与 PDF/TOC/裁图安全代理服务。
+ * 论文书架/论文库、PDF 上传秒传去重、异步解析进度、Zilliz 同步、阅读进度与 PDF/TOC/裁图安全代理服务。
  */
 @Service
 public class PaperService {
+
+    /** 在读书架黄金容量上限（3x3 网格）。 */
+    public static final int READING_SHELF_LIMIT = 9;
+    public static final String STATUS_READING = "READING";
+    public static final String STATUS_LIBRARY = "LIBRARY";
+    public static final String STATUS_COMPLETED = "COMPLETED";
+    public static final String SOURCE_UPLOAD = "UPLOAD";
+    public static final String SOURCE_GROUP_IMPORT = "GROUP_IMPORT";
 
     private final PaperDocMapper paperDocMapper;
     private final UserPaperRelMapper userPaperRelMapper;
     private final UserAnnotationAclMapper userAnnotationAclMapper;
     private final UserPdfHighlightMapper userPdfHighlightMapper;
+    private final UserCollectionPaperRelMapper userCollectionPaperRelMapper;
+    private final UserPaperTagRelMapper userPaperTagRelMapper;
     private final PythonAiClient pythonAiClient;
     private final StorageProperties storageProperties;
     private final UserAiConfigService userAiConfigService;
     private final AiProperties aiProperties;
+    private BackgroundEnrichService backgroundEnrichService;
+
+    @Autowired(required = false)
+    public void setBackgroundEnrichService(BackgroundEnrichService backgroundEnrichService) {
+        this.backgroundEnrichService = backgroundEnrichService;
+    }
 
     @Autowired
     public PaperService(PaperDocMapper paperDocMapper,
                         UserPaperRelMapper userPaperRelMapper,
                         UserAnnotationAclMapper userAnnotationAclMapper,
                         UserPdfHighlightMapper userPdfHighlightMapper,
+                        UserCollectionPaperRelMapper userCollectionPaperRelMapper,
+                        UserPaperTagRelMapper userPaperTagRelMapper,
                         PythonAiClient pythonAiClient,
                         StorageProperties storageProperties,
                         UserAiConfigService userAiConfigService,
@@ -77,6 +101,8 @@ public class PaperService {
         this.userPaperRelMapper = userPaperRelMapper;
         this.userAnnotationAclMapper = userAnnotationAclMapper;
         this.userPdfHighlightMapper = userPdfHighlightMapper;
+        this.userCollectionPaperRelMapper = userCollectionPaperRelMapper;
+        this.userPaperTagRelMapper = userPaperTagRelMapper;
         this.pythonAiClient = pythonAiClient;
         this.storageProperties = storageProperties;
         this.userAiConfigService = userAiConfigService;
@@ -88,9 +114,21 @@ public class PaperService {
                  UserAnnotationAclMapper userAnnotationAclMapper,
                  UserPdfHighlightMapper userPdfHighlightMapper,
                  PythonAiClient pythonAiClient,
+                 StorageProperties storageProperties,
+                 UserAiConfigService userAiConfigService,
+                 AiProperties aiProperties) {
+        this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, userPdfHighlightMapper,
+                null, null, pythonAiClient, storageProperties, userAiConfigService, aiProperties);
+    }
+
+    PaperService(PaperDocMapper paperDocMapper,
+                 UserPaperRelMapper userPaperRelMapper,
+                 UserAnnotationAclMapper userAnnotationAclMapper,
+                 UserPdfHighlightMapper userPdfHighlightMapper,
+                 PythonAiClient pythonAiClient,
                  StorageProperties storageProperties) {
         this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, userPdfHighlightMapper,
-                pythonAiClient, storageProperties, null, new AiProperties());
+                null, null, pythonAiClient, storageProperties, null, new AiProperties());
     }
 
     PaperService(PaperDocMapper paperDocMapper,
@@ -99,7 +137,7 @@ public class PaperService {
                  PythonAiClient pythonAiClient,
                  StorageProperties storageProperties) {
         this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null,
-                pythonAiClient, storageProperties, null, new AiProperties());
+                null, null, pythonAiClient, storageProperties, null, new AiProperties());
     }
 
     PaperService(PaperDocMapper paperDocMapper,
@@ -107,7 +145,7 @@ public class PaperService {
                  UserAnnotationAclMapper userAnnotationAclMapper,
                  PythonAiClient pythonAiClient) {
         this(paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, null,
-                pythonAiClient, new StorageProperties(), null, new AiProperties());
+                null, null, pythonAiClient, new StorageProperties(), null, new AiProperties());
     }
 
     public List<PaperShelfItemResp> listUserPapers(Long userId) {
@@ -150,12 +188,17 @@ public class PaperService {
             }
         }
 
+        Map<String, List<Long>> collectionIdsMap = loadCollectionIdsMap(userId, paperIds);
+        Map<String, List<Long>> tagIdsMap = loadTagIdsMap(userId, paperIds);
+
         return rels.stream()
                 .map(rel -> buildShelfItem(
                         rel,
                         docMap.get(rel.getPaperId()),
                         annCountMap.getOrDefault(rel.getPaperId(), 0L),
-                        threadCountMap.getOrDefault(rel.getPaperId(), 0L)))
+                        threadCountMap.getOrDefault(rel.getPaperId(), 0L),
+                        collectionIdsMap.getOrDefault(rel.getPaperId(), Collections.emptyList()),
+                        tagIdsMap.getOrDefault(rel.getPaperId(), Collections.emptyList())))
                 .collect(Collectors.toList());
     }
 
@@ -256,6 +299,9 @@ public class PaperService {
             doc.setUsedPlatformMineru(shouldIngest && usePlatformMineru);
             doc.setErrorMessage(null);
             doc.setIngestJobId(null);
+            doc.setEnrichStatus(BackgroundEnrichService.ENRICH_PENDING);
+            doc.setEnrichWarning(null);
+            doc.setEnrichJobId(null);
             doc.setUpdatedAt(now);
             if (existing == null) {
                 doc.setCreatedBy(userId);
@@ -331,8 +377,25 @@ public class PaperService {
         }
         DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
 
+        // 优先复用已有 mineru_dir（严禁调用 Files.isDirectory 避免跨容器挂载视图差异）
+        String resolvedMineru = StringUtils.hasText(doc.getMineruDir()) ? doc.getMineruDir().trim() : null;
+        if (resolvedMineru == null
+                && "FAILED".equals(currentStatus)
+                && StringUtils.hasText(doc.getIngestJobId())) {
+            try {
+                PythonJobStatusResponse prevJob = pythonAiClient.getJobStatus(doc.getIngestJobId());
+                if (prevJob != null && StringUtils.hasText(prevJob.getMineruDir())) {
+                    resolvedMineru = prevJob.getMineruDir().trim();
+                    doc.setMineruDir(resolvedMineru);
+                }
+            } catch (RuntimeException ignored) {
+                // 历史任务已清理或不可查时平滑回退常规入库路径
+            }
+        }
+
+        boolean reusingMineru = StringUtils.hasText(resolvedMineru);
         boolean usePlatformMineru = false;
-        if (!llmConfig.hasMineruToken()) {
+        if (!reusingMineru && !llmConfig.hasMineruToken()) {
             int used = userAiConfigService.countPlatformMineruUsed(userId);
             int limit = aiProperties.getPlatformMineruFreeLimit();
             if (used >= limit) {
@@ -344,22 +407,40 @@ public class PaperService {
         }
 
         Path localPdf = resolveLocalPdfPath(doc);
-        if (localPdf == null) {
+        if (!reusingMineru && localPdf == null) {
             throw BizException.badRequest("未找到该论文的本地 PDF 文件，请重新上传");
         }
 
-        doc.setStoragePath(localPdf.toString());
+        if (localPdf != null) {
+            doc.setStoragePath(localPdf.toString());
+        }
         doc.setParseStatus("PROCESSING");
         doc.setErrorMessage(null);
         doc.setIngestJobId(null);
-        doc.setUsedPlatformMineru(usePlatformMineru);
+        doc.setEnrichStatus(BackgroundEnrichService.ENRICH_PENDING);
+        doc.setEnrichWarning(null);
+        doc.setEnrichJobId(null);
+        // 复用已有 mineru_dir 或历史已消耗平台额度时，绝不重置 usedPlatformMineru 与 createdBy 审计字段
+        boolean previouslyUsedPlatform = Boolean.TRUE.equals(doc.getUsedPlatformMineru());
         if (usePlatformMineru) {
-            doc.setCreatedBy(userId);
+            doc.setUsedPlatformMineru(true);
+            if (!previouslyUsedPlatform || doc.getCreatedBy() == null) {
+                doc.setCreatedBy(userId);
+            }
+        } else if (!reusingMineru && !previouslyUsedPlatform) {
+            doc.setUsedPlatformMineru(false);
         }
         doc.setUpdatedAt(LocalDateTime.now());
         paperDocMapper.updateById(doc);
 
-        PythonIngestResponse ingestResp = pythonAiClient.ingestPaper(paperId, localPdf.toString(), llmConfig);
+        PythonIngestResponse ingestResp = reusingMineru
+                ? pythonAiClient.ingestPaper(
+                        paperId,
+                        localPdf != null ? localPdf.toString() : "",
+                        resolvedMineru,
+                        false,
+                        llmConfig)
+                : pythonAiClient.ingestPaper(paperId, localPdf.toString(), llmConfig);
         if (ingestResp == null || !StringUtils.hasText(ingestResp.getJobId())) {
             throw BizException.badGateway("下游 Python 入库服务未返回有效任务 ID");
         }
@@ -446,8 +527,25 @@ public class PaperService {
                 doc.setMineruDir(job.getMineruDir().trim());
             }
             doc.setErrorMessage(null);
+            doc.setEnrichJobId(null);
+            boolean noPendingEnrich = job.getPendingEnrichCount() != null && job.getPendingEnrichCount() == 0;
+            if (noPendingEnrich) {
+                doc.setEnrichStatus(BackgroundEnrichService.ENRICH_DONE);
+                doc.setEnrichWarning(null);
+            } else {
+                doc.setEnrichStatus(BackgroundEnrichService.ENRICH_PENDING);
+                doc.setEnrichWarning(null);
+            }
             doc.setUpdatedAt(LocalDateTime.now());
             paperDocMapper.updateById(doc);
+
+            if (!noPendingEnrich) {
+                UserPaperRel rel = findUserPaperRel(userId, paperId);
+                if (rel != null && STATUS_READING.equals(resolveEffectiveReadingStatus(rel))) {
+                    triggerBackgroundEnrichIfNeeded(userId, paperId, true);
+                }
+            }
+
             return PaperStatusResp.builder()
                     .paperId(paperId)
                     .parseStatus("READY")
@@ -460,6 +558,9 @@ public class PaperService {
         if ("failed".equals(jobStatus)) {
             String errMsg = StringUtils.hasText(job.getError()) ? truncate(job.getError().trim(), 512) : "解析失败";
             doc.setParseStatus("FAILED");
+            if (StringUtils.hasText(job.getMineruDir())) {
+                doc.setMineruDir(job.getMineruDir().trim());
+            }
             doc.setErrorMessage(errMsg);
             doc.setUpdatedAt(LocalDateTime.now());
             paperDocMapper.updateById(doc);
@@ -508,30 +609,159 @@ public class PaperService {
                 wrapper.set(UserPaperRel::getAliasTitle, newAlias);
                 rel.setAliasTitle(newAlias);
             }
+            boolean shouldEvict = false;
             if (hasCompleted) {
                 Boolean completed = request.getIsCompleted();
                 LocalDateTime completedAt = Boolean.TRUE.equals(completed) ? now : null;
+                String nextStatus = Boolean.TRUE.equals(completed) ? STATUS_COMPLETED : STATUS_READING;
                 wrapper.set(UserPaperRel::getIsCompleted, completed)
-                        .set(UserPaperRel::getCompletedAt, completedAt);
+                        .set(UserPaperRel::getCompletedAt, completedAt)
+                        .set(UserPaperRel::getReadingStatus, nextStatus);
                 rel.setIsCompleted(completed);
                 rel.setCompletedAt(completedAt);
+                rel.setReadingStatus(nextStatus);
+                if (!Boolean.TRUE.equals(completed)) {
+                    wrapper.set(UserPaperRel::getLastOpenedAt, now);
+                    rel.setLastOpenedAt(now);
+                    shouldEvict = true;
+                }
             }
             wrapper.set(UserPaperRel::getUpdatedAt, now);
             userPaperRelMapper.update(null, wrapper);
             rel.setUpdatedAt(now);
+
+            if (shouldEvict) {
+                evictExcessReadingPapers(userId, Collections.singleton(paperId));
+            }
         }
 
-        List<UserAnnotationAcl> acls = userAnnotationAclMapper.selectList(
-                Wrappers.<UserAnnotationAcl>lambdaQuery()
-                        .eq(UserAnnotationAcl::getUserId, userId)
-                        .eq(UserAnnotationAcl::getPaperId, paperId)
-        );
-        long threadCount = acls != null ? acls.size() : 0L;
-        long annCount = acls != null
-                ? acls.stream().filter(a -> StringUtils.hasText(a.getAnnotationId())).count()
-                : 0L;
+        return buildSingleShelfItem(userId, rel, doc);
+    }
 
-        return buildShelfItem(rel, doc, annCount, threadCount);
+    /**
+     * 更新单篇论文阅读状态（READING / LIBRARY / COMPLETED），严格同步 is_completed / completed_at。
+     * 移入 READING 时若超过 9 篇上限，按 COALESCE(last_opened_at, updated_at) ASC 将最久未读篇温和移回 LIBRARY。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public PaperShelfItemResp updateReadingStatus(Long userId, String paperId, String rawStatus) {
+        String targetStatus = normalizeReadingStatus(rawStatus);
+        PaperDoc doc = assertPaperExists(paperId);
+        UserPaperRel rel = requireUserPaperRel(userId, paperId);
+        LocalDateTime now = LocalDateTime.now();
+
+        if (STATUS_READING.equals(targetStatus)) {
+            promoteToReadingWithLimit(userId, rel, now);
+            if ("READY".equalsIgnoreCase(doc.getParseStatus())
+                    && BackgroundEnrichService.isEnrichEligible(doc.getEnrichStatus())) {
+                triggerBackgroundEnrichIfNeeded(userId, paperId, true);
+            }
+        } else {
+            boolean completed = STATUS_COMPLETED.equals(targetStatus);
+            LocalDateTime completedAt = completed ? now : null;
+            LambdaUpdateWrapper<UserPaperRel> wrapper = Wrappers.<UserPaperRel>lambdaUpdate()
+                    .eq(UserPaperRel::getId, rel.getId())
+                    .set(UserPaperRel::getReadingStatus, targetStatus)
+                    .set(UserPaperRel::getIsCompleted, completed)
+                    .set(UserPaperRel::getCompletedAt, completedAt)
+                    .set(UserPaperRel::getUpdatedAt, now);
+            userPaperRelMapper.update(null, wrapper);
+            rel.setReadingStatus(targetStatus);
+            rel.setIsCompleted(completed);
+            rel.setCompletedAt(completedAt);
+            rel.setUpdatedAt(now);
+        }
+
+        return buildSingleShelfItem(userId, rel, doc);
+    }
+
+    /**
+     * 供批量整理服务复用：单事务批量应用 reading_status 并执行 9 篇上限 LRU 淘汰。
+     * 若单批向 READING 移入超过 9 篇，按请求顺序仅保留最后 9 篇在 READING，其余落回 LIBRARY。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public List<String> applyReadingStatusBatch(Long userId,
+                                                List<String> orderedPaperIds,
+                                                String rawStatus,
+                                                LocalDateTime now) {
+        if (orderedPaperIds == null || orderedPaperIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String targetStatus = normalizeReadingStatus(rawStatus);
+
+        if (STATUS_COMPLETED.equals(targetStatus)) {
+            userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                    .eq(UserPaperRel::getUserId, userId)
+                    .in(UserPaperRel::getPaperId, orderedPaperIds)
+                    .set(UserPaperRel::getReadingStatus, STATUS_COMPLETED)
+                    .set(UserPaperRel::getIsCompleted, true)
+                    .set(UserPaperRel::getCompletedAt, now)
+                    .set(UserPaperRel::getUpdatedAt, now));
+            return Collections.emptyList();
+        }
+
+        if (STATUS_LIBRARY.equals(targetStatus)) {
+            userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                    .eq(UserPaperRel::getUserId, userId)
+                    .in(UserPaperRel::getPaperId, orderedPaperIds)
+                    .set(UserPaperRel::getReadingStatus, STATUS_LIBRARY)
+                    .set(UserPaperRel::getIsCompleted, false)
+                    .set(UserPaperRel::getCompletedAt, null)
+                    .set(UserPaperRel::getUpdatedAt, now));
+            return Collections.emptyList();
+        }
+
+        // STATUS_READING：单批最多保留最新 9 篇（请求顺序靠后者视为最新）
+        int total = orderedPaperIds.size();
+        int keepStart = Math.max(0, total - READING_SHELF_LIMIT);
+        List<String> overflowFromBatch = keepStart > 0
+                ? new ArrayList<>(orderedPaperIds.subList(0, keepStart))
+                : Collections.emptyList();
+        List<String> keepFromBatch = new ArrayList<>(orderedPaperIds.subList(keepStart, total));
+
+        if (!overflowFromBatch.isEmpty()) {
+            userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                    .eq(UserPaperRel::getUserId, userId)
+                    .in(UserPaperRel::getPaperId, overflowFromBatch)
+                    .set(UserPaperRel::getReadingStatus, STATUS_LIBRARY)
+                    .set(UserPaperRel::getIsCompleted, false)
+                    .set(UserPaperRel::getCompletedAt, null)
+                    .set(UserPaperRel::getUpdatedAt, now));
+        }
+
+        userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                .eq(UserPaperRel::getUserId, userId)
+                .in(UserPaperRel::getPaperId, keepFromBatch)
+                .set(UserPaperRel::getReadingStatus, STATUS_READING)
+                .set(UserPaperRel::getIsCompleted, false)
+                .set(UserPaperRel::getCompletedAt, null)
+                .set(UserPaperRel::getLastOpenedAt, now)
+                .set(UserPaperRel::getUpdatedAt, now));
+
+        List<String> demoted = new ArrayList<>(overflowFromBatch);
+        demoted.addAll(evictExcessReadingPapers(userId, new HashSet<>(keepFromBatch)));
+        return demoted;
+    }
+
+    public int countUserReadingPapers(Long userId) {
+        Long count = userPaperRelMapper.selectCount(
+                Wrappers.<UserPaperRel>lambdaQuery()
+                        .eq(UserPaperRel::getUserId, userId)
+                        .eq(UserPaperRel::getReadingStatus, STATUS_READING)
+        );
+        return count != null ? count.intValue() : 0;
+    }
+
+    public static String normalizeReadingStatus(String rawStatus) {
+        if (!StringUtils.hasText(rawStatus)) {
+            throw BizException.badRequest("reading_status 不能为空");
+        }
+        String normalized = rawStatus.trim().toUpperCase(Locale.ROOT);
+        if (!STATUS_READING.equals(normalized)
+                && !STATUS_LIBRARY.equals(normalized)
+                && !STATUS_COMPLETED.equals(normalized)) {
+            throw BizException.badRequest("不支持的 reading_status: " + rawStatus + "（仅支持 READING/LIBRARY/COMPLETED）");
+        }
+        return normalized;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -548,6 +778,20 @@ public class PaperService {
                     Wrappers.<UserPdfHighlight>lambdaQuery()
                             .eq(UserPdfHighlight::getUserId, userId)
                             .eq(UserPdfHighlight::getPaperId, paperId)
+            );
+        }
+        if (userCollectionPaperRelMapper != null) {
+            userCollectionPaperRelMapper.delete(
+                    Wrappers.<UserCollectionPaperRel>lambdaQuery()
+                            .eq(UserCollectionPaperRel::getUserId, userId)
+                            .eq(UserCollectionPaperRel::getPaperId, paperId)
+            );
+        }
+        if (userPaperTagRelMapper != null) {
+            userPaperTagRelMapper.delete(
+                    Wrappers.<UserPaperTagRel>lambdaQuery()
+                            .eq(UserPaperTagRel::getUserId, userId)
+                            .eq(UserPaperTagRel::getPaperId, paperId)
             );
         }
 
@@ -585,23 +829,56 @@ public class PaperService {
         if (totalPages != null && totalPages > 0 && clampedLastPage > totalPages) {
             clampedLastPage = totalPages;
         }
+        String effectiveStatus = resolveEffectiveReadingStatus(rel);
         rel.setLastPage(clampedLastPage);
+        rel.setLastOpenedAt(now);
         rel.setUpdatedAt(now);
-        userPaperRelMapper.updateById(rel);
+        if (STATUS_LIBRARY.equals(effectiveStatus)) {
+            rel.setReadingStatus(STATUS_READING);
+            rel.setIsCompleted(false);
+            rel.setCompletedAt(null);
+            userPaperRelMapper.updateById(rel);
+            evictExcessReadingPapers(userId, Collections.singleton(paperId));
+        } else {
+            userPaperRelMapper.updateById(rel);
+        }
 
         Map<String, Object> result = new HashMap<>();
         result.put("paper_id", paperId);
         result.put("last_page", clampedLastPage);
         result.put("total_pages", resolvedTotalPages);
+        result.put("reading_status", resolveEffectiveReadingStatus(rel));
         return result;
     }
 
     public List<Map<String, Object>> getPaperToc(Long userId, String paperId) {
-        PaperDoc doc = assertUserHasPaperDoc(userId, paperId);
+        PaperDoc doc = assertPaperExists(paperId);
+        UserPaperRel rel = requireUserPaperRel(userId, paperId);
+        markPaperOpened(userId, rel);
         if (!"READY".equalsIgnoreCase(doc.getParseStatus())) {
             return Collections.emptyList();
         }
+        // 打开阅读器（同时覆盖 READING 与 COMPLETED 复习）时按需静默触发单篇增强，不受 auto_enrich_on_shelf 限制
+        if (BackgroundEnrichService.isEnrichEligible(doc.getEnrichStatus())) {
+            triggerBackgroundEnrichIfNeeded(userId, paperId, false);
+        }
         return pythonAiClient.getPaperToc(paperId);
+    }
+
+    private void triggerBackgroundEnrichIfNeeded(Long userId, String paperId, boolean requireAutoEnrichOnShelf) {
+        if (backgroundEnrichService == null || userAiConfigService == null) {
+            return;
+        }
+        DecryptedLlmConfig llmConfig = userAiConfigService.getOptionalDecryptedConfig(userId);
+        if (!isLlmConfigured(llmConfig)) {
+            return;
+        }
+        if (requireAutoEnrichOnShelf && !llmConfig.isAutoEnrichOnShelfEnabled()) {
+            return;
+        }
+        backgroundEnrichService.scheduleAfterCommitOrNow(
+                () -> backgroundEnrichService.enqueuePaperEnrich(userId, paperId, llmConfig)
+        );
     }
 
     public void streamPaperPdf(Long userId, String paperId, HttpServletResponse response) {
@@ -616,11 +893,16 @@ public class PaperService {
 
     @Transactional(rollbackFor = Exception.class)
     public boolean ensurePaperBoundToUser(Long userId, String paperId) {
+        return ensurePaperBoundToUser(userId, paperId, SOURCE_GROUP_IMPORT);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public boolean ensurePaperBoundToUser(Long userId, String paperId, String sourceType) {
         assertPaperExists(paperId);
         if (findUserPaperRel(userId, paperId) != null) {
             return true;
         }
-        insertNewUserPaperRel(userId, paperId, null, LocalDateTime.now());
+        insertNewUserPaperRel(userId, paperId, null, sourceType, LocalDateTime.now());
         return false;
     }
 
@@ -790,21 +1072,193 @@ public class PaperService {
             }
             return rel;
         }
-        return insertNewUserPaperRel(userId, paperId, aliasTitle, now);
+        return insertNewUserPaperRel(userId, paperId, aliasTitle, SOURCE_UPLOAD, now);
     }
 
-    private UserPaperRel insertNewUserPaperRel(Long userId, String paperId, String aliasTitle, LocalDateTime now) {
+    private UserPaperRel insertNewUserPaperRel(Long userId,
+                                               String paperId,
+                                               String aliasTitle,
+                                               String sourceType,
+                                               LocalDateTime now) {
+        String resolvedSource = SOURCE_GROUP_IMPORT.equalsIgnoreCase(sourceType)
+                ? SOURCE_GROUP_IMPORT
+                : SOURCE_UPLOAD;
+        String initialStatus;
+        LocalDateTime initialLastOpenedAt = null;
+        if (SOURCE_GROUP_IMPORT.equals(resolvedSource)) {
+            initialStatus = STATUS_LIBRARY;
+        } else {
+            int currentReading = countUserReadingPapers(userId);
+            if (currentReading < READING_SHELF_LIMIT) {
+                initialStatus = STATUS_READING;
+                initialLastOpenedAt = now;
+            } else {
+                initialStatus = STATUS_LIBRARY;
+            }
+        }
+
         UserPaperRel rel = new UserPaperRel();
         rel.setUserId(userId);
         rel.setPaperId(paperId);
         rel.setAliasTitle(aliasTitle);
         rel.setLastPage(1);
+        rel.setReadingStatus(initialStatus);
+        rel.setSourceType(resolvedSource);
         rel.setIsCompleted(false);
         rel.setCompletedAt(null);
+        rel.setLastOpenedAt(initialLastOpenedAt);
         rel.setCreatedAt(now);
         rel.setUpdatedAt(now);
         userPaperRelMapper.insert(rel);
         return rel;
+    }
+
+    /**
+     * 打开阅读器时记录访问时间：若原处于 LIBRARY 则自动晋升至 READING（超 9 篇按 LRU 温和移回）；
+     * 已读完 COMPLETED 复习时仅刷新 last_opened_at，不撤销已读完标记。
+     */
+    private void markPaperOpened(Long userId, UserPaperRel rel) {
+        if (rel == null || rel.getId() == null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String effectiveStatus = resolveEffectiveReadingStatus(rel);
+        if (STATUS_LIBRARY.equals(effectiveStatus)) {
+            promoteToReadingWithLimit(userId, rel, now);
+        } else {
+            userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                    .eq(UserPaperRel::getId, rel.getId())
+                    .set(UserPaperRel::getLastOpenedAt, now));
+            rel.setLastOpenedAt(now);
+        }
+    }
+
+    /**
+     * 将目标论文置为 READING 并刷新 last_opened_at；若超过 9 篇上限，按 COALESCE(last_opened_at, updated_at) ASC
+     * 将最久未打开的超额记录温和移回 LIBRARY（绝不删除论文或合集/标签关联）。
+     */
+    private List<String> promoteToReadingWithLimit(Long userId, UserPaperRel targetRel, LocalDateTime now) {
+        userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                .eq(UserPaperRel::getId, targetRel.getId())
+                .set(UserPaperRel::getReadingStatus, STATUS_READING)
+                .set(UserPaperRel::getIsCompleted, false)
+                .set(UserPaperRel::getCompletedAt, null)
+                .set(UserPaperRel::getLastOpenedAt, now)
+                .set(UserPaperRel::getUpdatedAt, now));
+        targetRel.setReadingStatus(STATUS_READING);
+        targetRel.setIsCompleted(false);
+        targetRel.setCompletedAt(null);
+        targetRel.setLastOpenedAt(now);
+        targetRel.setUpdatedAt(now);
+        return evictExcessReadingPapers(userId, Collections.singleton(targetRel.getPaperId()));
+    }
+
+    private List<String> evictExcessReadingPapers(Long userId, Set<String> protectedPaperIds) {
+        List<UserPaperRel> readingRels = userPaperRelMapper.selectList(
+                Wrappers.<UserPaperRel>lambdaQuery()
+                        .eq(UserPaperRel::getUserId, userId)
+                        .eq(UserPaperRel::getReadingStatus, STATUS_READING)
+        );
+        if (readingRels == null || readingRels.size() <= READING_SHELF_LIMIT) {
+            return Collections.emptyList();
+        }
+        Set<String> protectedSet = protectedPaperIds != null ? protectedPaperIds : Collections.emptySet();
+        List<UserPaperRel> sorted = new ArrayList<>(readingRels);
+        sorted.sort(Comparator
+                .comparing((UserPaperRel r) -> r.getLastOpenedAt() != null ? r.getLastOpenedAt() : r.getUpdatedAt(),
+                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(r -> protectedSet.contains(r.getPaperId()) ? 1 : 0)
+                .thenComparing(UserPaperRel::getId, Comparator.nullsFirst(Comparator.naturalOrder())));
+
+        int evictCount = sorted.size() - READING_SHELF_LIMIT;
+        List<Long> evictIds = new ArrayList<>(evictCount);
+        List<String> demotedPaperIds = new ArrayList<>(evictCount);
+        for (int i = 0; i < evictCount; i++) {
+            UserPaperRel victim = sorted.get(i);
+            if (victim.getId() != null) {
+                evictIds.add(victim.getId());
+            }
+            if (victim.getPaperId() != null) {
+                demotedPaperIds.add(victim.getPaperId());
+            }
+        }
+        if (!evictIds.isEmpty()) {
+            userPaperRelMapper.update(null, Wrappers.<UserPaperRel>lambdaUpdate()
+                    .in(UserPaperRel::getId, evictIds)
+                    .set(UserPaperRel::getReadingStatus, STATUS_LIBRARY));
+        }
+        return demotedPaperIds;
+    }
+
+    private String resolveEffectiveReadingStatus(UserPaperRel rel) {
+        if (rel != null && StringUtils.hasText(rel.getReadingStatus())) {
+            return rel.getReadingStatus().trim().toUpperCase(Locale.ROOT);
+        }
+        if (rel != null && Boolean.TRUE.equals(rel.getIsCompleted())) {
+            return STATUS_COMPLETED;
+        }
+        return STATUS_LIBRARY;
+    }
+
+    private Map<String, List<Long>> loadCollectionIdsMap(Long userId, List<String> paperIds) {
+        if (userCollectionPaperRelMapper == null || paperIds == null || paperIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<UserCollectionPaperRel> rows = userCollectionPaperRelMapper.selectList(
+                Wrappers.<UserCollectionPaperRel>lambdaQuery()
+                        .eq(UserCollectionPaperRel::getUserId, userId)
+                        .in(UserCollectionPaperRel::getPaperId, paperIds)
+        );
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<Long>> map = new HashMap<>();
+        for (UserCollectionPaperRel row : rows) {
+            if (row.getPaperId() != null && row.getCollectionId() != null) {
+                map.computeIfAbsent(row.getPaperId(), k -> new ArrayList<>()).add(row.getCollectionId());
+            }
+        }
+        return map;
+    }
+
+    private Map<String, List<Long>> loadTagIdsMap(Long userId, List<String> paperIds) {
+        if (userPaperTagRelMapper == null || paperIds == null || paperIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<UserPaperTagRel> rows = userPaperTagRelMapper.selectList(
+                Wrappers.<UserPaperTagRel>lambdaQuery()
+                        .eq(UserPaperTagRel::getUserId, userId)
+                        .in(UserPaperTagRel::getPaperId, paperIds)
+        );
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, List<Long>> map = new HashMap<>();
+        for (UserPaperTagRel row : rows) {
+            if (row.getPaperId() != null && row.getTagId() != null) {
+                map.computeIfAbsent(row.getPaperId(), k -> new ArrayList<>()).add(row.getTagId());
+            }
+        }
+        return map;
+    }
+
+    private PaperShelfItemResp buildSingleShelfItem(Long userId, UserPaperRel rel, PaperDoc doc) {
+        String paperId = rel.getPaperId();
+        List<UserAnnotationAcl> acls = userAnnotationAclMapper.selectList(
+                Wrappers.<UserAnnotationAcl>lambdaQuery()
+                        .eq(UserAnnotationAcl::getUserId, userId)
+                        .eq(UserAnnotationAcl::getPaperId, paperId)
+        );
+        long threadCount = acls != null ? acls.size() : 0L;
+        long annCount = acls != null
+                ? acls.stream().filter(a -> StringUtils.hasText(a.getAnnotationId())).count()
+                : 0L;
+        List<String> singleList = Collections.singletonList(paperId);
+        List<Long> colIds = loadCollectionIdsMap(userId, singleList)
+                .getOrDefault(paperId, Collections.emptyList());
+        List<Long> tagIds = loadTagIdsMap(userId, singleList)
+                .getOrDefault(paperId, Collections.emptyList());
+        return buildShelfItem(rel, doc, annCount, threadCount, colIds, tagIds);
     }
 
     private String sanitizePdfFilename(String rawFilename) {
@@ -850,12 +1304,19 @@ public class PaperService {
     }
 
     private PaperShelfItemResp buildShelfItem(UserPaperRel rel,
-                                             PaperDoc doc,
-                                             long annotationCount,
-                                             long threadCount) {
+                                              PaperDoc doc,
+                                              long annotationCount,
+                                              long threadCount,
+                                              List<Long> collectionIds,
+                                              List<Long> tagIds) {
         String originalTitle = doc != null ? doc.getTitle() : rel.getPaperId();
         String aliasTitle = StringUtils.hasText(rel.getAliasTitle()) ? rel.getAliasTitle() : null;
         String displayTitle = aliasTitle != null ? aliasTitle : originalTitle;
+        String readingStatus = resolveEffectiveReadingStatus(rel);
+        String sourceType = StringUtils.hasText(rel.getSourceType())
+                ? rel.getSourceType().trim().toUpperCase(Locale.ROOT)
+                : SOURCE_UPLOAD;
+        boolean isCompleted = STATUS_COMPLETED.equals(readingStatus) || Boolean.TRUE.equals(rel.getIsCompleted());
         return PaperShelfItemResp.builder()
                 .paperId(rel.getPaperId())
                 .title(displayTitle)
@@ -867,7 +1328,12 @@ public class PaperService {
                 .parseStatus(doc != null ? doc.getParseStatus() : "READY")
                 .errorMessage(doc != null ? doc.getErrorMessage() : null)
                 .lastPage(rel.getLastPage() != null ? rel.getLastPage() : 1)
-                .isCompleted(Boolean.TRUE.equals(rel.getIsCompleted()))
+                .readingStatus(readingStatus)
+                .sourceType(sourceType)
+                .lastOpenedAt(rel.getLastOpenedAt())
+                .collectionIds(collectionIds != null ? collectionIds : Collections.emptyList())
+                .tagIds(tagIds != null ? tagIds : Collections.emptyList())
+                .isCompleted(isCompleted)
                 .completedAt(rel.getCompletedAt())
                 .annotationCount(annotationCount)
                 .threadCount(threadCount)

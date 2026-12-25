@@ -269,6 +269,60 @@ class AgentStoreTests(unittest.TestCase):
                 self.assertEqual(done_job["progress"], 100)
                 self.assertEqual(done_job["mineru_dir"], "/tmp/p2")
 
+    def test_ingest_jobs_migration_adds_warning_abort_code_and_pending_count(self) -> None:
+        """验证旧版 ingest_jobs 表经零停机 PRAGMA 迁移后支持 warning/abort_reason_code/pending_enrich_count。"""
+        import sqlite3
+
+        with TempDir(prefix="agent-store-migrate-") as tmp:
+            db_path = Path(tmp) / "legacy.sqlite3"
+            # 模拟旧版不含新 3 列的 ingest_jobs 表
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                """
+                CREATE TABLE ingest_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    paper_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'queued',
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    mineru_dir TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO ingest_jobs (job_id, paper_id, status, stage, progress, mineru_dir, error, created_at, updated_at)
+                VALUES ('job_old', 'paper_old', 'completed', 'completed', 100, '/tmp/old', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            with AgentStore(db_path) as store:
+                old_job = store.get_ingest_job("job_old")
+                assert old_job is not None
+                self.assertIsNone(old_job["warning"])
+                self.assertIsNone(old_job["abort_reason_code"])
+                self.assertIsNone(old_job["pending_enrich_count"])
+
+                store.create_ingest_job("job_new", "paper_new")
+                updated = store.update_ingest_job(
+                    "job_new",
+                    status="completed",
+                    stage="completed",
+                    progress=100,
+                    warning="部分图表跳过",
+                    abort_reason_code="vision_unsupported",
+                    pending_enrich_count=4,
+                )
+                assert updated is not None
+                self.assertEqual(updated["warning"], "部分图表跳过")
+                self.assertEqual(updated["abort_reason_code"], "vision_unsupported")
+                self.assertEqual(updated["pending_enrich_count"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

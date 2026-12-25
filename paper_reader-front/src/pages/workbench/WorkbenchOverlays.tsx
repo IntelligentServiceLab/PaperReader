@@ -95,6 +95,7 @@ export function WorkbenchOverlays({
         open={aiSettingsOpen}
         initialConfig={aiConfig}
         notice={aiSettingsNotice}
+        activePaperId={activePaperId}
         onClose={onCloseAiSettings}
         onSaved={onAiConfigSaved}
       />

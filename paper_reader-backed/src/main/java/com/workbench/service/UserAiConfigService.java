@@ -55,11 +55,20 @@ import java.util.regex.Pattern;
 @Service
 public class UserAiConfigService {
 
-    private static final int PROBE_TIMEOUT_SECONDS = 15;
+    private static final int PROBE_TIMEOUT_SECONDS = 20;
     private static final Pattern IPV4_LITERAL_PATTERN =
             Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
     private static final List<String> MULTIMODAL_KEYWORDS = Collections.unmodifiableList(
-            Arrays.asList("vl", "vision", "4o", "omni", "qvq", "gemini", "glm-4v")
+            Arrays.asList(
+                    "vl", "vision", "4o", "omni", "qvq", "gemini", "glm-4v", "glm-4.5v",
+                    "gpt-5", "gpt-4.1", "claude-3", "claude-sonnet-4", "claude-opus-4", "kimi-k2.5"
+            )
+    );
+    private static final List<String> KNOWN_TEXT_ONLY_PATTERNS = Collections.unmodifiableList(
+            Arrays.asList(
+                    "deepseek-chat", "deepseek-reasoner", "deepseek-r1", "deepseek-v3",
+                    "qwen-turbo", "qwen-long", "qwq", "gpt-3.5", "text-embedding"
+            )
     );
 
     private final UserAiConfigMapper userAiConfigMapper;
@@ -68,6 +77,12 @@ public class UserAiConfigService {
     private final AiProperties aiProperties;
     private final ObjectMapper objectMapper;
     private final WebClient probeWebClient;
+    private BackgroundEnrichService backgroundEnrichService;
+
+    @Autowired(required = false)
+    public void setBackgroundEnrichService(@org.springframework.context.annotation.Lazy BackgroundEnrichService backgroundEnrichService) {
+        this.backgroundEnrichService = backgroundEnrichService;
+    }
 
     @Autowired
     public UserAiConfigService(UserAiConfigMapper userAiConfigMapper,
@@ -120,8 +135,25 @@ public class UserAiConfigService {
                 .mineruTokenMasked(config != null ? config.getMineruTokenMasked() : null)
                 .platformMineruUsed(used)
                 .platformMineruLimit(limit)
+                .autoEnrichOnShelf(config == null || !Boolean.FALSE.equals(config.getAutoEnrichOnShelf()))
                 .lastVerifiedAt(config != null ? config.getLastVerifiedAt() : null)
                 .build();
+    }
+
+    /**
+     * 确定纯文本黑名单：仅拦截明确不支持图片输入的纯文本/嵌入模型，绝不误杀 claude-* / gpt-4.1 / gpt-5 / glm-4.5v 等新多模态模型。
+     */
+    public boolean isKnownTextOnlyModel(String modelName) {
+        if (!StringUtils.hasText(modelName)) {
+            return false;
+        }
+        String lower = modelName.trim().toLowerCase(Locale.ROOT);
+        for (String pattern : KNOWN_TEXT_ONLY_PATTERNS) {
+            if (lower.contains(pattern)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -175,6 +207,12 @@ public class UserAiConfigService {
             nextMineruMasked = aiKeyCryptoService.maskKey(rawMineru);
         }
 
+        Boolean nextAutoEnrichOnShelf = request.getAutoEnrichOnShelf() != null
+                ? request.getAutoEnrichOnShelf()
+                : (existing != null && existing.getAutoEnrichOnShelf() != null
+                        ? existing.getAutoEnrichOnShelf()
+                        : Boolean.TRUE);
+
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime nextVerifiedAt = llmCredentialChanged
                 ? null
@@ -190,6 +228,7 @@ public class UserAiConfigService {
             entity.setApiKeyMasked(nextApiKeyMasked);
             entity.setMineruTokenEncrypted(nextMineruEncrypted);
             entity.setMineruTokenMasked(nextMineruMasked);
+            entity.setAutoEnrichOnShelf(nextAutoEnrichOnShelf);
             entity.setLastVerifiedAt(nextVerifiedAt);
             entity.setCreatedAt(now);
             entity.setUpdatedAt(now);
@@ -204,9 +243,42 @@ public class UserAiConfigService {
                     .set(UserAiConfig::getApiKeyMasked, nextApiKeyMasked)
                     .set(UserAiConfig::getMineruTokenEncrypted, nextMineruEncrypted)
                     .set(UserAiConfig::getMineruTokenMasked, nextMineruMasked)
+                    .set(UserAiConfig::getAutoEnrichOnShelf, nextAutoEnrichOnShelf)
                     .set(UserAiConfig::getLastVerifiedAt, nextVerifiedAt)
                     .set(UserAiConfig::getUpdatedAt, now);
             userAiConfigMapper.update(null, wrapper);
+        }
+
+        if (backgroundEnrichService != null) {
+            final boolean shouldClearCaches = llmCredentialChanged;
+            final String activePaperId = StringUtils.hasText(request.getActivePaperId())
+                    ? request.getActivePaperId().trim()
+                    : null;
+            final DecryptedLlmConfig nextDecrypted = StringUtils.hasText(nextApiKeyEncrypted)
+                    && StringUtils.hasText(nextBaseUrl)
+                    && StringUtils.hasText(nextModelName)
+                    ? DecryptedLlmConfig.builder()
+                            .providerName(providerName)
+                            .baseUrl(nextBaseUrl)
+                            .modelName(nextModelName)
+                            .apiKey(aiKeyCryptoService.decrypt(nextApiKeyEncrypted))
+                            .mineruToken(StringUtils.hasText(nextMineruEncrypted)
+                                    ? aiKeyCryptoService.decrypt(nextMineruEncrypted)
+                                    : null)
+                            .autoEnrichOnShelf(nextAutoEnrichOnShelf)
+                            .build()
+                    : null;
+
+            if (shouldClearCaches || (activePaperId != null && nextDecrypted != null)) {
+                backgroundEnrichService.scheduleAfterCommitOrNow(() -> {
+                    if (shouldClearCaches) {
+                        backgroundEnrichService.clearUserModelCaches(userId);
+                    }
+                    if (activePaperId != null && nextDecrypted != null) {
+                        backgroundEnrichService.enqueueOwnedPaperIfEligible(userId, activePaperId, nextDecrypted);
+                    }
+                });
+            }
         }
 
         return getConfig(userId);
@@ -242,22 +314,25 @@ public class UserAiConfigService {
         Map<String, Object> body = new HashMap<>();
         body.put("model", modelName);
         body.put("messages", Collections.singletonList(msg));
+        // 顶层参数防 Thinking 模型长时间思考超时（禁止嵌套 extra_body）
+        body.put("max_tokens", 16);
+        body.put("enable_thinking", false);
 
         long startNanos = System.nanoTime();
         try {
-            ProbeOutcome outcome = probeWebClient.post()
-                    .uri(probeUrl)
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(MediaType.APPLICATION_JSON)
-                    .bodyValue(body)
-                    .exchangeToMono(resp -> {
-                        HttpStatus status = resp.statusCode();
-                        return resp.bodyToMono(String.class)
-                                .defaultIfEmpty("")
-                                .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw));
-                    })
-                    .block(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
+            ProbeOutcome outcome = sendChatProbe(probeUrl, apiKey, body);
+            // 仅对 400/422 快速返回逐级降级：先去掉 enable_thinking，仍 400/422 再去掉 max_tokens；401/403 与超时绝不重试
+            if (outcome != null && !outcome.success && isParamDowngradeStatus(outcome.statusCode)) {
+                Map<String, Object> bodyNoThinking = new HashMap<>(body);
+                bodyNoThinking.remove("enable_thinking");
+                outcome = sendChatProbe(probeUrl, apiKey, bodyNoThinking);
+
+                if (outcome != null && !outcome.success && isParamDowngradeStatus(outcome.statusCode)) {
+                    Map<String, Object> minimalBody = new HashMap<>(bodyNoThinking);
+                    minimalBody.remove("max_tokens");
+                    outcome = sendChatProbe(probeUrl, apiKey, minimalBody);
+                }
+            }
 
             long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
             if (outcome != null && outcome.success) {
@@ -290,13 +365,52 @@ public class UserAiConfigService {
         } catch (Exception ex) {
             long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
             log.warn("LLM connectivity test failed for user {}: {}", userId, maskSecretInMessage(ex.getMessage(), apiKey));
+            String msgText = isTimeoutException(ex)
+                    ? "请求目标服务超时（" + PROBE_TIMEOUT_SECONDS + "秒）。若配置了 Thinking/推理型模型，建议更换常规视觉模型（如 qwen3-vl-plus、gpt-4o）"
+                    : "请求目标服务失败: " + maskSecretInMessage(sanitizeErrorMessage(ex.getMessage()), apiKey);
             return TestAiConfigResp.builder()
                     .ok(false)
                     .latencyMs(latencyMs)
                     .model(modelName)
-                    .message("请求目标服务失败: " + maskSecretInMessage(sanitizeErrorMessage(ex.getMessage()), apiKey))
+                    .message(msgText)
                     .build();
         }
+    }
+
+    private ProbeOutcome sendChatProbe(String probeUrl, String apiKey, Map<String, Object> body) {
+        return probeWebClient.post()
+                .uri(probeUrl)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .exchangeToMono(resp -> {
+                    HttpStatus status = resp.statusCode();
+                    return resp.bodyToMono(String.class)
+                            .defaultIfEmpty("")
+                            .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw));
+                })
+                .block(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
+    }
+
+    private boolean isParamDowngradeStatus(int statusCode) {
+        return statusCode == 400 || statusCode == 422;
+    }
+
+    private boolean isTimeoutException(Throwable ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof java.util.concurrent.TimeoutException
+                    || cursor.getClass().getSimpleName().toLowerCase(Locale.ROOT).contains("timeout")) {
+                return true;
+            }
+            String m = cursor.getMessage();
+            if (m != null && m.toLowerCase(Locale.ROOT).contains("timeout")) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     public AiModelsResp listModels(Long userId, TestAiConfigRequest request) {
@@ -378,6 +492,7 @@ public class UserAiConfigService {
                 .modelName(config.getModelName())
                 .apiKey(decryptedApiKey)
                 .mineruToken(decryptedMineruToken)
+                .autoEnrichOnShelf(config.getAutoEnrichOnShelf() != null ? config.getAutoEnrichOnShelf() : Boolean.TRUE)
                 .build();
     }
 

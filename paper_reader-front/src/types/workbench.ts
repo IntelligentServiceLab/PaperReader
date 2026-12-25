@@ -48,6 +48,46 @@ export interface AuthResponse {
   email?: string | null;
 }
 
+export type ReadingStatus = 'READING' | 'LIBRARY' | 'COMPLETED';
+
+export type PaperSourceType = 'UPLOAD' | 'GROUP_IMPORT';
+
+export type TagColor = 'amber' | 'blue' | 'green' | 'purple' | 'rose' | 'slate';
+
+export interface CollectionItem {
+  id: number;
+  parent_id: number | null;
+  name: string;
+  sort_order: number;
+  paper_count: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PaperTagItem {
+  id: number;
+  name: string;
+  color: TagColor;
+  paper_count: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BatchOrganizePayload {
+  paper_ids: string[];
+  reading_status?: ReadingStatus;
+  add_collection_ids?: number[];
+  remove_collection_ids?: number[];
+  add_tag_ids?: number[];
+  remove_tag_ids?: number[];
+}
+
+export interface BatchOrganizeResponse {
+  updated_count: number;
+  reading_count: number;
+  demoted_paper_ids: string[];
+}
+
 export interface PaperItem {
   paper_id: string;
   title?: string;
@@ -57,6 +97,11 @@ export interface PaperItem {
   file_size_bytes?: number;
   total_pages?: number;
   last_page?: number;
+  reading_status?: ReadingStatus;
+  source_type?: PaperSourceType;
+  last_opened_at?: string | null;
+  collection_ids?: number[];
+  tag_ids?: number[];
   is_completed?: boolean;
   completed_at?: string | null;
   annotation_count?: number;
@@ -254,6 +299,7 @@ export interface AiConfigStatus {
   mineru_token_masked: string | null;
   platform_mineru_used: number;
   platform_mineru_limit: number;
+  auto_enrich_on_shelf?: boolean;
   last_verified_at?: string | null;
 }
 
@@ -264,6 +310,8 @@ export interface SaveAiConfigPayload {
   api_key?: string;
   mineru_token?: string;
   clear_mineru_token?: boolean;
+  auto_enrich_on_shelf?: boolean;
+  active_paper_id?: string;
 }
 
 export interface TestAiConfigResponse {

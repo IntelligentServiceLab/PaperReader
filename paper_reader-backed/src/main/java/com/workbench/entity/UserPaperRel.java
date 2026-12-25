@@ -25,9 +25,15 @@ public class UserPaperRel {
 
     private Integer lastPage;
 
+    private String readingStatus;
+
+    private String sourceType;
+
     private Boolean isCompleted;
 
     private LocalDateTime completedAt;
+
+    private LocalDateTime lastOpenedAt;
 
     private LocalDateTime createdAt;
 

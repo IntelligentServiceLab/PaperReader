@@ -242,11 +242,12 @@ class UserAiConfigServiceTest {
         assertEquals(1, capturedProbeBodies.size());
         JsonNode probeJson = objectMapper.readTree(capturedProbeBodies.get(0));
         assertEquals("gpt-4o-mini", probeJson.get("model").asText());
-        assertFalse(probeJson.has("max_tokens"));
-        assertFalse(probeJson.has("max_completion_tokens"));
+        assertEquals(16, probeJson.get("max_tokens").asInt());
+        assertFalse(probeJson.get("enable_thinking").asBoolean());
+        assertFalse(probeJson.has("extra_body"));
         verify(userAiConfigMapper).update(eq(null), any());
 
-        // 失败时不抛 500，返回 ok=false 与可读错误提示
+        // 失败时不抛 500，401/403 绝不重试，返回 ok=false 与可读错误提示
         nextProbeResponse.set(ClientResponse.create(HttpStatus.UNAUTHORIZED)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .body("{\"error\":{\"message\":\"Invalid API key\"}}")
@@ -256,8 +257,105 @@ class UserAiConfigServiceTest {
         overrideReq.setApiKey("sk-wrong-key");
         TestAiConfigResp failResp = service.testConfig(10L, overrideReq);
         assertFalse(failResp.isOk());
+        assertEquals(2, capturedProbeBodies.size());
         assertTrue(failResp.getMessage().contains("Invalid API key"));
         assertFalse(failResp.getMessage().contains("sk-wrong-key"));
+    }
+
+    @Test
+    void testConfigDowngradesOn400And422AndNeverRetriesOnTimeout() throws Exception {
+        UserAiConfig saved = new UserAiConfig();
+        saved.setId(66L);
+        saved.setUserId(10L);
+        saved.setBaseUrl("https://api.example.com/v1");
+        saved.setModelName("claude-sonnet-4");
+        saved.setApiKeyEncrypted(cryptoService.encrypt("sk-downgrade-9999"));
+        when(userAiConfigMapper.selectOne(any())).thenReturn(saved);
+
+        List<ClientResponse> scripted = new ArrayList<>(Arrays.asList(
+                ClientResponse.create(HttpStatus.BAD_REQUEST)
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .body("{\"error\":{\"message\":\"unknown field enable_thinking\"}}").build(),
+                ClientResponse.create(HttpStatus.UNPROCESSABLE_ENTITY)
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .body("{\"error\":{\"message\":\"max_tokens unsupported\"}}").build(),
+                ClientResponse.create(HttpStatus.OK)
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .body("{\"id\":\"ok\"}").build()
+        ));
+        List<String> downgradeBodies = new ArrayList<>();
+        ExchangeStrategies strategies = ExchangeStrategies.withDefaults();
+        WebClient downgradeClient = WebClient.builder().exchangeFunction(req -> {
+            downgradeBodies.add(extractRequestBody(req, strategies));
+            return Mono.just(scripted.remove(0));
+        }).build();
+        UserAiConfigService downgradeService = new UserAiConfigService(
+                userAiConfigMapper, paperDocMapper, cryptoService, aiProperties, objectMapper, downgradeClient);
+
+        TestAiConfigResp resp = downgradeService.testConfig(10L, new TestAiConfigRequest());
+        assertTrue(resp.isOk());
+        assertEquals(3, downgradeBodies.size());
+        JsonNode first = objectMapper.readTree(downgradeBodies.get(0));
+        JsonNode second = objectMapper.readTree(downgradeBodies.get(1));
+        JsonNode third = objectMapper.readTree(downgradeBodies.get(2));
+        assertTrue(first.has("enable_thinking") && first.has("max_tokens"));
+        assertFalse(second.has("enable_thinking"));
+        assertTrue(second.has("max_tokens"));
+        assertFalse(third.has("enable_thinking") || third.has("max_tokens"));
+
+        // 超时异常绝不重试且返回 Thinking 模型温和引导
+        List<String> timeoutBodies = new ArrayList<>();
+        WebClient timeoutClient = WebClient.builder().exchangeFunction(req -> {
+            timeoutBodies.add(extractRequestBody(req, strategies));
+            return Mono.error(new RuntimeException(new java.util.concurrent.TimeoutException("read timeout")));
+        }).build();
+        UserAiConfigService timeoutService = new UserAiConfigService(
+                userAiConfigMapper, paperDocMapper, cryptoService, aiProperties, objectMapper, timeoutClient);
+        TestAiConfigResp timeoutResp = timeoutService.testConfig(10L, new TestAiConfigRequest());
+        assertFalse(timeoutResp.isOk());
+        assertEquals(1, timeoutBodies.size());
+        assertTrue(timeoutResp.getMessage().contains("Thinking"));
+    }
+
+    @Test
+    void knownTextOnlyBlacklistAndSaveConfigTriggersCacheClearAndSingleActivePaper() {
+        assertTrue(service.isKnownTextOnlyModel("deepseek-chat"));
+        assertTrue(service.isKnownTextOnlyModel("deepseek-reasoner"));
+        assertTrue(service.isKnownTextOnlyModel("qwen-turbo"));
+        assertTrue(service.isKnownTextOnlyModel("gpt-3.5-turbo"));
+        assertFalse(service.isKnownTextOnlyModel("claude-sonnet-4"));
+        assertFalse(service.isKnownTextOnlyModel("gpt-4.1"));
+        assertFalse(service.isKnownTextOnlyModel("glm-4.5v"));
+        assertFalse(service.isKnownTextOnlyModel("qwen3-vl-plus"));
+
+        BackgroundEnrichService bgMock = org.mockito.Mockito.mock(BackgroundEnrichService.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(bgMock).scheduleAfterCommitOrNow(any(Runnable.class));
+        service.setBackgroundEnrichService(bgMock);
+
+        UserAiConfig existing = new UserAiConfig();
+        existing.setId(100L);
+        existing.setUserId(10L);
+        existing.setProviderName("deepseek");
+        existing.setBaseUrl("https://api.deepseek.com/v1");
+        existing.setModelName("deepseek-chat");
+        existing.setApiKeyEncrypted(cryptoService.encrypt("sk-old-1234"));
+        existing.setAutoEnrichOnShelf(true);
+        when(userAiConfigMapper.selectOne(any())).thenReturn(existing);
+        when(paperDocMapper.selectCount(any())).thenReturn(0L);
+
+        UpdateAiConfigRequest req = new UpdateAiConfigRequest();
+        req.setBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1");
+        req.setModelName("qwen3-vl-plus");
+        req.setAutoEnrichOnShelf(false);
+        req.setActivePaperId("paper_active_1");
+
+        service.updateConfig(10L, req);
+
+        verify(bgMock).clearUserModelCaches(10L);
+        verify(bgMock).enqueueOwnedPaperIfEligible(eq(10L), eq("paper_active_1"), any(DecryptedLlmConfig.class));
     }
 
     @Test

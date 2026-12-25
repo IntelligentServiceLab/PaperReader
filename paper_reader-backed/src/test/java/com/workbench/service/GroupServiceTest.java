@@ -342,8 +342,9 @@ class GroupServiceTest {
                 () -> groupService.removeGroupPaper(3L, 10L, "p_bob"));
         assertEquals(403, removeEx.getCode());
 
-        // 组成员 Carol 保存到个人书架（首次 already_in_shelf=false，二次幂等 already_in_shelf=true）
-        when(paperService.ensurePaperBoundToUser(3L, "p_bob")).thenReturn(false, true);
+        // 组成员 Carol 保存到个人论文库（强制 GROUP_IMPORT，首次 already_in_shelf=false，二次幂等 already_in_shelf=true）
+        when(paperService.ensurePaperBoundToUser(3L, "p_bob", PaperService.SOURCE_GROUP_IMPORT))
+                .thenReturn(false, true);
         Map<String, Object> firstSave = groupService.saveGroupPaperToShelf(3L, 10L, "p_bob");
         assertEquals("p_bob", firstSave.get("paper_id"));
         assertEquals(Boolean.TRUE, firstSave.get("in_my_shelf"));
@@ -352,11 +353,12 @@ class GroupServiceTest {
         Map<String, Object> secondSave = groupService.saveGroupPaperToShelf(3L, 10L, "p_bob");
         assertEquals(Boolean.TRUE, secondSave.get("in_my_shelf"));
         assertEquals(Boolean.TRUE, secondSave.get("already_in_shelf"));
+        verify(paperService, times(2)).ensurePaperBoundToUser(3L, "p_bob", PaperService.SOURCE_GROUP_IMPORT);
 
-        // 组成员打开小组论文 -> 幂等绑定个人书架
+        // 组成员打开小组论文 -> 幂等绑定个人论文库
         Map<String, Object> openRes = groupService.openGroupPaper(3L, 10L, "p_bob");
         assertEquals("p_bob", openRes.get("paper_id"));
-        verify(paperService, times(3)).ensurePaperBoundToUser(3L, "p_bob");
+        verify(paperService, times(1)).ensurePaperBoundToUser(3L, "p_bob");
 
         // 非小组成员不能加入书架或打开小组论文 -> 403
         when(groupMemberMapper.selectOne(any())).thenReturn(null);

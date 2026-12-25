@@ -165,7 +165,16 @@ export function UserGuideModal({
                         <strong>大模型（LLM / VLM）API Key（必填）</strong>：仅用于 AI 问答与全文翻译。填写后可点<strong>「获取模型」</strong>拉取账号可用列表，如需看图框选提问推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
                       </li>
                       <li>
-                        <strong>MinerU Token（选填，与大模型 Key 独立）</strong>：专门用于新论文 PDF 深度解析。未填写时新解析消耗平台免费额度（秒传不扣次）；前往 MinerU 官网免费申请个人 Token（每日免费 5000 页）填入后即可使用个人额度。
+                        <strong>MinerU Token（选填，与大模型 Key 独立）</strong>：专门用于新论文 PDF 深度解析。未填写时新解析消耗平台免费额度（秒传不扣次）；前往{' '}
+                        <a
+                          href="https://mineru.net/apiManage"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#1E40AF] underline underline-offset-2 font-medium"
+                        >
+                          MinerU 官网
+                        </a>{' '}
+                        免费申请个人 Token（每日免费 5000 页）填入后即可使用个人额度。
                       </li>
                     </ul>
                   </div>

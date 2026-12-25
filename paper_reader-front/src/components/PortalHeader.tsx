@@ -109,7 +109,7 @@ export function PortalHeader({
             }`}
           >
             <BookOpen className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
-            <span>我的书架</span>
+            <span>我的论文</span>
           </button>
           <button
             type="button"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import threading
 import time
 from typing import Any
 import unittest
@@ -557,7 +558,7 @@ class GuardrailAndWebApiTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertEqual(fail_job["status"], "failed")
                 self.assertEqual(fail_job["stage"], "failed")
-                self.assertEqual(fail_job["error"], "RuntimeError")
+                self.assertIn("RuntimeError", fail_job["error"] or "")
 
             store.close()
             kb.close()
@@ -951,6 +952,160 @@ class GuardrailAndWebApiTests(unittest.TestCase):
                 )
                 self.assertEqual(resp_dir.status_code, 400)
                 self.assertIn("白名单", resp_dir.json()["detail"])
+            store.close()
+            kb.close()
+
+    def test_a19_fast_ingest_pending_count_enrich_singleflight_and_safe_hot_update(self) -> None:
+        """覆盖 A19 核心链路：主入库 run_enrich=False 返回 pending_enrich_count、enrich 单飞幂等、重刷判定与 Zilliz 安全热更新。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            parsed_dir = _create_sample_mineru_dir(tmp_path / "p_a19_mineru")
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            embeddings = _FakeEmbeddings()
+
+            enrich_gate = threading.Event()
+            enrich_started = threading.Event()
+            enrich_mode = {"kind": "skip_reindex"}
+            reindex_calls: list[str] = []
+            orig_commit = kb.commit_ingest
+
+            def spy_commit(prepared, *, preserve_on_upsert_error=False):
+                reindex_calls.append(f"{prepared.paper_id}:{preserve_on_upsert_error}")
+                return orig_commit(prepared, preserve_on_upsert_error=preserve_on_upsert_error)
+
+            def fake_enrich(doc: MinerUDocument, cache_path: Path):
+                enrich_started.set()
+                enrich_gate.wait(timeout=3.0)
+                if enrich_mode["kind"] == "skip_reindex":
+                    return {}, {
+                        "total": 1,
+                        "cached": 0,
+                        "newly_enriched": 0,
+                        "skipped": 1,
+                        "aborted": True,
+                        "abort_reason_code": "vision_unsupported",
+                        "warning": "模型不支持图片理解",
+                    }
+                if enrich_mode["kind"] == "cached_complete_must_reindex":
+                    # 模拟缓存已全齐（newly_enriched=0, skipped=0, aborted=False），必须重刷索引
+                    from deepagents_lab.object_extract import iter_objects
+                    all_summaries = {r["source_block_id"]: "缓存完整摘要" for r in iter_objects(doc)}
+                    return all_summaries, {
+                        "total": len(all_summaries),
+                        "cached": len(all_summaries),
+                        "newly_enriched": 0,
+                        "skipped": 0,
+                        "aborted": False,
+                        "abort_reason_code": None,
+                        "warning": None,
+                    }
+                # 旧签名兼容：直接返回 dict
+                from deepagents_lab.object_extract import iter_objects
+                return {r["source_block_id"]: "旧签名摘要" for r in iter_objects(doc)}
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=lambda _p: {"route": "chitchat"},
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                enrich_paper=fake_enrich,  # type: ignore[arg-type]
+                ingest_output_dir=tmp_path,
+                allowed_ingest_dirs=[tmp_path],
+            )
+            with patch.object(kb, "commit_ingest", side_effect=spy_commit), TestClient(app) as client:
+                # 1) 主入库 run_enrich=False 秒进 completed，返回 pending_enrich_count > 0
+                resp = client.post(
+                    "/api/papers/ingest",
+                    json={
+                        "paper_id": "p_a19",
+                        "mineru_dir": str(parsed_dir),
+                        "run_enrich": False,
+                        "use_vector": True,
+                    },
+                )
+                self.assertEqual(resp.status_code, 202)
+                job_id = resp.json()["job_id"]
+                job: dict[str, Any] = {}
+                for _ in range(50):
+                    job = client.get(f"/api/jobs/{job_id}").json()
+                    if job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(job["status"], "completed")
+                self.assertGreater(job["pending_enrich_count"], 0)
+                self.assertEqual(len(reindex_calls), 1)
+
+                # 2) 发起后台增强并验证 active_paper_jobs 单飞幂等 + newly_enriched==0 & skipped>0 跳过重刷
+                enrich_resp1 = client.post("/api/papers/p_a19/enrich")
+                self.assertEqual(enrich_resp1.status_code, 202)
+                e_job_id = enrich_resp1.json()["job_id"]
+                self.assertTrue(enrich_started.wait(timeout=2.0))
+
+                # 运行中再次请求 enrich 或 ingest，必须幂等返回同一个 active job_id
+                enrich_resp2 = client.post("/api/papers/p_a19/enrich")
+                self.assertEqual(enrich_resp2.status_code, 202)
+                self.assertEqual(enrich_resp2.json()["job_id"], e_job_id)
+
+                enrich_gate.set()
+                e_job: dict[str, Any] = {}
+                for _ in range(50):
+                    e_job = client.get(f"/api/jobs/{e_job_id}").json()
+                    if e_job["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(e_job["status"], "completed")
+                self.assertEqual(e_job["abort_reason_code"], "vision_unsupported")
+                self.assertEqual(e_job["warning"], "模型不支持图片理解")
+                # 跳过了重刷索引，commit_ingest 次数仍为 1
+                self.assertEqual(len(reindex_calls), 1)
+
+                # 3) 缓存已全齐（newly_enriched==0 && skipped==0 && not aborted），必须重刷索引
+                enrich_mode["kind"] = "cached_complete_must_reindex"
+                enrich_resp3 = client.post("/api/papers/p_a19/enrich")
+                self.assertEqual(enrich_resp3.status_code, 202)
+                e_job_id3 = enrich_resp3.json()["job_id"]
+                e_job3: dict[str, Any] = {}
+                for _ in range(50):
+                    e_job3 = client.get(f"/api/jobs/{e_job_id3}").json()
+                    if e_job3["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(e_job3["status"], "completed")
+                self.assertIsNone(e_job3["warning"])
+                self.assertEqual(e_job3["pending_enrich_count"], 0)
+                self.assertEqual(len(reindex_calls), 2)
+                self.assertEqual(reindex_calls[-1], "p_a19:True")
+
+                # 4) 验证 Zilliz 安全热更新：upsert 失败时旧向量 100% 保留不被提前清空
+                before_count = kb._client.count(kb.collection_name)
+                self.assertGreater(before_count, 0)
+                prepared = kb.prepare_ingest("p_a19", parsed_dir, embeddings=embeddings)
+                with patch.object(kb._client, "upsert", side_effect=RuntimeError("zilliz network timeout")):
+                    with self.assertRaises(RuntimeError):
+                        kb.commit_ingest(prepared, preserve_on_upsert_error=True)
+                self.assertEqual(kb._client.count(kb.collection_name), before_count)
+
+                # 5) 验证旧签名 ctx.enrich_paper（直接返回 dict）向后兼容
+                enrich_mode["kind"] = "legacy_dict"
+                enrich_resp4 = client.post("/api/papers/p_a19/enrich")
+                self.assertEqual(enrich_resp4.status_code, 202)
+                e_job_id4 = enrich_resp4.json()["job_id"]
+                e_job4: dict[str, Any] = {}
+                for _ in range(50):
+                    e_job4 = client.get(f"/api/jobs/{e_job_id4}").json()
+                    if e_job4["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(e_job4["status"], "completed")
+                self.assertIsNone(e_job4["warning"])
+                self.assertEqual(e_job4["pending_enrich_count"], 0)
+
             store.close()
             kb.close()
 

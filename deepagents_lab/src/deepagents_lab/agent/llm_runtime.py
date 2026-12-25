@@ -23,7 +23,7 @@ from openai import (
 )
 
 from ..answer_schema import SubQuery
-from ..llm_compat import create_chat_completion_compat
+from ..llm_compat import create_chat_completion_compat, is_vision_unsupported_error
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer
 from .prompts import (
@@ -309,37 +309,8 @@ _VISION_UNSUPPORTED_MESSAGE = (
     "当前配置的模型不支持图片理解，请在右上角「AI 配置」中切换为支持视觉的模型"
     "（如 qwen3-vl-plus、gpt-4o 等）。"
 )
-_VISION_ERROR_KEYWORDS = (
-    "image_url",
-    "not support image",
-    "does not support image",
-    "does not support vision",
-    "not support vision",
-    "multimodal",
-    "vision",
-    "unknown variant `image",
-    "unknown variant 'image",
-    "invalid content type",
-    "expected a string",
-)
-
-
-def _is_vision_unsupported_error(exc: Exception) -> bool:
-    """识别纯文本模型拒绝接收多模态 `image_url` 输入的典型上游 400/422 错误。"""
-    if isinstance(exc, APIStatusError) and getattr(exc, "status_code", None) in (400, 422):
-        err_text = f"{exc} {getattr(exc, 'body', '') or ''}".lower()
-        return any(kw in err_text for kw in _VISION_ERROR_KEYWORDS)
-    err_text = str(exc).lower()
-    return any(
-        kw in err_text
-        for kw in (
-            "image_url",
-            "not support image",
-            "does not support image",
-            "unknown variant `image",
-            "unknown variant 'image",
-        )
-    )
+# 保留私有别名以兼容已有引用，实际逻辑统一收敛至 llm_compat.is_vision_unsupported_error。
+_is_vision_unsupported_error = is_vision_unsupported_error
 
 
 def _messages_have_image_url(messages: list[dict[str, Any]]) -> bool:

@@ -39,6 +39,15 @@ public class PaperDoc {
 
     private String ingestJobId;
 
+    /** 视觉增强状态：PENDING / RUNNING / PARTIAL / DONE。 */
+    private String enrichStatus;
+
+    /** 最近一次视觉增强诊断提示（人类可读，不作为状态机依据）。 */
+    private String enrichWarning;
+
+    /** 当前运行中的后台视觉增强任务 ID。 */
+    private String enrichJobId;
+
     private Boolean usedPlatformMineru;
 
     private Long createdBy;

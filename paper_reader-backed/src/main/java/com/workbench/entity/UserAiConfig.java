@@ -33,6 +33,9 @@ public class UserAiConfig {
 
     private String mineruTokenMasked;
 
+    /** 在读书架自动预热图表增强开关（默认 true 开启；false 时仅打开阅读按需增强）。 */
+    private Boolean autoEnrichOnShelf;
+
     private LocalDateTime lastVerifiedAt;
 
     private LocalDateTime createdAt;

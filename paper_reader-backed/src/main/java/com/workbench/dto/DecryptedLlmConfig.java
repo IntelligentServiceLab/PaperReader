@@ -19,6 +19,7 @@ public class DecryptedLlmConfig {
     private String modelName;
     private String apiKey;
     private String mineruToken;
+    private Boolean autoEnrichOnShelf;
 
     public boolean hasLlmKey() {
         return apiKey != null && !apiKey.trim().isEmpty();
@@ -26,5 +27,9 @@ public class DecryptedLlmConfig {
 
     public boolean hasMineruToken() {
         return mineruToken != null && !mineruToken.trim().isEmpty();
+    }
+
+    public boolean isAutoEnrichOnShelfEnabled() {
+        return !Boolean.FALSE.equals(autoEnrichOnShelf);
     }
 }

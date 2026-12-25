@@ -529,7 +529,8 @@ public class GroupService {
         requireMembership(groupId, userId);
         requireGroupPaper(groupId, paperId);
 
-        boolean alreadyInShelf = paperService.ensurePaperBoundToUser(userId, paperId);
+        boolean alreadyInShelf = paperService.ensurePaperBoundToUser(
+                userId, paperId, PaperService.SOURCE_GROUP_IMPORT);
 
         Map<String, Object> result = new HashMap<>();
         result.put("paper_id", paperId);

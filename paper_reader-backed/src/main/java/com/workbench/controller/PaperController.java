@@ -7,6 +7,7 @@ import com.workbench.dto.PaperStatusResp;
 import com.workbench.dto.PaperUploadResp;
 import com.workbench.dto.UpdatePaperAliasRequest;
 import com.workbench.dto.UpdateProgressRequest;
+import com.workbench.dto.UpdateReadingStatusRequest;
 import com.workbench.service.PaperService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -65,6 +66,14 @@ public class PaperController {
             @Valid @RequestBody UpdatePaperAliasRequest request) {
         return ApiResult.ok(paperService.updatePaperMeta(
                 SecurityUtils.currentUserId(), paperId, request));
+    }
+
+    @PatchMapping("/{paperId}/reading-status")
+    public ApiResult<PaperShelfItemResp> updateReadingStatus(
+            @PathVariable("paperId") String paperId,
+            @Valid @RequestBody UpdateReadingStatusRequest request) {
+        return ApiResult.ok(paperService.updateReadingStatus(
+                SecurityUtils.currentUserId(), paperId, request.getReadingStatus()));
     }
 
     @DeleteMapping("/{paperId}")

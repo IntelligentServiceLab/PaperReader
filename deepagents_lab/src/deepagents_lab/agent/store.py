@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
     progress INTEGER NOT NULL DEFAULT 0,
     mineru_dir TEXT,
     error TEXT,
+    warning TEXT,
+    abort_reason_code TEXT,
+    pending_enrich_count INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -346,6 +349,16 @@ class AgentStore:
             self._conn.execute(
                 "ALTER TABLE messages ADD COLUMN user_images_json TEXT NOT NULL DEFAULT '[]'"
             )
+        ingest_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(ingest_jobs)").fetchall()
+        }
+        if "warning" not in ingest_cols:
+            self._conn.execute("ALTER TABLE ingest_jobs ADD COLUMN warning TEXT")
+        if "abort_reason_code" not in ingest_cols:
+            self._conn.execute("ALTER TABLE ingest_jobs ADD COLUMN abort_reason_code TEXT")
+        if "pending_enrich_count" not in ingest_cols:
+            self._conn.execute("ALTER TABLE ingest_jobs ADD COLUMN pending_enrich_count INTEGER")
         ppt_run_cols = {
             row["name"]
             for row in self._conn.execute("PRAGMA table_info(ppt_runs)").fetchall()
@@ -1029,6 +1042,8 @@ class AgentStore:
     @staticmethod
     def _row_to_ingest_job(row: sqlite3.Row) -> dict[str, Any]:
         """将 `ingest_jobs` 表的一行转换为接口结构化字典。"""
+        keys = row.keys()
+        pending_raw = row["pending_enrich_count"] if "pending_enrich_count" in keys else None
         return {
             "job_id": row["job_id"],
             "paper_id": row["paper_id"],
@@ -1037,6 +1052,9 @@ class AgentStore:
             "progress": int(row["progress"] or 0),
             "mineru_dir": row["mineru_dir"],
             "error": row["error"],
+            "warning": row["warning"] if "warning" in keys else None,
+            "abort_reason_code": row["abort_reason_code"] if "abort_reason_code" in keys else None,
+            "pending_enrich_count": int(pending_raw) if pending_raw is not None else None,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1050,6 +1068,9 @@ class AgentStore:
         status: str = "queued",
         stage: str = "queued",
         progress: int = 0,
+        warning: str | None = None,
+        abort_reason_code: str | None = None,
+        pending_enrich_count: int | None = None,
     ) -> dict[str, Any]:
         """创建并持久化一条异步解析入库任务记录。
 
@@ -1060,16 +1081,32 @@ class AgentStore:
             status：初始状态，默认 `queued`。
             stage：初始阶段，默认 `queued`。
             progress：初始进度百分比（0–100）。
+            warning：可选非致命告警提示。
+            abort_reason_code：可选增强熔断原因码。
+            pending_enrich_count：可选尚未增强的视觉对象数量。
         """
         now = _utc_now()
         with self._conn:
             self._conn.execute(
                 """
                 INSERT INTO ingest_jobs (
-                    job_id, paper_id, status, stage, progress, mineru_dir, error, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    job_id, paper_id, status, stage, progress, mineru_dir, error,
+                    warning, abort_reason_code, pending_enrich_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
                 """,
-                (job_id, paper_id, status, stage, int(progress), mineru_dir, now, now),
+                (
+                    job_id,
+                    paper_id,
+                    status,
+                    stage,
+                    int(progress),
+                    mineru_dir,
+                    warning,
+                    abort_reason_code,
+                    pending_enrich_count,
+                    now,
+                    now,
+                ),
             )
         return {
             "job_id": job_id,
@@ -1079,6 +1116,9 @@ class AgentStore:
             "progress": int(progress),
             "mineru_dir": mineru_dir,
             "error": None,
+            "warning": warning,
+            "abort_reason_code": abort_reason_code,
+            "pending_enrich_count": pending_enrich_count,
             "created_at": now,
             "updated_at": now,
         }
@@ -1088,9 +1128,18 @@ class AgentStore:
 
         参数：
             job_id：目标任务 ID。
-            fields：允许更新的列（`status`、`stage`、`progress`、`mineru_dir`、`error`）。
+            fields：允许更新的列（`status`、`stage`、`progress`、`mineru_dir`、`error`、`warning`、`abort_reason_code`、`pending_enrich_count`）。
         """
-        allowed = {"status", "stage", "progress", "mineru_dir", "error"}
+        allowed = {
+            "status",
+            "stage",
+            "progress",
+            "mineru_dir",
+            "error",
+            "warning",
+            "abort_reason_code",
+            "pending_enrich_count",
+        }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return self.get_ingest_job(job_id)

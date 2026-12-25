@@ -17,10 +17,14 @@ import com.workbench.dto.PythonJobStatusResponse;
 import com.workbench.dto.UpdatePaperAliasRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
+import com.workbench.entity.UserCollectionPaperRel;
 import com.workbench.entity.UserPaperRel;
+import com.workbench.entity.UserPaperTagRel;
 import com.workbench.mapper.PaperDocMapper;
 import com.workbench.mapper.UserAnnotationAclMapper;
+import com.workbench.mapper.UserCollectionPaperRelMapper;
 import com.workbench.mapper.UserPaperRelMapper;
+import com.workbench.mapper.UserPaperTagRelMapper;
 import com.workbench.mapper.UserPdfHighlightMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,6 +82,10 @@ class PaperUploadAndStatusTest {
     @Mock
     private UserPdfHighlightMapper userPdfHighlightMapper;
     @Mock
+    private UserCollectionPaperRelMapper userCollectionPaperRelMapper;
+    @Mock
+    private UserPaperTagRelMapper userPaperTagRelMapper;
+    @Mock
     private PythonAiClient pythonAiClient;
     @Mock
     private UserAiConfigService userAiConfigService;
@@ -87,8 +95,10 @@ class PaperUploadAndStatusTest {
 
     @BeforeEach
     void setUp() {
-        TableInfoHelper.initTableInfo(
-                new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserPaperRel.class);
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, UserPaperRel.class);
+        TableInfoHelper.initTableInfo(assistant, UserCollectionPaperRel.class);
+        TableInfoHelper.initTableInfo(assistant, UserPaperTagRel.class);
         StorageProperties storageProperties = new StorageProperties();
         storageProperties.setPdfDir(tempDir.toString());
         aiProperties = new AiProperties();
@@ -98,6 +108,8 @@ class PaperUploadAndStatusTest {
                 userPaperRelMapper,
                 userAnnotationAclMapper,
                 userPdfHighlightMapper,
+                userCollectionPaperRelMapper,
+                userPaperTagRelMapper,
                 pythonAiClient,
                 storageProperties,
                 userAiConfigService,
@@ -272,6 +284,8 @@ class PaperUploadAndStatusTest {
         verify(userPaperRelMapper).deleteById(101L);
         verify(userAnnotationAclMapper).delete(any());
         verify(userPdfHighlightMapper).delete(any());
+        verify(userCollectionPaperRelMapper).delete(any());
+        verify(userPaperTagRelMapper).delete(any());
         verify(paperDocMapper, never()).deleteById(any(Serializable.class));
         verify(paperDocMapper, never()).delete(any());
 
@@ -793,5 +807,342 @@ class PaperUploadAndStatusTest {
         PaperStatusResp statusResp = paperService.enablePaperAi(1L, paperId);
         assertEquals("PROCESSING", statusResp.getParseStatus());
         assertEquals(migratedPdf.toAbsolutePath().normalize().toString(), doc.getStoragePath());
+    }
+
+    @Test
+    void uploadAutoFillsReadingUpToNineThenSpillsToLibraryAndGroupImportGoesToLibrary() {
+        byte[] pdfBytes = "%PDF-1.7\ninstant-fill-test\n".getBytes(StandardCharsets.UTF_8);
+        PaperDoc existing = new PaperDoc();
+        existing.setId(50L);
+        existing.setPaperId("paper_fill");
+        existing.setTitle("Fill Test");
+        existing.setParseStatus("READY");
+        when(paperDocMapper.selectOne(any())).thenReturn(existing);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(null);
+
+        // 未满 9 篇 -> 入 READING
+        when(userPaperRelMapper.selectCount(any())).thenReturn(8L);
+        MockMultipartFile file = new MockMultipartFile("file", "fill.pdf", "application/pdf", pdfBytes);
+        paperService.uploadPdf(1L, file, null);
+
+        // 已满 9 篇 -> 溢出入 LIBRARY
+        when(userPaperRelMapper.selectCount(any())).thenReturn(9L);
+        paperService.uploadPdf(2L, file, null);
+
+        // 小组收藏 -> 强制 GROUP_IMPORT + LIBRARY
+        paperService.ensurePaperBoundToUser(3L, "paper_fill", PaperService.SOURCE_GROUP_IMPORT);
+
+        ArgumentCaptor<UserPaperRel> captor = ArgumentCaptor.forClass(UserPaperRel.class);
+        verify(userPaperRelMapper, times(3)).insert(captor.capture());
+        List<UserPaperRel> inserted = captor.getAllValues();
+
+        assertEquals("READING", inserted.get(0).getReadingStatus());
+        assertEquals("UPLOAD", inserted.get(0).getSourceType());
+        assertNotNull(inserted.get(0).getLastOpenedAt());
+
+        assertEquals("LIBRARY", inserted.get(1).getReadingStatus());
+        assertEquals("UPLOAD", inserted.get(1).getSourceType());
+        assertNull(inserted.get(1).getLastOpenedAt());
+
+        assertEquals("LIBRARY", inserted.get(2).getReadingStatus());
+        assertEquals("GROUP_IMPORT", inserted.get(2).getSourceType());
+        assertNull(inserted.get(2).getLastOpenedAt());
+    }
+
+    @Test
+    void openingLibraryPaperPromotesToReadingAndEvictsLeastRecentlyOpened() {
+        PaperDoc targetDoc = new PaperDoc();
+        targetDoc.setId(1L);
+        targetDoc.setPaperId("paper_new");
+        targetDoc.setTitle("New Paper");
+        targetDoc.setParseStatus("READY");
+
+        UserPaperRel targetRel = new UserPaperRel();
+        targetRel.setId(100L);
+        targetRel.setUserId(1L);
+        targetRel.setPaperId("paper_new");
+        targetRel.setReadingStatus("LIBRARY");
+        targetRel.setIsCompleted(false);
+        targetRel.setUpdatedAt(LocalDateTime.of(2026, 12, 1, 10, 0));
+
+        // 构造 9 篇已在 READING 的记录，再加上刚晋升的 targetRel 共 10 篇
+        List<UserPaperRel> readingList = new java.util.ArrayList<>();
+        for (int i = 1; i <= 9; i++) {
+            UserPaperRel r = new UserPaperRel();
+            r.setId((long) i);
+            r.setUserId(1L);
+            r.setPaperId("paper_" + i);
+            r.setReadingStatus("READING");
+            r.setLastOpenedAt(i == 1
+                    ? null // paper_1 使用 updated_at（最早）验证 COALESCE(last_opened_at, updated_at)
+                    : LocalDateTime.of(2026, 12, 20, i, 0));
+            r.setUpdatedAt(LocalDateTime.of(2026, 12, 10, i, 0));
+            readingList.add(r);
+        }
+        readingList.add(targetRel);
+
+        when(paperDocMapper.selectOne(any())).thenReturn(targetDoc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(targetRel);
+        when(userPaperRelMapper.selectList(any())).thenReturn(readingList);
+        when(pythonAiClient.getPaperToc("paper_new")).thenReturn(Collections.emptyList());
+
+        paperService.getPaperToc(1L, "paper_new");
+        assertEquals("READING", targetRel.getReadingStatus());
+        assertNotNull(targetRel.getLastOpenedAt());
+        // 1 次更新 targetRel + 1 次淘汰最久未读 paper_1 为 LIBRARY
+        verify(userPaperRelMapper, times(2)).update(eq(null), any());
+    }
+
+    @Test
+    void listUserPapersPopulatesTaxonomyFieldsViaBatchInQueries() {
+        PaperDoc doc = new PaperDoc();
+        doc.setId(1L);
+        doc.setPaperId("p_tax");
+        doc.setTitle("Taxonomy Paper");
+        doc.setParseStatus("READY");
+
+        UserPaperRel rel = new UserPaperRel();
+        rel.setId(11L);
+        rel.setUserId(7L);
+        rel.setPaperId("p_tax");
+        rel.setReadingStatus("LIBRARY");
+        rel.setSourceType("GROUP_IMPORT");
+        rel.setIsCompleted(false);
+
+        UserCollectionPaperRel colRel = new UserCollectionPaperRel();
+        colRel.setPaperId("p_tax");
+        colRel.setCollectionId(101L);
+        UserPaperTagRel tagRel = new UserPaperTagRel();
+        tagRel.setPaperId("p_tax");
+        tagRel.setTagId(202L);
+
+        when(userPaperRelMapper.selectList(any())).thenReturn(Collections.singletonList(rel));
+        when(paperDocMapper.selectList(any())).thenReturn(Collections.singletonList(doc));
+        when(userAnnotationAclMapper.selectList(any())).thenReturn(Collections.emptyList());
+        when(userCollectionPaperRelMapper.selectList(any())).thenReturn(Collections.singletonList(colRel));
+        when(userPaperTagRelMapper.selectList(any())).thenReturn(Collections.singletonList(tagRel));
+
+        List<PaperShelfItemResp> list = paperService.listUserPapers(7L);
+        assertEquals(1, list.size());
+        PaperShelfItemResp item = list.get(0);
+        assertEquals("LIBRARY", item.getReadingStatus());
+        assertEquals("GROUP_IMPORT", item.getSourceType());
+        assertEquals(Collections.singletonList(101L), item.getCollectionIds());
+        assertEquals(Collections.singletonList(202L), item.getTagIds());
+        verify(userCollectionPaperRelMapper, times(1)).selectList(any());
+        verify(userPaperTagRelMapper, times(1)).selectList(any());
+    }
+
+    @Test
+    void updateReadingStatusSyncsCompletedFlagBidirectionally() {
+        PaperDoc doc = new PaperDoc();
+        doc.setId(1L);
+        doc.setPaperId("p_sync");
+        doc.setTitle("Sync Paper");
+        doc.setParseStatus("READY");
+
+        UserPaperRel rel = new UserPaperRel();
+        rel.setId(21L);
+        rel.setUserId(1L);
+        rel.setPaperId("p_sync");
+        rel.setReadingStatus("READING");
+        rel.setIsCompleted(false);
+
+        when(paperDocMapper.selectOne(any())).thenReturn(doc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+        when(userAnnotationAclMapper.selectList(any())).thenReturn(Collections.emptyList());
+
+        PaperShelfItemResp done = paperService.updateReadingStatus(1L, "p_sync", "COMPLETED");
+        assertEquals("COMPLETED", done.getReadingStatus());
+        assertEquals(true, done.getIsCompleted());
+        assertNotNull(done.getCompletedAt());
+
+        PaperShelfItemResp backToLib = paperService.updateReadingStatus(1L, "p_sync", "LIBRARY");
+        assertEquals("LIBRARY", backToLib.getReadingStatus());
+        assertEquals(false, backToLib.getIsCompleted());
+        assertNull(backToLib.getCompletedAt());
+
+        PaperShelfItemResp backToRead = paperService.updateReadingStatus(1L, "p_sync", "READING");
+        assertEquals("READING", backToRead.getReadingStatus());
+        assertEquals(false, backToRead.getIsCompleted());
+        assertNull(backToRead.getCompletedAt());
+
+        assertEquals(400, assertThrows(BizException.class,
+                () -> paperService.updateReadingStatus(1L, "p_sync", "UNKNOWN")).getCode());
+    }
+
+    @Test
+    void a19StatusCompletedHandlesPendingCountZeroAndShelfPrewarmAndFailedMineruDir() {
+        BackgroundEnrichService bgMock = mock(BackgroundEnrichService.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(bgMock).scheduleAfterCommitOrNow(any(Runnable.class));
+        paperService.setBackgroundEnrichService(bgMock);
+
+        // 1) pending_enrich_count == 0 -> 直接置 DONE，不触发后台增强
+        PaperDoc docZero = new PaperDoc();
+        docZero.setId(1L);
+        docZero.setPaperId("p_zero");
+        docZero.setParseStatus("PROCESSING");
+        docZero.setIngestJobId("job_zero");
+        UserPaperRel relZero = new UserPaperRel();
+        relZero.setId(11L);
+        relZero.setUserId(5L);
+        relZero.setPaperId("p_zero");
+        relZero.setReadingStatus("READING");
+
+        PythonJobStatusResponse doneZero = new PythonJobStatusResponse();
+        doneZero.setStatus("completed");
+        doneZero.setMineruDir("/data/mineru/p_zero");
+        doneZero.setPendingEnrichCount(0);
+
+        when(paperDocMapper.selectOne(any())).thenReturn(docZero);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(relZero);
+        when(pythonAiClient.getJobStatus("job_zero")).thenReturn(doneZero);
+
+        PaperStatusResp respZero = paperService.getPaperStatus(5L, "p_zero");
+        assertEquals("READY", respZero.getParseStatus());
+        assertEquals("DONE", docZero.getEnrichStatus());
+        verify(bgMock, never()).enqueuePaperEnrich(eq(5L), eq("p_zero"), any());
+
+        // 2) pending_enrich_count > 0 且在 READING 且开启 auto_enrich_on_shelf -> afterCommit 触发
+        PaperDoc docPending = new PaperDoc();
+        docPending.setId(2L);
+        docPending.setPaperId("p_pending");
+        docPending.setParseStatus("PROCESSING");
+        docPending.setIngestJobId("job_pending");
+        UserPaperRel relPending = new UserPaperRel();
+        relPending.setId(12L);
+        relPending.setUserId(5L);
+        relPending.setPaperId("p_pending");
+        relPending.setReadingStatus("READING");
+
+        PythonJobStatusResponse donePending = new PythonJobStatusResponse();
+        donePending.setStatus("completed");
+        donePending.setMineruDir("/data/mineru/p_pending");
+        donePending.setPendingEnrichCount(4);
+
+        DecryptedLlmConfig autoOnCfg = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.example.com/v1")
+                .modelName("qwen3-vl-plus")
+                .apiKey("sk-key-1234")
+                .autoEnrichOnShelf(true)
+                .build();
+        when(paperDocMapper.selectOne(any())).thenReturn(docPending);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(relPending);
+        when(pythonAiClient.getJobStatus("job_pending")).thenReturn(donePending);
+        when(userAiConfigService.getOptionalDecryptedConfig(5L)).thenReturn(autoOnCfg);
+
+        paperService.getPaperStatus(5L, "p_pending");
+        assertEquals("PENDING", docPending.getEnrichStatus());
+        verify(bgMock, times(1)).enqueuePaperEnrich(5L, "p_pending", autoOnCfg);
+
+        // 3) 失败任务原样持久化 mineru_dir（不调用 Files.isDirectory）
+        PaperDoc docFailed = new PaperDoc();
+        docFailed.setId(3L);
+        docFailed.setPaperId("p_fail");
+        docFailed.setParseStatus("PROCESSING");
+        docFailed.setIngestJobId("job_fail");
+        PythonJobStatusResponse failedJob = new PythonJobStatusResponse();
+        failedJob.setStatus("failed");
+        failedJob.setError("索引落盘失败");
+        failedJob.setMineruDir("/container/mineru/p_fail");
+
+        when(paperDocMapper.selectOne(any())).thenReturn(docFailed);
+        when(pythonAiClient.getJobStatus("job_fail")).thenReturn(failedJob);
+
+        paperService.getPaperStatus(5L, "p_fail");
+        assertEquals("FAILED", docFailed.getParseStatus());
+        assertEquals("/container/mineru/p_fail", docFailed.getMineruDir());
+    }
+
+    @Test
+    void a19GetPaperTocAndUpdateReadingStatusTriggerEnrichWhileBatchDoesNot() {
+        BackgroundEnrichService bgMock = mock(BackgroundEnrichService.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(bgMock).scheduleAfterCommitOrNow(any(Runnable.class));
+        paperService.setBackgroundEnrichService(bgMock);
+
+        DecryptedLlmConfig autoOffCfg = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.example.com/v1")
+                .modelName("qwen3-vl-plus")
+                .apiKey("sk-key-1234")
+                .autoEnrichOnShelf(false)
+                .build();
+        when(userAiConfigService.getOptionalDecryptedConfig(5L)).thenReturn(autoOffCfg);
+
+        // getPaperToc 打开已完成论文复习时，即便关闭 auto_enrich_on_shelf 也必须触发单篇增强
+        PaperDoc completedDoc = new PaperDoc();
+        completedDoc.setId(10L);
+        completedDoc.setPaperId("p_comp");
+        completedDoc.setParseStatus("READY");
+        completedDoc.setEnrichStatus("PENDING");
+        UserPaperRel completedRel = new UserPaperRel();
+        completedRel.setId(101L);
+        completedRel.setUserId(5L);
+        completedRel.setPaperId("p_comp");
+        completedRel.setReadingStatus("COMPLETED");
+
+        when(paperDocMapper.selectOne(any())).thenReturn(completedDoc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(completedRel);
+        when(pythonAiClient.getPaperToc("p_comp")).thenReturn(Collections.emptyList());
+
+        paperService.getPaperToc(5L, "p_comp");
+        verify(bgMock, times(1)).enqueuePaperEnrich(5L, "p_comp", autoOffCfg);
+
+        // updateReadingStatus(READING) 尊重 auto_enrich_on_shelf=false -> 不触发
+        when(userAnnotationAclMapper.selectList(any())).thenReturn(Collections.emptyList());
+        paperService.updateReadingStatus(5L, "p_comp", "READING");
+        verify(bgMock, times(1)).enqueuePaperEnrich(5L, "p_comp", autoOffCfg);
+
+        // applyReadingStatusBatch(READING) 刻意不触发后台增强（甚至不查询 AI 配置）
+        paperService.applyReadingStatusBatch(5L, Arrays.asList("p_b1", "p_b2"), "READING", LocalDateTime.now());
+        verify(bgMock, never()).enqueuePaperEnrich(eq(5L), eq("p_b1"), any());
+        verify(bgMock, never()).enqueuePaperEnrich(eq(5L), eq("p_b2"), any());
+    }
+
+    @Test
+    void a19EnablePaperAiRecoversMineruDirSkipsQuotaAndPreservesAuditFields() {
+        PaperDoc failedDoc = new PaperDoc();
+        failedDoc.setId(99L);
+        failedDoc.setPaperId("p_legacy_fail");
+        failedDoc.setParseStatus("FAILED");
+        failedDoc.setIngestJobId("job_old_fail");
+        failedDoc.setMineruDir(null);
+        failedDoc.setUsedPlatformMineru(true);
+        failedDoc.setCreatedBy(88L);
+
+        UserPaperRel rel = new UserPaperRel();
+        rel.setId(991L);
+        rel.setUserId(5L);
+        rel.setPaperId("p_legacy_fail");
+
+        DecryptedLlmConfig noMineruTokenCfg = sampleLlmConfig(null);
+        PythonJobStatusResponse prevJob = new PythonJobStatusResponse();
+        prevJob.setMineruDir("/container/recovered/p_legacy_fail");
+
+        PythonIngestResponse retryResp = new PythonIngestResponse();
+        retryResp.setJobId("job_retry_1");
+
+        when(paperDocMapper.selectOne(any())).thenReturn(failedDoc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+        when(userAiConfigService.requireDecryptedLlmConfig(5L)).thenReturn(noMineruTokenCfg);
+        when(pythonAiClient.getJobStatus("job_old_fail")).thenReturn(prevJob);
+        when(pythonAiClient.ingestPaper(
+                eq("p_legacy_fail"), eq(""), eq("/container/recovered/p_legacy_fail"), eq(false), eq(noMineruTokenCfg)))
+                .thenReturn(retryResp);
+
+        PaperStatusResp resp = paperService.enablePaperAi(5L, "p_legacy_fail");
+        assertEquals("PROCESSING", resp.getParseStatus());
+        assertEquals("/container/recovered/p_legacy_fail", failedDoc.getMineruDir());
+        // 复用 mineru_dir 免额度校验，且不重置历史 usedPlatformMineru=true 与 createdBy=88L 审计字段
+        verify(userAiConfigService, never()).countPlatformMineruUsed(5L);
+        assertEquals(true, failedDoc.getUsedPlatformMineru());
+        assertEquals(88L, failedDoc.getCreatedBy());
+        verify(pythonAiClient).ingestPaper(
+                "p_legacy_fail", "", "/container/recovered/p_legacy_fail", false, noMineruTokenCfg);
     }
 }

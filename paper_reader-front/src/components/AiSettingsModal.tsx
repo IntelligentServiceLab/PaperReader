@@ -3,8 +3,10 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileSearch2,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -26,6 +28,7 @@ interface AiSettingsModalProps {
   open: boolean;
   initialConfig?: AiConfigStatus | null;
   notice?: string | null;
+  activePaperId?: string | null;
   onClose: () => void;
   onSaved: (config: AiConfigStatus) => void;
 }
@@ -96,9 +99,17 @@ const MULTIMODAL_KEYWORDS = [
   'gpt-5',
 ];
 
+const THINKING_MODEL_KEYWORDS = ['thinking', 'reasoner', '-r1', 'qwq', 'qvq'];
+
 function isMultimodalModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
   return MULTIMODAL_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+function isThinkingModel(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return false;
+  return THINKING_MODEL_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
 function matchPresetId(providerName?: string | null, baseUrl?: string | null): string {
@@ -118,17 +129,20 @@ export function AiSettingsModal({
   open,
   initialConfig,
   notice,
+  activePaperId,
   onClose,
   onSaved,
 }: AiSettingsModalProps) {
   const [config, setConfig] = useState<AiConfigStatus | null>(initialConfig ?? null);
   const [loadingConfig, setLoadingConfig] = useState(false);
+  const [activeTab, setActiveTab] = useState<'llm' | 'mineru'>('llm');
 
   const [providerId, setProviderId] = useState<string>('aliyun-bailian');
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
   const [modelName, setModelName] = useState(PROVIDER_PRESETS[0].defaultModel);
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [autoEnrichOnShelf, setAutoEnrichOnShelf] = useState(true);
 
   const [mineruToken, setMineruToken] = useState('');
   const [showMineruToken, setShowMineruToken] = useState(false);
@@ -165,6 +179,7 @@ export function AiSettingsModal({
     setBaseUrl(cfg?.base_url ?? preset.baseUrl);
     setModelName(cfg?.model_name ?? preset.defaultModel);
     setApiKey('');
+    setAutoEnrichOnShelf(cfg?.auto_enrich_on_shelf ?? true);
     setMineruToken('');
     setClearMineruToken(false);
     setTestResult(null);
@@ -296,6 +311,7 @@ export function AiSettingsModal({
       provider_name: providerId,
       base_url: baseUrl.trim(),
       model_name: modelName.trim(),
+      auto_enrich_on_shelf: autoEnrichOnShelf,
     };
     if (apiKey.trim()) {
       payload.api_key = apiKey.trim();
@@ -304,6 +320,9 @@ export function AiSettingsModal({
       payload.clear_mineru_token = true;
     } else if (mineruToken.trim()) {
       payload.mineru_token = mineruToken.trim();
+    }
+    if (activePaperId && activePaperId.trim()) {
+      payload.active_paper_id = activePaperId.trim();
     }
     return payload;
   };
@@ -353,10 +372,12 @@ export function AiSettingsModal({
     const trimmedKey = apiKey.trim();
 
     if (!trimmedBase || !trimmedModel) {
+      setActiveTab('llm');
       setError('请填写 Base URL 与多模态模型名称。');
       return;
     }
     if (!trimmedKey && !config?.llm_configured) {
+      setActiveTab('llm');
       setError('首次配置请填写 LLM API Key。');
       return;
     }
@@ -415,7 +436,7 @@ export function AiSettingsModal({
                 AI 模型与解析密钥配置
               </h2>
               <p className="text-[11.5px] text-[#78716C]">
-                个人私有加密存储 · 大模型 Key 与 PDF 解析 Token 相互独立
+                两套密钥相互独立、分开计费 · 个人私有加密存储
               </p>
             </div>
           </div>
@@ -430,8 +451,93 @@ export function AiSettingsModal({
           </button>
         </div>
 
+        {/* Dual-Track Switcher (Always visible above fold so MinerU is never overlooked) */}
+        <div className="px-5 pt-4 pb-2 shrink-0 border-b border-[#ECEAE4] bg-[#FAF9F6]">
+          <div
+            role="tablist"
+            aria-label="配置类别"
+            className="grid grid-cols-2 gap-2.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'llm'}
+              onClick={() => setActiveTab('llm')}
+              className={`ios-press p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                activeTab === 'llm'
+                  ? 'bg-[#FFFBEB] border-[#D97706] ring-2 ring-[#D97706]/15 shadow-xs'
+                  : 'bg-white border-[#E6E4DD] hover:border-[#FDE68A]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="w-5.5 h-5.5 rounded-lg bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] inline-flex items-center justify-center shrink-0">
+                    <Sparkles className="w-3 h-3" />
+                  </span>
+                  <span className="text-[12.5px] font-semibold text-[#1C1917] truncate">
+                    1. 大模型 Key
+                  </span>
+                </span>
+                {loadingConfig ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-[#8C959F] shrink-0" />
+                ) : config?.llm_configured ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10px] font-medium shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2E9E5B]" />
+                    已配置
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[10px] font-medium shrink-0">
+                    未配置
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#57606A] truncate">
+                必填 · AI 问答与全文翻译
+              </p>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'mineru'}
+              onClick={() => setActiveTab('mineru')}
+              className={`ios-press p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                activeTab === 'mineru'
+                  ? 'bg-[#EFF6FF] border-[#BFDBFE] ring-2 ring-[#2563EB]/20 shadow-xs'
+                  : 'bg-white border-[#E6E4DD] hover:border-[#BFDBFE]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <span className="w-5.5 h-5.5 rounded-lg bg-[#DBEAFE] border border-[#BFDBFE] text-[#1E40AF] inline-flex items-center justify-center shrink-0">
+                    <FileSearch2 className="w-3 h-3" />
+                  </span>
+                  <span className="text-[12.5px] font-semibold text-[#1C1917] truncate">
+                    2. MinerU 解析
+                  </span>
+                </span>
+                {loadingConfig ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-[#8C959F] shrink-0" />
+                ) : hasPersonalMineru ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10px] font-medium shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2E9E5B]" />
+                    已配置
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#DBEAFE] border border-[#BFDBFE] text-[#1E40AF] text-[10px] font-mono tabular-nums font-medium shrink-0">
+                    免费 {mineruUsed}/{mineruLimit}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#57606A] truncate">
+                选填 · PDF 公式与图表提取
+              </p>
+            </button>
+          </div>
+        </div>
+
         {/* Scrollable Body */}
-        <div className="p-5 space-y-5 overflow-y-auto flex-1">
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
           {notice && (
             <div className="px-3.5 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[12px] flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
@@ -446,26 +552,25 @@ export function AiSettingsModal({
             </div>
           )}
 
-          {/* Section 1: LLM / VLM Configuration */}
-          <section className="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E6E4DD] space-y-3.5">
+          {/* Section 1: LLM / VLM Configuration (Warm Amber Track) */}
+          {activeTab === 'llm' && (
+          <section className="ios-tab-enter p-4 rounded-2xl bg-[#FAF9F6] border border-[#FDE68A] space-y-3.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[13px] font-semibold text-[#1C1917]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[13px] font-semibold text-[#1C1917] truncate">
                   大模型（LLM / VLM）配置
                 </span>
-                <span className="px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] text-[10.5px] font-medium">
-                  必填 · 用于 AI 问答与全文翻译
+                <span className="px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] text-[10.5px] font-medium shrink-0">
+                  必填 · 问答与翻译
                 </span>
               </div>
-              {loadingConfig ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8C959F]" />
-              ) : config?.llm_configured ? (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2E9E5B]">
+              {config?.llm_configured ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2E9E5B] shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#2E9E5B]" />
                   已配置
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D97706]">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D97706] shrink-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
                   未配置
                 </span>
@@ -473,7 +578,7 @@ export function AiSettingsModal({
             </div>
 
             <p className="text-[11.5px] text-[#57606A] leading-relaxed">
-              大模型 API Key 仅直连你的服务商用于问答与翻译，不经过平台计费，也不包含 PDF 版面解析额度。
+              仅直连你的服务商用于 AI 问答与全文翻译，不经过平台计费，也<strong className="font-medium text-[#1C1917]">不包含 PDF 版面解析额度</strong>（解析请在上方「2. MinerU 解析」单独配置）。
             </p>
 
             {/* Provider Presets */}
@@ -640,6 +745,15 @@ export function AiSettingsModal({
                   获取失败：{modelsError}，仍可手动输入模型名称
                 </p>
               )}
+
+              {isThinkingModel(modelName) && (
+                <div className="px-2.5 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11.5px] leading-relaxed">
+                  提示：思考/推理型模型首字响应偏慢，日常科研阅读推荐常规视觉模型（如{' '}
+                  <span className="font-mono">qwen3-vl-plus</span>、
+                  <span className="font-mono">Qwen/Qwen3-VL-32B-Instruct</span>、
+                  <span className="font-mono">gpt-4o</span>），仍可正常保存使用。
+                </div>
+              )}
             </div>
 
             {/* API Key */}
@@ -725,16 +839,47 @@ export function AiSettingsModal({
                 </div>
               )}
             </div>
-          </section>
 
-          {/* Section 2: MinerU Token (Optional) */}
-          <section className="p-4 rounded-2xl bg-[#FAF9F6] border border-[#E6E4DD] space-y-3">
+            {/* Auto-enrich on reading shelf toggle */}
+            <div className="pt-2.5 border-t border-[#ECEAE4] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[#1C1917]">
+                  在读书架自动预热图表增强
+                </div>
+                <p className="text-[11px] text-[#78716C] leading-snug mt-0.5">
+                  关闭后仅在打开论文阅读时按需增强，更省 API 费用
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoEnrichOnShelf}
+                aria-label="在读书架自动预热图表增强"
+                disabled={busy}
+                onClick={() => setAutoEnrichOnShelf((v) => !v)}
+                className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  autoEnrichOnShelf ? 'bg-[#D97706]' : 'bg-[#D6D3CD]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    autoEnrichOnShelf ? 'translate-x-5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </section>
+          )}
+
+          {/* Section 2: MinerU Token (Cool Blue Track) */}
+          {activeTab === 'mineru' && (
+          <section className="ios-tab-enter p-4 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-3.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <span className="text-[13px] font-semibold text-[#1C1917]">
                   MinerU 文档解析 Token
                 </span>
-                <span className="px-1.5 py-0.5 rounded-md bg-[#EFECE5] text-[#57606A] text-[10.5px] font-medium">
+                <span className="px-1.5 py-0.5 rounded-md bg-[#DBEAFE] border border-[#BFDBFE] text-[#1E40AF] text-[10.5px] font-medium">
                   选填 · 与大模型 Key 独立
                 </span>
               </div>
@@ -752,7 +897,7 @@ export function AiSettingsModal({
             </div>
 
             {!hasPersonalMineru && (
-              <div className="h-1.5 w-full rounded-full bg-[#E6E4DD] overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-[#DBEAFE] overflow-hidden">
                 <div
                   style={{ width: `${mineruPct}%` }}
                   className={`h-full rounded-full transition-all duration-300 ${
@@ -762,13 +907,29 @@ export function AiSettingsModal({
               </div>
             )}
 
-            <p className="text-[11.5px] text-[#57606A] leading-relaxed">
-              上传新论文提取公式、图表与排版需调用 MinerU 解析引擎。
-              <strong className="font-medium text-[#1C1917]">
-                即使已配置大模型 API Key，未配置个人 MinerU Token 时，新解析论文仍会消耗平台赠送的免费解析额度
-              </strong>
-              （全站秒传论文不扣次）；前往 MinerU 官网免费申请个人 Token（每日免费 5000 页）填入后，即使用个人额度，不再消耗平台免费次数。
-            </p>
+            <div className="p-3 rounded-xl bg-white border border-[#BFDBFE] space-y-1.5 text-[11.5px] text-[#57606A] leading-relaxed">
+              <p>
+                上传新论文提取公式、图表与排版需调用 MinerU 解析引擎。
+                <strong className="font-medium text-[#1C1917]">
+                  即使已配置大模型 API Key，未配置个人 MinerU Token 时，新解析论文仍会消耗平台赠送的免费解析额度。
+                </strong>
+              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[#1E40AF]">
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  <span>• 全站 SHA-256 秒传论文不扣次</span>
+                  <span>• 每日免费 5000 页</span>
+                </div>
+                <a
+                  href="https://mineru.net/apiManage"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#DBEAFE] border border-[#BFDBFE] text-[#1E40AF] font-medium hover:underline shrink-0"
+                >
+                  <span>前往官网申请 Token</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              </div>
+            </div>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -826,6 +987,7 @@ export function AiSettingsModal({
               </div>
             </div>
           </section>
+          )}
         </div>
 
         {/* Footer */}

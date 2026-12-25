@@ -4,17 +4,19 @@ import argparse
 import base64
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 import json
 import mimetypes
 from pathlib import Path
 import sys
 import tempfile
 import threading
+from typing import Any
 
 from dotenv import dotenv_values
-from openai import APIError, OpenAI
+from openai import APIError, APIStatusError, OpenAI
 
-from .llm_compat import create_chat_completion_compat
+from .llm_compat import create_chat_completion_compat, is_vision_unsupported_error
 from .mineru import MinerUDocument
 from .object_extract import VisualKind, iter_objects
 
@@ -106,6 +108,8 @@ def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
         model：支持图像输入的视觉模型 ID。
     """
     temperature_supported = {"value": True}
+    thinking_supported = {"value": True}
+    max_tokens_supported = {"value": True}
 
     def summarize(record: dict, image_path: Path | None, context: dict) -> str:
         """基于官方裁图（缺图时回退原文）和前后文窗口生成一段检索摘要。
@@ -138,18 +142,24 @@ def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
             client,
             {
                 "model": model,
+                "max_tokens": 512,
                 "messages": [
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": content},
                 ],
             },
             temperature=0.0,
+            enable_thinking=False,
             temperature_supported=temperature_supported,
+            thinking_supported=thinking_supported,
+            max_tokens_supported=max_tokens_supported,
         )
         choice = response.choices[0]
+        text = (choice.message.content or "").strip()
+        if choice.finish_reason == "length" and text:
+            return text
         if choice.finish_reason != "stop":
             raise RuntimeError(f"视觉增强未正常结束：{choice.finish_reason}")
-        text = (choice.message.content or "").strip()
         if not text:
             raise RuntimeError("视觉增强返回了空描述。")
         return text
@@ -190,6 +200,82 @@ def load_enrichment_cache(cache_path: Path) -> dict[str, str]:
     }
 
 
+def quarantine_corrupt_cache(cache_path: Path) -> Path | None:
+    """将损坏的增强缓存 JSON 隔离重命名，防止反复读取失败阻塞后续任务。
+
+    参数：
+        cache_path：疑似损坏的缓存 JSON 路径。
+
+    返回：
+        隔离后的新路径；若原文件不存在则返回 None。
+    """
+    resolved = cache_path.resolve()
+    if not resolved.is_file():
+        return None
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = resolved.with_name(f"{resolved.stem}.corrupt-{ts}{resolved.suffix}")
+    resolved.replace(target)
+    return target
+
+
+def count_pending_enrich_objects(
+    document: MinerUDocument,
+    cached_summaries: dict[str, str] | None,
+    *,
+    kinds: tuple[VisualKind, ...] = ("figure", "table", "formula"),
+) -> int:
+    """在内存中统计尚未命中有效缓存的视觉对象数量（耗时 <1ms，零网络开销）。
+
+    参数：
+        document：已解包的单篇 MinerU 结果对象。
+        cached_summaries：已加载的 `source_block_id -> summary` 缓存字典，可为 None。
+        kinds：纳入统计的对象类型，默认覆盖图、表和独立公式。
+    """
+    cache = cached_summaries or {}
+    pending = 0
+    for record in iter_objects(document, kinds=kinds):
+        block_id = record["source_block_id"]
+        summary = cache.get(block_id)
+        if not isinstance(summary, str) or not summary.strip():
+            pending += 1
+    return pending
+
+
+def _classify_enrich_error(exc: Exception) -> tuple[bool, str]:
+    """区分增强阶段异常属于立即熔断的致命错误还是可跳过的瞬态错误。
+
+    返回：
+        `(is_fatal, reason_code)` 二元组。
+    """
+    if isinstance(exc, APIStatusError):
+        status_code = getattr(exc, "status_code", None)
+        if status_code in (401, 402, 403):
+            return True, "auth_error"
+        if is_vision_unsupported_error(exc):
+            return True, "vision_unsupported"
+        if (
+            status_code is not None
+            and 400 <= int(status_code) < 500
+            and int(status_code) not in (408, 413, 429)
+        ):
+            return True, "client_error"
+        return False, "transient_error"
+    if is_vision_unsupported_error(exc):
+        return True, "vision_unsupported"
+    return False, "transient_error"
+
+
+def _build_enrich_warning(reason_code: str | None, skipped: int, total: int) -> str:
+    """根据熔断原因与跳过计数生成客观中性中文诊断文本（绝不含密钥/URL/原始异常）。"""
+    if reason_code == "auth_error":
+        return "当前配置的模型鉴权或额度不足，部分图表语义增强已跳过，正文问答不受影响。"
+    if reason_code == "vision_unsupported":
+        return "当前配置的模型不支持图片理解，图表语义增强已跳过，正文问答不受影响。"
+    if reason_code == "client_error":
+        return "当前配置的模型请求参数或模型名不可用，部分图表语义增强已跳过，正文问答不受影响。"
+    return f"部分图表语义增强暂未完成（待补齐 {skipped}/{total} 项），正文问答不受影响，后续阅读时将自动补齐。"
+
+
 def enrich_objects(
     document: MinerUDocument,
     cache_path: Path,
@@ -200,6 +286,9 @@ def enrich_objects(
     limit: int | None = None,
     max_workers: int = 4,
     on_progress: Callable[[int, int], None] | None = None,
+    best_effort: bool = False,
+    max_consecutive_failures: int = 3,
+    outcome_out: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """并发或顺序增强 MinerU 对象并增量落盘，已缓存的对象自动跳过并实时回调进度。
 
@@ -212,6 +301,9 @@ def enrich_objects(
         limit：本次最多新增强的对象条数；None 表示处理全部未缓存对象。
         max_workers：并发增强的工作线程数，默认 4；为 1 时保持同步顺序执行。
         on_progress：可选进度回调函数，接收 `(done, total)`（已完成含缓存命中数与总对象数）。
+        best_effort：为 True 时开启容错与熔断模式（单对象跳过、致命 4xx 或连续失败熔断，绝不整体崩溃）。
+        max_consecutive_failures：best_effort 模式下连续瞬态失败达到该阈值即熔断，默认 3。
+        outcome_out：可选输出字典，函数返回前填入 total/cached/newly_enriched/skipped/aborted/warning/abort_reason_code。
     """
     if window < 0:
         raise ValueError("window 不能小于 0。")
@@ -219,14 +311,22 @@ def enrich_objects(
         raise ValueError("limit 不能小于 0。")
     if max_workers < 1:
         raise ValueError("max_workers 不能小于 1。")
+    if max_consecutive_failures < 1:
+        raise ValueError("max_consecutive_failures 不能小于 1。")
 
     cache_path = cache_path.resolve()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     # 缓存已存在时直接载入，后续会自动跳过已生成过摘要的对象，实现断点续跑。
     if cache_path.is_file():
-        payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
-            raise ValueError(f"已有增强缓存格式不正确：{cache_path}")
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("items"), dict):
+                raise ValueError(f"已有增强缓存格式不正确：{cache_path}")
+        except (ValueError, json.JSONDecodeError):
+            if not best_effort:
+                raise
+            quarantine_corrupt_cache(cache_path)
+            payload = {"version": 1, "source_dir": document.directory.name, "items": {}}
     else:
         payload = {"version": 1, "source_dir": document.directory.name, "items": {}}
 
@@ -250,8 +350,35 @@ def enrich_objects(
 
     total = len(all_records)
     done = cached_count
+    newly_enriched = 0
+    skipped = 0
+    aborted = False
+    abort_reason_code: str | None = None
+    consecutive_failures = 0
+
     if on_progress is not None:
         on_progress(done, total)
+
+    def _fill_outcome() -> None:
+        if outcome_out is None:
+            return
+        warning = (
+            None
+            if (skipped == 0 and not aborted)
+            else _build_enrich_warning(abort_reason_code, skipped, total)
+        )
+        outcome_out.clear()
+        outcome_out.update(
+            {
+                "total": total,
+                "cached": cached_count,
+                "newly_enriched": newly_enriched,
+                "skipped": skipped,
+                "aborted": aborted,
+                "abort_reason_code": abort_reason_code,
+                "warning": warning,
+            }
+        )
 
     def _enrich_one(record: dict) -> tuple[str, dict]:
         """对单个视觉对象构造上下文窗口并调用 summarizer 生成非空摘要。
@@ -278,35 +405,114 @@ def enrich_objects(
     if not pending:
         if not cache_path.is_file():
             _atomic_write_json(cache_path, payload)
+        _fill_outcome()
         return load_enrichment_cache(cache_path)
 
-    if max_workers <= 1 or len(pending) <= 1:
-        for record in pending:
-            block_id, entry = _enrich_one(record)
+    if not best_effort:
+        if max_workers <= 1 or len(pending) <= 1:
+            for record in pending:
+                block_id, entry = _enrich_one(record)
+                items[block_id] = entry
+                # 每完成一条就原子落盘，长论文中断后可无损断点续跑。
+                _atomic_write_json(cache_path, payload)
+                newly_enriched += 1
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
+        else:
+            persist_lock = threading.Lock()
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(pending))) as executor:
+                futures = [executor.submit(_enrich_one, record) for record in pending]
+                try:
+                    for future in as_completed(futures):
+                        block_id, entry = future.result()
+                        with persist_lock:
+                            items[block_id] = entry
+                            _atomic_write_json(cache_path, payload)
+                            newly_enriched += 1
+                            done += 1
+                            if on_progress is not None:
+                                on_progress(done, total)
+                except Exception:
+                    for future in futures:
+                        future.cancel()
+                    raise
+        _fill_outcome()
+        return load_enrichment_cache(cache_path)
+
+    # best_effort=True：容错跳过 + 熔断保护模式
+    trip_breaker = threading.Event()
+    state_lock = threading.Lock()
+
+    def _record_success(block_id: str, entry: dict) -> None:
+        nonlocal done, newly_enriched, consecutive_failures
+        with state_lock:
             items[block_id] = entry
-            # 每完成一条就原子落盘，长论文中断后可无损断点续跑。
             _atomic_write_json(cache_path, payload)
+            newly_enriched += 1
+            consecutive_failures = 0
             done += 1
             if on_progress is not None:
                 on_progress(done, total)
-    else:
-        persist_lock = threading.Lock()
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending))) as executor:
-            futures = [executor.submit(_enrich_one, record) for record in pending]
-            try:
-                for future in as_completed(futures):
-                    block_id, entry = future.result()
-                    with persist_lock:
-                        items[block_id] = entry
-                        _atomic_write_json(cache_path, payload)
-                        done += 1
-                        if on_progress is not None:
-                            on_progress(done, total)
-            except Exception:
-                for future in futures:
-                    future.cancel()
-                raise
 
+    def _record_failure(exc: Exception | None) -> None:
+        nonlocal done, skipped, aborted, abort_reason_code, consecutive_failures
+        with state_lock:
+            skipped += 1
+            if exc is not None:
+                is_fatal, reason_code = _classify_enrich_error(exc)
+                if is_fatal:
+                    aborted = True
+                    if abort_reason_code is None:
+                        abort_reason_code = reason_code
+                    trip_breaker.set()
+                else:
+                    consecutive_failures += 1
+                    if consecutive_failures >= max_consecutive_failures:
+                        aborted = True
+                        if abort_reason_code is None:
+                            abort_reason_code = "transient_limit"
+                        trip_breaker.set()
+            done += 1
+            if on_progress is not None:
+                on_progress(done, total)
+
+    if max_workers <= 1 or len(pending) <= 1:
+        for record in pending:
+            if trip_breaker.is_set():
+                _record_failure(None)
+                continue
+            try:
+                block_id, entry = _enrich_one(record)
+            except Exception as exc:
+                _record_failure(exc)
+            else:
+                _record_success(block_id, entry)
+    else:
+        def _guarded_worker(record: dict) -> tuple[str, dict | None, Exception | None]:
+            if trip_breaker.is_set():
+                return "aborted", None, None
+            try:
+                block_id, entry = _enrich_one(record)
+                return "ok", (block_id, entry), None
+            except Exception as exc:
+                return "err", None, exc
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending))) as executor:
+            futures = [executor.submit(_guarded_worker, record) for record in pending]
+            for future in as_completed(futures):
+                status, result, exc = future.result()
+                if status == "ok" and result is not None:
+                    block_id, entry = result
+                    _record_success(block_id, entry)
+                elif status == "err":
+                    _record_failure(exc)
+                else:
+                    _record_failure(None)
+
+    if not cache_path.is_file():
+        _atomic_write_json(cache_path, payload)
+    _fill_outcome()
     return load_enrichment_cache(cache_path)
 
 

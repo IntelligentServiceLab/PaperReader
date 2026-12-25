@@ -26,6 +26,14 @@ public class PythonJobStatusResponse {
 
     private String error;
 
+    private String warning;
+
+    @JsonProperty("abort_reason_code")
+    private String abortReasonCode;
+
+    @JsonProperty("pending_enrich_count")
+    private Integer pendingEnrichCount;
+
     @JsonProperty("created_at")
     private String createdAt;
 

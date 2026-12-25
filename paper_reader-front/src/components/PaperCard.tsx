@@ -1,27 +1,48 @@
-import { useState } from 'react';
+import { useState, type DragEvent, type MouseEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   Bookmark,
+  Check,
   CheckCircle2,
   Circle,
   Clock,
+  Folder,
   Loader2,
   MessageSquare,
   Pencil,
+  Plus,
   Trash2,
+  Users,
+  X,
 } from 'lucide-react';
-import type { PaperItem, PaperStatusResponse } from '../types/workbench';
+import type {
+  CollectionItem,
+  PaperItem,
+  PaperStatusResponse,
+  PaperTagItem,
+} from '../types/workbench';
 import { formatBytes, formatRelativeTime } from '../utils/format';
+import { getTagPillClass } from '../utils/taxonomy';
 
 interface PaperCardProps {
   paper: PaperItem;
+  collections?: CollectionItem[];
+  tags?: PaperTagItem[];
   liveStatus?: PaperStatusResponse;
   removing: boolean;
+  selected?: boolean;
+  selectionMode?: boolean;
+  onToggleSelect?: (paperId: string) => void;
   onOpenReader: (paperId: string) => void;
   onRename: (paper: PaperItem) => void;
   onRemove: (paperId: string) => Promise<void>;
   onToggleCompleted: (paperId: string, isCompleted: boolean) => Promise<void>;
+  onOpenFolderPopover?: (paper: PaperItem, anchorRect: DOMRect) => void;
+  onOpenTagPopover?: (paper: PaperItem, anchorRect: DOMRect) => void;
+  onDetachTag?: (paperId: string, tagId: number) => Promise<void>;
+  onContextMenu?: (paper: PaperItem, x: number, y: number) => void;
+  onDragStartPapers?: (paperId: string, e: DragEvent<HTMLElement>) => void;
 }
 
 function getStageText(stage?: string): string {
@@ -39,14 +60,25 @@ function getStageText(stage?: string): string {
 
 export function PaperCard({
   paper,
+  collections = [],
+  tags = [],
   liveStatus,
   removing,
+  selected = false,
+  selectionMode = false,
+  onToggleSelect,
   onOpenReader,
   onRename,
   onRemove,
   onToggleCompleted,
+  onOpenFolderPopover,
+  onOpenTagPopover,
+  onDetachTag,
+  onContextMenu,
+  onDragStartPapers,
 }: PaperCardProps) {
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [dragging, setDragging] = useState(false);
 
   const effectiveStatus = (
     liveStatus?.parseStatus ??
@@ -78,34 +110,73 @@ export function PaperCard({
   const errorMsg = liveStatus?.errorMessage ?? paper.error_message;
   const procPct = Math.min(100, Math.max(0, liveStatus?.progress ?? 12));
 
+  const handleContextMenu = (e: MouseEvent<HTMLElement>) => {
+    if (!onContextMenu) return;
+    e.preventDefault();
+    onContextMenu(paper, e.clientX, e.clientY);
+  };
+
   return (
     <article
+      draggable={Boolean(onDragStartPapers) && !confirmRemove}
+      onDragStart={(e) => {
+        if (!onDragStartPapers) return;
+        setDragging(true);
+        onDragStartPapers(paper.paper_id, e);
+      }}
+      onDragEnd={() => setDragging(false)}
+      onContextMenu={handleContextMenu}
       onClick={() => {
         if (canOpenReader && !confirmRemove) {
           onOpenReader(paper.paper_id);
         }
       }}
-      className={`group ios-card p-5 flex flex-col justify-between gap-4 ${
+      className={`group relative ios-card h-full min-w-0 p-5 flex flex-col justify-between gap-3.5 ${
+        selected ? 'border-[#D97706] ring-2 ring-[#D97706]/20' : ''
+      } ${dragging ? 'opacity-55 scale-[0.98]' : ''} ${
         canOpenReader ? 'ios-card-interactive cursor-pointer' : 'opacity-90'
       }`}
     >
-      {/* Top: Completion toggle / Status badge + Card actions */}
-      <div className="space-y-3">
+      {/* Floating corner checkbox: never steals header width or wraps pills */}
+      {onToggleSelect && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={selected}
+          aria-label={`选择论文 ${displayTitle}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(paper.paper_id);
+          }}
+          className={`absolute -top-2 -left-2 z-10 w-5 h-5 rounded-md border shadow-xs inline-flex items-center justify-center cursor-pointer transition-all ${
+            selected
+              ? 'bg-[#D97706] border-[#D97706] text-white opacity-100 scale-100'
+              : selectionMode
+                ? 'bg-white border-[#D1D5DB] opacity-100 hover:border-[#D97706]'
+                : 'bg-white border-[#D1D5DB] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#D97706]'
+          }`}
+        >
+          {selected && <Check className="w-3 h-3 stroke-[2.8]" />}
+        </button>
+      )}
+
+      {/* Top: Exact original clean header layout */}
+      <div className="space-y-3 min-w-0">
         <div className="flex items-center justify-between gap-2">
           {isProcessing ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] text-[11px] font-medium whitespace-nowrap">
               <Loader2 className="w-3 h-3 animate-spin" />
               <span>
                 解析中 · {getStageText(liveStatus?.stage)} {procPct}%
               </span>
             </span>
           ) : isFailed ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[11px] font-medium">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[11px] font-medium whitespace-nowrap">
               <AlertCircle className="w-3 h-3" />
               <span>解析失败</span>
             </span>
           ) : (
-            <div className="inline-flex items-center gap-1.5 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={(e) => {
@@ -113,7 +184,7 @@ export function PaperCard({
                   void onToggleCompleted(paper.paper_id, !isCompleted);
                 }}
                 title={isCompleted ? '点击取消已读完标记' : '点击标记为已读完'}
-                className={`ios-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium cursor-pointer ${
+                className={`ios-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-medium whitespace-nowrap cursor-pointer ${
                   isCompleted
                     ? 'bg-[#2E9E5B]/12 border-[#2E9E5B]/35 text-[#2E9E5B]'
                     : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A] hover:border-[#D97706]/50 hover:text-[#B45309]'
@@ -127,21 +198,28 @@ export function PaperCard({
                 <span>{isCompleted ? '已读完' : '标记已读完'}</span>
               </button>
               {isLocalOnly && (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E6E4DD] text-[#78716C] text-[11px] font-medium">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F5F3EE] border border-[#E6E4DD] text-[#78716C] text-[11px] font-medium whitespace-nowrap">
                   仅阅读
+                </span>
+              )}
+              {paper.source_type === 'GROUP_IMPORT' && (
+                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[10.5px] font-medium whitespace-nowrap">
+                  <Users className="w-2.5 h-2.5" />
+                  <span>小组</span>
                 </span>
               )}
             </div>
           )}
 
           <div
-            className="flex items-center gap-1"
+            className="flex items-center gap-1 shrink-0"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => onRename(paper)}
               title="重命名论文别名"
+              aria-label="重命名论文别名"
               className="ios-press h-7.5 w-7.5 rounded-lg border border-transparent hover:border-[#E6E4DD] hover:bg-[#F5F3EE] text-[#8C959F] hover:text-[#1F2328] inline-flex items-center justify-center cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5" />
@@ -150,7 +228,8 @@ export function PaperCard({
               type="button"
               disabled={removing}
               onClick={() => setConfirmRemove((v) => !v)}
-              title="从我的书架移除论文"
+              title="从我的论文库移除论文"
+              aria-label="移除论文"
               className="ios-press h-7.5 w-7.5 rounded-lg border border-transparent hover:border-[#FECACA] hover:bg-[#FEF2F2] text-[#8C959F] hover:text-[#DC2626] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -159,10 +238,10 @@ export function PaperCard({
         </div>
 
         {/* Title & Original Title */}
-        <div>
+        <div className="min-w-0">
           <h3
             title={displayTitle}
-            className="text-[15.5px] font-semibold text-[#1F2328] leading-snug line-clamp-2"
+            className="text-[15.5px] font-semibold text-[#1F2328] leading-snug line-clamp-2 break-words [overflow-wrap:anywhere]"
           >
             {displayTitle}
           </h3>
@@ -175,6 +254,91 @@ export function PaperCard({
             </p>
           )}
         </div>
+
+        {/* Direct File-Style Folder & Tag Controls right on the card */}
+        {(onOpenFolderPopover || onOpenTagPopover) && (
+          <div
+            className="flex items-center gap-1.5 flex-wrap"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {onOpenFolderPopover && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  onOpenFolderPopover(paper, e.currentTarget.getBoundingClientRect())
+                }
+                title="移动或管理所属合集（也可拖拽到面包屑路径或左侧文件夹）"
+                className={`ios-press h-5 px-1.5 rounded-md border text-[10.5px] inline-flex items-center gap-1 max-w-[130px] cursor-pointer ${
+                  collections.length > 0
+                    ? 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A] hover:border-[#D97706]/60 hover:text-[#B45309]'
+                    : 'border-dashed border-[#D1D5DB] text-[#8C959F] hover:border-[#D97706]/60 hover:text-[#B45309] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity'
+                }`}
+              >
+                <Folder className="w-2.5 h-2.5 text-[#D97706] shrink-0" />
+                <span className="truncate">
+                  {collections.length > 0
+                    ? collections.length === 1
+                      ? collections[0].name
+                      : `${collections[0].name} +${collections.length - 1}`
+                    : '移入合集'}
+                </span>
+              </button>
+            )}
+
+            {tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag.id}
+                onClick={(e) =>
+                  onOpenTagPopover?.(paper, e.currentTarget.getBoundingClientRect())
+                }
+                title="点击管理标签，或点 × 移除"
+                className={`group/pill h-5 pl-1.5 pr-1 rounded-full text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer ${getTagPillClass(
+                  tag.color
+                )}`}
+              >
+                <span>#{tag.name}</span>
+                {onDetachTag && (
+                  <button
+                    type="button"
+                    aria-label={`移除标签 ${tag.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDetachTag(paper.paper_id, tag.id);
+                    }}
+                    className="w-3 h-3 rounded-full inline-flex items-center justify-center opacity-55 hover:opacity-100 hover:bg-black/10 cursor-pointer"
+                  >
+                    <X className="w-2 h-2" />
+                  </button>
+                )}
+              </span>
+            ))}
+            {tags.length > 3 && onOpenTagPopover && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  onOpenTagPopover(paper, e.currentTarget.getBoundingClientRect())
+                }
+                className="h-5 px-1.5 rounded-full bg-[#F5F3EE] text-[10px] font-mono text-[#57606A] hover:text-[#B45309] cursor-pointer"
+              >
+                +{tags.length - 3}
+              </button>
+            )}
+
+            {onOpenTagPopover && (
+              <button
+                type="button"
+                onClick={(e) =>
+                  onOpenTagPopover(paper, e.currentTarget.getBoundingClientRect())
+                }
+                title="添加、新建、编辑或删除标签"
+                className="ios-press h-5 px-1.5 rounded-full border border-dashed border-[#D1D5DB] text-[10px] text-[#8C959F] hover:border-[#D97706] hover:text-[#B45309] inline-flex items-center gap-0.5 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+              >
+                <Plus className="w-2.5 h-2.5" />
+                <span>标签</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Failed message or Processing progress */}
         {isFailed && errorMsg && (
@@ -200,7 +364,7 @@ export function PaperCard({
           className="p-3.5 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] space-y-2.5"
         >
           <p className="text-[11.5px] text-[#B91C1C] leading-relaxed">
-            仅从你的书架移除，不影响其他用户，重新上传同一 PDF 可秒传。
+            仅从你的论文库移除，不影响其他用户，重新上传同一 PDF 可秒传。
           </p>
           <div className="flex items-center justify-end gap-1.5">
             <button

@@ -33,4 +33,11 @@ public class UpdateAiConfigRequest {
 
     @JsonAlias("clear_mineru_token")
     private Boolean clearMineruToken;
+
+    @JsonAlias("auto_enrich_on_shelf")
+    private Boolean autoEnrichOnShelf;
+
+    @JsonAlias("active_paper_id")
+    @Size(max = 128, message = "activePaperId 长度不能超过 128")
+    private String activePaperId;
 }

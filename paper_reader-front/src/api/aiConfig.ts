@@ -20,6 +20,11 @@ export function normalizeAiConfigStatus(raw: Record<string, unknown> | AiConfigS
     return Boolean(v);
   };
 
+  const boolDefaultTrue = (snake: string, camel: string): boolean => {
+    const v = rec[snake] ?? rec[camel];
+    return typeof v === 'boolean' ? v : true;
+  };
+
   return {
     llm_configured: bool('llm_configured', 'llmConfigured'),
     provider_name: strOrNull('provider_name', 'providerName'),
@@ -30,6 +35,7 @@ export function normalizeAiConfigStatus(raw: Record<string, unknown> | AiConfigS
     mineru_token_masked: strOrNull('mineru_token_masked', 'mineruTokenMasked'),
     platform_mineru_used: num('platform_mineru_used', 'platformMineruUsed', 0),
     platform_mineru_limit: Math.max(1, num('platform_mineru_limit', 'platformMineruLimit', 3)),
+    auto_enrich_on_shelf: boolDefaultTrue('auto_enrich_on_shelf', 'autoEnrichOnShelf'),
     last_verified_at: strOrNull('last_verified_at', 'lastVerifiedAt'),
   };
 }
@@ -95,6 +101,7 @@ export async function deleteAiConfigApi(): Promise<AiConfigStatus> {
     mineru_token_masked: null,
     platform_mineru_used: 0,
     platform_mineru_limit: 3,
+    auto_enrich_on_shelf: true,
     last_verified_at: null,
   };
 }

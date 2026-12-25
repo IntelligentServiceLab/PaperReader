@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
@@ -34,6 +35,18 @@ from .common import (
 from .memory_client import InMemoryMilvusClient
 from .paper_view import ZillizPaperView
 from .vector_store import _ZillizFilteredVectorStore
+
+
+@dataclass
+class PreparedPaperIngest:
+    """锁外预构建的单篇论文入库载荷（含分块、父块、对象与已计算的向量）。"""
+
+    paper_id: str
+    mineru_dir: Path
+    documents: list[Document]
+    parents_map: dict[str, Document]
+    entries: dict[str, dict[str, Any]]
+    vectors: list[list[float]] | None
 
 
 class PaperKnowledgeBase:
@@ -257,8 +270,13 @@ class PaperKnowledgeBase:
         parents_map: dict[str, Document],
         entries: dict[str, dict[str, Any]],
         vectors: list[list[float]] | None,
+        preserve_on_upsert_error: bool = False,
     ) -> dict[str, Any]:
-        """先清旧数据再原子写入单篇论文的 Zilliz 向量点与 SQLite 元数据。
+        """写入单篇论文的 Zilliz 向量点与 SQLite 元数据。
+
+        当 `preserve_on_upsert_error=True` 且存在待写向量时，采用安全热更新顺序：
+        先按同 `child_id` 主键原地 `upsert` 覆盖 Zilliz，成功后再删除旧版本孤立差集点，
+        避免中途网络异常导致 `READY` 论文向量被提前清空。
 
         参数：
             paper_id：论文唯一标识。
@@ -267,19 +285,39 @@ class PaperKnowledgeBase:
             parents_map：按 parent_id 映射的正文父块字典。
             entries：按 object_id 映射的原始对象记录字典。
             vectors：可选的与 documents 一一对应的向量列表；为 None 时仅落盘 SQLite。
+            preserve_on_upsert_error：是否启用先 upsert 后删差集的安全热更新模式。
         """
         child_ids = [doc.metadata["child_id"] for doc in documents]
         if len(child_ids) != len(set(child_ids)):
             raise ValueError(f"论文 {paper_id!r} 中存在重复的 child_id，拒绝入库。")
 
-        # 先清旧点再写入，确保重复入库时旧版本残余子块不会滞留在 Zilliz 中。
-        self._delete_zilliz_paper_points(paper_id)
-
         vector_dim: int | None = None
         has_vectors = False
-        if vectors is not None and documents:
+        if preserve_on_upsert_error and vectors is not None and documents:
+            old_rows = self._conn.execute(
+                "SELECT child_id FROM chunks WHERE paper_id = ?",
+                (paper_id,),
+            ).fetchall()
+            old_child_ids = {str(row["child_id"]) for row in old_rows}
+
+            # 安全热更新：先按同主键原地 upsert 覆盖；若此处抛错，旧向量与 SQLite 均完好无损。
             vector_dim = self._upsert_points(paper_id, documents, vectors)
             has_vectors = True
+
+            orphan_child_ids = sorted(old_child_ids - set(child_ids))
+            if orphan_child_ids and self._collection_exists():
+                orphan_point_ids = [point_id_for_child(cid) for cid in orphan_child_ids]
+                for start in range(0, len(orphan_point_ids), _UPSERT_BATCH_SIZE):
+                    self._client.delete(
+                        collection_name=self.collection_name,
+                        ids=orphan_point_ids[start : start + _UPSERT_BATCH_SIZE],
+                    )
+        else:
+            # 无向量或全新论文入库走原有先清后写路径，避免历史残留点滞留。
+            self._delete_zilliz_paper_points(paper_id)
+            if vectors is not None and documents:
+                vector_dim = self._upsert_points(paper_id, documents, vectors)
+                has_vectors = True
 
         updated_at = _utc_now()
         with self._conn:
@@ -346,20 +384,20 @@ class PaperKnowledgeBase:
 
         return self.get_paper(paper_id)
 
-    def ingest_paper(
+    def prepare_ingest(
         self,
         paper_id: str,
         mineru_dir: Path | str,
         *,
         embeddings: Embeddings | None = None,
         enriched_summaries: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        """从 MinerU 目录构建父子块与对象索引并幂等写入 SQLite 与 Zilliz。
+    ) -> PreparedPaperIngest:
+        """锁外预构建单篇论文的父子块、对象记录与文本向量（不访问 SQLite 与 Zilliz）。
 
         参数：
-            paper_id：论文唯一标识；若已存在则会先清空旧记录再重新写入。
+            paper_id：论文唯一标识。
             mineru_dir：已解包的 MinerU 结果目录路径。
-            embeddings：可选文本向量实现；传入时计算向量并写入 Zilliz，省略时仅写 SQLite。
+            embeddings：可选文本向量实现；传入时在锁外完成远程 Embedding 计算。
             enriched_summaries：可选按 source_block_id 映射的对象语义摘要字典。
         """
         clean_id = paper_id.strip()
@@ -388,13 +426,64 @@ class PaperKnowledgeBase:
         if embeddings is not None and documents:
             vectors = embeddings.embed_documents([doc.page_content for doc in documents])
 
-        return self._write_paper_records(
+        return PreparedPaperIngest(
             paper_id=clean_id,
             mineru_dir=mineru_path,
             documents=documents,
             parents_map=parents_map,
             entries=entries,
             vectors=vectors,
+        )
+
+    def commit_ingest(
+        self,
+        prepared: PreparedPaperIngest,
+        *,
+        preserve_on_upsert_error: bool = False,
+    ) -> dict[str, Any]:
+        """将 `prepare_ingest` 预构建的论文载荷提交至 Zilliz 与 SQLite（调用方应短持锁）。
+
+        参数：
+            prepared：`prepare_ingest` 返回的预构建载荷。
+            preserve_on_upsert_error：为 True 时启用先原地 upsert 覆盖、成功后再删孤立差集点的安全热更新顺序。
+        """
+        return self._write_paper_records(
+            paper_id=prepared.paper_id,
+            mineru_dir=prepared.mineru_dir,
+            documents=prepared.documents,
+            parents_map=prepared.parents_map,
+            entries=prepared.entries,
+            vectors=prepared.vectors,
+            preserve_on_upsert_error=preserve_on_upsert_error,
+        )
+
+    def ingest_paper(
+        self,
+        paper_id: str,
+        mineru_dir: Path | str,
+        *,
+        embeddings: Embeddings | None = None,
+        enriched_summaries: dict[str, str] | None = None,
+        preserve_on_upsert_error: bool = False,
+    ) -> dict[str, Any]:
+        """从 MinerU 目录构建父子块与对象索引并幂等写入 SQLite 与 Zilliz。
+
+        参数：
+            paper_id：论文唯一标识；若已存在则会更新写入。
+            mineru_dir：已解包的 MinerU 结果目录路径。
+            embeddings：可选文本向量实现；传入时计算向量并写入 Zilliz，省略时仅写 SQLite。
+            enriched_summaries：可选按 source_block_id 映射的对象语义摘要字典。
+            preserve_on_upsert_error：为 True 时启用先原地 upsert 后删差集的安全热更新顺序。
+        """
+        prepared = self.prepare_ingest(
+            paper_id,
+            mineru_dir,
+            embeddings=embeddings,
+            enriched_summaries=enriched_summaries,
+        )
+        return self.commit_ingest(
+            prepared,
+            preserve_on_upsert_error=preserve_on_upsert_error,
         )
 
     def import_from_index_dir(

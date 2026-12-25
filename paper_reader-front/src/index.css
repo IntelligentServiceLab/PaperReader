@@ -1579,6 +1579,155 @@
   contain-intrinsic-size: auto 900px;
 }
 
+/* 论文库高密度表格行：启用原生离屏虚拟化，50~500 篇流畅 60fps 滚动 */
+.paper-table-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+/* 底部悬浮毛玻璃批量操作条 */
+.ios-bulk-bar {
+  background-color: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(28, 25, 23, 0.14), 0 2px 8px rgba(28, 25, 23, 0.06);
+}
+
+:root[data-theme="sepia"] .ios-bulk-bar {
+  background-color: rgba(252, 247, 234, 0.92);
+}
+
+:root[data-theme="night"] .ios-bulk-bar {
+  background-color: rgba(20, 28, 30, 0.90);
+  border-color: rgba(216, 203, 184, 0.22);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 卡片/列表直接弹出的标签、合集与右键菜单浮层（三套主题高可读性） */
+.ios-floating-menu {
+  background-color: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 18px 42px rgba(28, 25, 23, 0.16), 0 2px 8px rgba(28, 25, 23, 0.06);
+}
+
+:root[data-theme="sepia"] .ios-floating-menu {
+  background-color: rgba(252, 247, 234, 0.98);
+}
+
+:root[data-theme="night"] .ios-floating-menu {
+  background-color: rgba(20, 28, 30, 0.96);
+  border-color: rgba(216, 203, 184, 0.24);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 论文库左侧导航栏（同层滑入动画，不挤压主区 3 列卡片） */
+.library-sidebar-surface {
+  background-color: var(--bg-paper);
+  border-color: var(--border-subtle);
+}
+
+:root[data-theme="night"] .library-sidebar-surface {
+  background-color: #161B1D;
+  border-color: rgba(216, 203, 184, 0.14);
+}
+
+/* 论文库 6 色柔和标签胶囊（浅色 / 护眼 / 夜间自适应） */
+.tag-pill-amber {
+  background-color: #FEF3C7;
+  border: 1px solid #FDE68A;
+  color: #B45309;
+}
+.tag-pill-blue {
+  background-color: #DBEAFE;
+  border: 1px solid #BFDBFE;
+  color: #1D4ED8;
+}
+.tag-pill-green {
+  background-color: #D1FAE5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+}
+.tag-pill-purple {
+  background-color: #EDE9FE;
+  border: 1px solid #DDD6FE;
+  color: #6D28D9;
+}
+.tag-pill-rose {
+  background-color: #FFE4E6;
+  border: 1px solid #FECDD3;
+  color: #BE123C;
+}
+.tag-pill-slate {
+  background-color: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  color: #475569;
+}
+
+:root[data-theme="sepia"] .tag-pill-amber {
+  background-color: #F6E7C5;
+  border-color: #E6CC94;
+  color: #92400E;
+}
+:root[data-theme="sepia"] .tag-pill-blue {
+  background-color: #E2EBF6;
+  border-color: #C2D4EA;
+  color: #234E9E;
+}
+:root[data-theme="sepia"] .tag-pill-green {
+  background-color: #DCEFD5;
+  border-color: #B7D9A8;
+  color: #2F6B3A;
+}
+:root[data-theme="sepia"] .tag-pill-purple {
+  background-color: #EBE4F3;
+  border-color: #D1C4E2;
+  color: #5B3C91;
+}
+:root[data-theme="sepia"] .tag-pill-rose {
+  background-color: #F6E2E0;
+  border-color: #E3BEB9;
+  color: #9C2E39;
+}
+:root[data-theme="sepia"] .tag-pill-slate {
+  background-color: #EAE3D5;
+  border-color: #CEC3AD;
+  color: #524A3E;
+}
+
+:root[data-theme="night"] .tag-pill-amber {
+  background-color: rgba(217, 154, 106, 0.16);
+  border-color: rgba(217, 154, 106, 0.36);
+  color: #F5D6B5;
+}
+:root[data-theme="night"] .tag-pill-blue {
+  background-color: rgba(96, 165, 250, 0.15);
+  border-color: rgba(96, 165, 250, 0.35);
+  color: #BFDBFE;
+}
+:root[data-theme="night"] .tag-pill-green {
+  background-color: rgba(110, 231, 183, 0.14);
+  border-color: rgba(110, 231, 183, 0.32);
+  color: #A7F3D0;
+}
+:root[data-theme="night"] .tag-pill-purple {
+  background-color: rgba(196, 181, 253, 0.15);
+  border-color: rgba(196, 181, 253, 0.34);
+  color: #DDD6FE;
+}
+:root[data-theme="night"] .tag-pill-rose {
+  background-color: rgba(251, 113, 133, 0.15);
+  border-color: rgba(251, 113, 133, 0.34);
+  color: #FECDD3;
+}
+:root[data-theme="night"] .tag-pill-slate {
+  background-color: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.34);
+  color: #CBD5E1;
+}
+
 /* Translated HTML tables rendered via DOMPurify inside PaperTranslationPane */
 .translation-table-wrap {
   width: 100%;

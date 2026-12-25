@@ -65,18 +65,42 @@ public class PythonAiClient {
     }
 
     public PythonIngestResponse ingestPaper(String paperId, String pdfPath, DecryptedLlmConfig llmConfig) {
+        return ingestPaper(paperId, pdfPath, null, false, llmConfig);
+    }
+
+    public PythonIngestResponse ingestPaper(String paperId,
+                                            String pdfPath,
+                                            String mineruDir,
+                                            boolean runEnrich,
+                                            DecryptedLlmConfig llmConfig) {
         Map<String, Object> body = new HashMap<>();
         body.put("paper_id", paperId);
-        body.put("pdf_path", pdfPath);
-        body.put("run_enrich", true);
+        if (StringUtils.hasText(pdfPath)) {
+            body.put("pdf_path", pdfPath);
+        }
+        if (StringUtils.hasText(mineruDir)) {
+            body.put("mineru_dir", mineruDir.trim());
+        }
+        body.put("run_enrich", runEnrich);
         body.put("use_vector", true);
+        boolean includeMineruToken = !StringUtils.hasText(mineruDir);
         return executeMono(
                 pythonWebClient.post()
                         .uri("/api/papers/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.APPLICATION_JSON)
-                        .headers(headers -> applyByokHeaders(headers, llmConfig, true))
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, includeMineruToken))
                         .bodyValue(body)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, PythonIngestResponse.class))
+        );
+    }
+
+    public PythonIngestResponse retryEnrichPaper(String paperId, DecryptedLlmConfig llmConfig) {
+        return executeMono(
+                pythonWebClient.post()
+                        .uri("/api/papers/{paperId}/enrich", paperId)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, false))
                         .exchangeToMono(resp -> handleJsonResponse(resp, PythonIngestResponse.class))
         );
     }

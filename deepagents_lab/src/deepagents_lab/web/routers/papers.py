@@ -17,7 +17,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from openai import OpenAI
 
 from ...mineru import MinerUDocument
-from ...object_enrich import _resolve_vlm_config, enrich_objects, load_enrichment_cache, make_vlm_summarizer
+from ...object_enrich import (
+    _resolve_vlm_config,
+    count_pending_enrich_objects,
+    enrich_objects,
+    load_enrichment_cache,
+    make_vlm_summarizer,
+    quarantine_corrupt_cache,
+)
 from ..context import AppContext
 from ..schemas import IngestRequest
 from ..security import extract_user_llm_config, extract_user_mineru_token
@@ -220,14 +227,37 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
         cleanup_redundant_mineru_files(mineru_out, zip_path)
         return mineru_out
 
+    def _safe_load_cache(cache_path: Path) -> dict[str, str] | None:
+        """安全读取增强缓存；若 JSON 损坏则隔离重命名并返回 None，绝不阻断主流程。"""
+        if not cache_path.is_file():
+            return None
+        try:
+            return load_enrichment_cache(cache_path)
+        except Exception:
+            quarantine_corrupt_cache(cache_path)
+            return None
+
+    def _format_ingest_error(exc: Exception) -> str:
+        """将主链路致命异常转为脱敏中文错误说明，避免暴露密钥、URL 或内部堆栈。"""
+        if isinstance(exc, FileNotFoundError):
+            return "未找到待解析的 PDF 文件或 MinerU 解析目录。"
+        if isinstance(exc, TimeoutError):
+            return "PDF 解析或向量入库超时，请稍后重试。"
+        if isinstance(exc, ValueError):
+            raw = str(exc).strip()
+            if raw and "http://" not in raw.lower() and "https://" not in raw.lower() and "sk-" not in raw.lower():
+                return raw[:200]
+            return "解析参数或文件格式无效，请检查后重试。"
+        return f"PDF 解析或入库失败（{type(exc).__name__}），请稍后重试。"
+
     def _default_enrich_paper(
         document: MinerUDocument,
         cache_path: Path,
         *,
         on_progress: Callable[[int, int], None] | None = None,
         llm_config: tuple[str, str, str] | None = None,
-    ) -> dict[str, str]:
-        """使用透传配置或 `.env` 中配置的 VLM 并发为图、表、公式生成语义增强缓存。
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """使用透传配置或 `.env` 中配置的 VLM 并发为图、表、公式生成语义增强缓存（best-effort 熔断保护）。
 
         参数：
             document：已解包的单篇 MinerU 文档对象。
@@ -238,15 +268,24 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
         api_key, base_url, model = (
             llm_config if llm_config is not None else _resolve_vlm_config(ctx.env_file)
         )
-        with OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0) as client:
+        if cache_path.is_file():
+            try:
+                load_enrichment_cache(cache_path)
+            except Exception:
+                quarantine_corrupt_cache(cache_path)
+        outcome: dict[str, Any] = {}
+        with OpenAI(api_key=api_key, base_url=base_url, timeout=45.0, max_retries=0) as client:
             summarizer = make_vlm_summarizer(client, model)
-            return enrich_objects(
+            summaries = enrich_objects(
                 document,
                 cache_path,
                 summarizer,
-                max_workers=4,
+                max_workers=3,
                 on_progress=on_progress,
+                best_effort=True,
+                outcome_out=outcome,
             )
+            return summaries, outcome
 
     def _run_ingest_job(
         *,
@@ -258,8 +297,10 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
         use_vec: bool,
         user_llm: tuple[str, str, str] | None = None,
         user_mineru_token: str | None = None,
+        skip_reindex_if_no_new_enrich: bool = False,
+        preserve_on_upsert_error: bool = False,
     ) -> None:
-        """在后台线程按阶段推进 PDF 解析、对象增强与 Zilliz 向量入库。"""
+        """在后台线程按阶段推进 PDF 解析、可选对象增强与锁外分块+Zilliz 安全入库。"""
         try:
             resolved_mineru = mineru_dir
             if resolved_mineru is None:
@@ -280,40 +321,117 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             doc = MinerUDocument(resolved_mineru)
             cache_path = resolved_mineru / "enrichment_cache.json"
             enriched_summaries: dict[str, str] | None = None
+            outcome: dict[str, Any] = {
+                "total": 0,
+                "cached": 0,
+                "newly_enriched": 0,
+                "skipped": 0,
+                "aborted": False,
+                "abort_reason_code": None,
+                "warning": None,
+            }
+
             if run_enrich:
                 _update_job(job_id, status="running", stage="enriching", progress=55)
-                if ctx.enrich_paper is not None:
-                    enriched_summaries = ctx.enrich_paper(doc, cache_path)
-                else:
-                    def _on_enrich_progress(done: int, total: int) -> None:
-                        """按已完成对象占比将进度平滑映射至 55%–79% 区间。
+                try:
+                    if ctx.enrich_paper is not None:
+                        raw_enrich_result = ctx.enrich_paper(doc, cache_path)
+                        if (
+                            isinstance(raw_enrich_result, tuple)
+                            and len(raw_enrich_result) == 2
+                            and isinstance(raw_enrich_result[0], dict)
+                            and isinstance(raw_enrich_result[1], dict)
+                        ):
+                            enriched_summaries, outcome = raw_enrich_result
+                        else:
+                            enriched_summaries = raw_enrich_result
+                            remaining = count_pending_enrich_objects(doc, enriched_summaries)
+                            outcome = {
+                                "total": len(enriched_summaries or {}) + remaining,
+                                "cached": 0,
+                                "newly_enriched": len(enriched_summaries or {}),
+                                "skipped": remaining,
+                                "aborted": False,
+                                "abort_reason_code": None,
+                                "warning": (
+                                    f"部分图表语义增强暂未完成（待补齐 {remaining} 项），正文问答不受影响。"
+                                    if remaining > 0
+                                    else None
+                                ),
+                            }
+                    else:
+                        def _on_enrich_progress(done: int, total: int) -> None:
+                            """按已完成对象占比将进度平滑映射至 55%–79% 区间。
 
-                        参数：
-                            done：已完成（含缓存命中）的对象数量。
-                            total：本篇论文待增强的对象总数。
-                        """
-                        ratio = (done / total) if total > 0 else 1.0
-                        pct = min(79, 55 + int(ratio * 24))
-                        _update_job(job_id, status="running", stage="enriching", progress=pct)
+                            参数：
+                                done：已完成（含缓存命中）的对象数量。
+                                total：本篇论文待增强的对象总数。
+                            """
+                            ratio = (done / total) if total > 0 else 1.0
+                            pct = min(79, 55 + int(ratio * 24))
+                            _update_job(job_id, status="running", stage="enriching", progress=pct)
 
-                    enriched_summaries = _default_enrich_paper(
-                        doc,
-                        cache_path,
-                        on_progress=_on_enrich_progress,
-                        llm_config=user_llm,
-                    )
-            elif cache_path.is_file():
-                enriched_summaries = load_enrichment_cache(cache_path)
+                        enriched_summaries, outcome = _default_enrich_paper(
+                            doc,
+                            cache_path,
+                            on_progress=_on_enrich_progress,
+                            llm_config=user_llm,
+                        )
+                except Exception:
+                    # 视觉增强阶段任何未预期异常均软降级，绝不影响主入库或 READY 状态。
+                    enriched_summaries = _safe_load_cache(cache_path)
+                    remaining = count_pending_enrich_objects(doc, enriched_summaries)
+                    outcome = {
+                        "total": len(enriched_summaries or {}) + remaining,
+                        "cached": len(enriched_summaries or {}),
+                        "newly_enriched": 0,
+                        "skipped": remaining,
+                        "aborted": True,
+                        "abort_reason_code": "unexpected_error",
+                        "warning": "图表语义增强暂未完成，正文问答不受影响，后续阅读时将自动补齐。",
+                    }
+            else:
+                enriched_summaries = _safe_load_cache(cache_path)
+
+            pending_enrich_count = count_pending_enrich_objects(doc, enriched_summaries)
+            should_skip_reindex = (
+                run_enrich
+                and skip_reindex_if_no_new_enrich
+                and int(outcome.get("newly_enriched") or 0) == 0
+                and (int(outcome.get("skipped") or 0) > 0 or bool(outcome.get("aborted")))
+            )
+            if should_skip_reindex:
+                _update_job(
+                    job_id,
+                    status="completed",
+                    stage="completed",
+                    progress=100,
+                    mineru_dir=str(resolved_mineru),
+                    error=None,
+                    warning=outcome.get("warning"),
+                    abort_reason_code=outcome.get("abort_reason_code"),
+                    pending_enrich_count=pending_enrich_count,
+                )
+                return
 
             _update_job(job_id, status="running", stage="indexing", progress=80)
             with ctx.lock:
                 kb_inst = ctx.get_kb()
                 emb = ctx.embeddings if use_vec else None
-                kb_inst.ingest_paper(
-                    paper_id,
-                    resolved_mineru,
-                    embeddings=emb,
-                    enriched_summaries=enriched_summaries,
+
+            # 阶段 1（锁外）：分块 + 远程 Embedding，不阻塞其他并发读请求。
+            prepared = kb_inst.prepare_ingest(
+                paper_id,
+                resolved_mineru,
+                embeddings=emb,
+                enriched_summaries=enriched_summaries,
+            )
+
+            # 阶段 2（短持锁）：Zilliz 安全写入（先 upsert 后删差集）+ SQLite 落盘 + 清缓存。
+            with ctx.lock:
+                kb_inst.commit_ingest(
+                    prepared,
+                    preserve_on_upsert_error=preserve_on_upsert_error or run_enrich,
                 )
                 ctx.documents.pop(paper_id, None)
                 ctx.views.pop(paper_id, None)
@@ -325,14 +443,21 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                 progress=100,
                 mineru_dir=str(resolved_mineru),
                 error=None,
+                warning=outcome.get("warning") if run_enrich else None,
+                abort_reason_code=outcome.get("abort_reason_code") if run_enrich else None,
+                pending_enrich_count=pending_enrich_count,
             )
         except Exception as exc:
             _update_job(
                 job_id,
                 status="failed",
                 stage="failed",
-                error=type(exc).__name__,
+                error=_format_ingest_error(exc),
             )
+        finally:
+            with ctx.lock:
+                if ctx.active_paper_jobs.get(paper_id) == job_id:
+                    ctx.active_paper_jobs.pop(paper_id, None)
 
     @router.get("/api/papers")
     def list_papers() -> dict[str, Any]:
@@ -382,13 +507,29 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(status_code=400, detail="pdf_path 必须是存在的本地 .pdf 文件。")
             resolved_pdf = candidate
 
-        job_id = f"job_{uuid.uuid4().hex[:12]}"
         with ctx.lock:
-            ctx.get_store().create_ingest_job(
+            store_inst = ctx.get_store()
+            active_job_id = ctx.active_paper_jobs.get(paper_id)
+            if active_job_id:
+                existing_job = store_inst.get_ingest_job(active_job_id)
+                if existing_job is not None and existing_job["status"] in ("queued", "running"):
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "job_id": active_job_id,
+                            "paper_id": paper_id,
+                            "status": existing_job["status"],
+                        },
+                    )
+                ctx.active_paper_jobs.pop(paper_id, None)
+
+            job_id = f"job_{uuid.uuid4().hex[:12]}"
+            store_inst.create_ingest_job(
                 job_id,
                 paper_id,
                 mineru_dir=str(resolved_mineru) if resolved_mineru is not None else None,
             )
+            ctx.active_paper_jobs[paper_id] = job_id
 
         threading.Thread(
             target=_run_ingest_job,
@@ -401,12 +542,78 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                 "use_vec": bool(req.use_vector),
                 "user_llm": user_llm,
                 "user_mineru_token": user_mineru_token,
+                "preserve_on_upsert_error": resolved_mineru is not None,
             },
             daemon=True,
         ).start()
         return JSONResponse(
             status_code=202,
             content={"job_id": job_id, "paper_id": paper_id, "status": "queued"},
+        )
+
+    @router.post("/api/papers/{paper_id}/enrich", status_code=202)
+    def enrich_paper_async(paper_id: str, request: Request) -> JSONResponse:
+        """为已入库论文发起零 MinerU 扣费的后台图表语义增强与索引热更新（单飞幂等）。"""
+        user_llm = (
+            ctx.require_user_llm(request)
+            if ctx.enrich_paper is None
+            else extract_user_llm_config(request)
+        )
+        cleaned_paper_id = (paper_id or "").strip()
+        if not cleaned_paper_id:
+            raise HTTPException(status_code=400, detail="paper_id 不能为空。")
+
+        with ctx.lock:
+            paper = ctx.get_paper_record(cleaned_paper_id)
+            raw_mineru = str(paper.get("mineru_dir") or "").strip()
+            if not raw_mineru:
+                raise HTTPException(status_code=404, detail="论文缺少 MinerU 解析目录，无法执行视觉增强。")
+            resolved_mineru = Path(raw_mineru).resolve()
+            if not resolved_mineru.is_dir():
+                raise HTTPException(status_code=404, detail="论文 MinerU 目录不存在，无法执行视觉增强。")
+
+            store_inst = ctx.get_store()
+            active_job_id = ctx.active_paper_jobs.get(cleaned_paper_id)
+            if active_job_id:
+                existing_job = store_inst.get_ingest_job(active_job_id)
+                if existing_job is not None and existing_job["status"] in ("queued", "running"):
+                    return JSONResponse(
+                        status_code=202,
+                        content={
+                            "job_id": active_job_id,
+                            "paper_id": cleaned_paper_id,
+                            "status": existing_job["status"],
+                        },
+                    )
+                ctx.active_paper_jobs.pop(cleaned_paper_id, None)
+
+            job_id = f"job_{uuid.uuid4().hex[:12]}"
+            store_inst.create_ingest_job(
+                job_id,
+                cleaned_paper_id,
+                mineru_dir=str(resolved_mineru),
+            )
+            ctx.active_paper_jobs[cleaned_paper_id] = job_id
+
+        threading.Thread(
+            target=_run_ingest_job,
+            kwargs={
+                "job_id": job_id,
+                "paper_id": cleaned_paper_id,
+                "pdf_path": None,
+                "mineru_dir": resolved_mineru,
+                "run_enrich": True,
+                "use_vec": True,
+                "user_llm": user_llm,
+                "user_mineru_token": None,
+                "skip_reindex_if_no_new_enrich": True,
+                "preserve_on_upsert_error": True,
+            },
+            daemon=True,
+        ).start()
+        return JSONResponse(
+            status_code=202,
+            content={"job_id": job_id, "paper_id": cleaned_paper_id, "status": "queued"},
         )
 
     @router.get("/api/jobs/{job_id}")

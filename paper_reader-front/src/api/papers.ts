@@ -10,6 +10,7 @@ import type {
   PaperStatusResponse,
   PaperUploadResponse,
   PdfHighlightItem,
+  ReadingStatus,
   ThreadItem,
   TocItem,
   UpdateAnnotationRequest,
@@ -47,6 +48,19 @@ export async function togglePaperCompletedApi(
     method: 'PATCH',
     body: JSON.stringify({ is_completed: isCompleted }),
   });
+}
+
+export async function updatePaperReadingStatusApi(
+  paperId: string,
+  readingStatus: ReadingStatus
+): Promise<PaperItem> {
+  return apiJson<PaperItem>(
+    `/api/v1/papers/${encodeURIComponent(paperId)}/reading-status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ reading_status: readingStatus }),
+    }
+  );
 }
 
 export async function fetchHighlightsApi(paperId: string): Promise<PdfHighlightItem[]> {
