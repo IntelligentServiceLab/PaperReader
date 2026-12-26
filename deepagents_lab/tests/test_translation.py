@@ -916,6 +916,79 @@ class TranslationTests(unittest.TestCase):
                 self.assertEqual(len(p1_blocks[1]["source_regions"]), 3)
                 self.assertEqual(p1_blocks[1]["source_regions"][2]["pdf_page"], 2)
 
+    def test_source_regions_implicit_cross_page_mid_page_and_single_column(self) -> None:
+        """验证次页顶部被图表挤到中下半页（y0=690/806）及单栏跨页续段的隐式跨页切分。"""
+        with TempDir(prefix="translation-regions-mid-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "paragraph",
+                        "bbox": [510, 880, 930, 940],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Two-col right bottom to next page mid."}]},
+                    },
+                    {
+                        "type": "paragraph",
+                        "bbox": [80, 740, 920, 840],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Single-col bottom to next page top."}]},
+                    },
+                ],
+                [],
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "page_idx": 0,
+                        "para_blocks": [
+                            {
+                                "type": "text",
+                                "bbox": [510, 880, 930, 940],
+                                "lines": [
+                                    {"bbox": [513, 926, 930, 938]},
+                                    # 次页顶部有大图，续行从 y0=690 开始
+                                    {"bbox": [61, 690, 484, 702]},
+                                ],
+                            },
+                            {
+                                "type": "text",
+                                "bbox": [80, 740, 920, 840],
+                                "lines": [
+                                    {"bbox": [85, 760, 915, 780]},
+                                    {"bbox": [85, 810, 915, 830]},
+                                    # 单栏续段跨越下一页几乎整页
+                                    {"bbox": [85, 160, 915, 180]},
+                                    {"bbox": [85, 820, 915, 840]},
+                                ],
+                            },
+                        ],
+                    },
+                    {"page_size": [1000, 1000], "page_idx": 1, "para_blocks": []},
+                ]
+            }
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            (paper_dir / "layout.json").write_text(
+                json.dumps(layout, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(
+                doc.blocks[0]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [513, 926, 930, 938]},
+                    {"pdf_page": 2, "bbox": [61, 690, 484, 702]},
+                ],
+            )
+            self.assertEqual(
+                doc.blocks[1]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [85, 760, 915, 830]},
+                    {"pdf_page": 2, "bbox": [85, 160, 915, 840]},
+                ],
+            )
+
     def test_legacy_sqlite_migrates_source_regions_column_and_backfills(self) -> None:
         """验证无 source_regions_json 列的老库自动执行 ALTER TABLE 并无损回填多框坐标。"""
         with TempDir(prefix="translation-migrate-") as tmp:
@@ -1026,6 +1099,234 @@ class TranslationTests(unittest.TestCase):
                         {"pdf_page": 1, "bbox": [510, 80, 920, 210]},
                     ],
                 )
+
+    def test_cross_page_table_merges_multi_page_continuation_regions(self) -> None:
+        """验证跨页表格（含 4 页链式续表与页边块）将空壳续表 bbox 合并至起始表且不破坏 block_id。"""
+        with TempDir(prefix="translation-table-xpage-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "table",
+                        "bbox": [139, 671, 855, 904],
+                        "content": {
+                            "table_caption": [{"type": "text", "content": "Table 1 Overview"}],
+                            "table_footnote": [],
+                            "html": "<table><tr><td>A</td><td>B</td></tr></table>",
+                            "image_source": {"path": "images/t1.jpg"},
+                        },
+                    },
+                    {"type": "page_aside_text", "bbox": [6, 54, 35, 904], "content": {}},
+                    {"type": "page_number", "bbox": [900, 950, 950, 980], "content": {}},
+                ],
+                [
+                    {
+                        "type": "table",
+                        "bbox": [139, 80, 857, 891],
+                        "content": {"table_caption": [], "table_footnote": [], "html": "", "image_source": {"path": "images/"}},
+                    },
+                    {"type": "page_header", "bbox": [80, 20, 900, 50], "content": {}},
+                ],
+                [
+                    {
+                        "type": "table",
+                        "bbox": [139, 80, 855, 181],
+                        "content": {"table_caption": [], "table_footnote": [], "html": "", "image_source": {"path": "images/"}},
+                    },
+                    {
+                        "type": "paragraph",
+                        "bbox": [139, 240, 855, 320],
+                        "content": {"paragraph_content": [{"type": "text", "content": "Body paragraph after table."}]},
+                    },
+                ],
+                [
+                    # 被正文隔开的空壳表块绝不应错误并入 Table 1
+                    {
+                        "type": "table",
+                        "bbox": [139, 80, 855, 220],
+                        "content": {"table_caption": [], "table_footnote": [], "html": "", "image_source": {"path": "images/"}},
+                    }
+                ],
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {
+                                "type": "table",
+                                "bbox": [139, 671, 855, 904],
+                                "blocks": [{"type": "table_body", "bbox": [139, 671, 855, 904], "lines": [{"bbox": [139, 671, 855, 904]}]}],
+                            }
+                        ],
+                    },
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {
+                                "type": "table",
+                                "bbox": [139, 80, 857, 891],
+                                "blocks": [{"type": "table_body", "bbox": [139, 80, 857, 891], "lines": [], "lines_deleted": True}],
+                            }
+                        ],
+                    },
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {
+                                "type": "table",
+                                "bbox": [139, 80, 855, 181],
+                                "blocks": [{"type": "table_body", "bbox": [139, 80, 855, 181], "lines": [], "lines_deleted": True}],
+                            }
+                        ],
+                    },
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {
+                                "type": "table",
+                                "bbox": [139, 80, 855, 220],
+                                "blocks": [{"type": "table_body", "bbox": [139, 80, 855, 220], "lines": [], "lines_deleted": True}],
+                            }
+                        ],
+                    },
+                ]
+            }
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            (paper_dir / "layout.json").write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
+
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(len(doc.blocks), 8)  # 不删除空壳块，避免 block_id 漂移
+            self.assertEqual(
+                doc.blocks[0]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [139, 671, 855, 904]},
+                    {"pdf_page": 2, "bbox": [139, 80, 857, 891]},
+                    {"pdf_page": 3, "bbox": [139, 80, 855, 181]},
+                ],
+            )
+            # 缺少 layout.json 时仍可按结构相邻性回退合并
+            (paper_dir / "layout.json").unlink()
+            doc_no_layout = MinerUDocument(paper_dir)
+            self.assertEqual(
+                doc_no_layout.blocks[0]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [139, 671, 855, 904]},
+                    {"pdf_page": 2, "bbox": [139, 80, 857, 891]},
+                    {"pdf_page": 3, "bbox": [139, 80, 855, 181]},
+                ],
+            )
+
+    def test_cross_page_table_respects_layout_deleted_flag(self) -> None:
+        """验证存在 layout.json 但续页表体未标 lines_deleted=True 时不误合并独立表格。"""
+        with TempDir(prefix="translation-table-nodelete-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "table",
+                        "bbox": [100, 700, 900, 900],
+                        "content": {"table_caption": [{"type": "text", "content": "Table 1"}], "html": "<table><tr><td>1</td></tr></table>"},
+                    }
+                ],
+                [
+                    {
+                        "type": "table",
+                        "bbox": [100, 80, 900, 260],
+                        "content": {"table_caption": [], "table_footnote": [], "html": ""},
+                    }
+                ],
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {"type": "table", "bbox": [100, 700, 900, 900], "blocks": [{"type": "table_body", "bbox": [100, 700, 900, 900], "lines": [{"bbox": [100, 700, 900, 900]}]}]}
+                        ],
+                    },
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {"type": "table", "bbox": [100, 80, 900, 260], "blocks": [{"type": "table_body", "bbox": [100, 80, 900, 260], "lines": [{"bbox": [100, 80, 900, 260]}]}]}
+                        ],
+                    },
+                ]
+            }
+            (paper_dir / "sample_content_list_v2.json").write_text(json.dumps(pages), encoding="utf-8")
+            (paper_dir / "layout.json").write_text(json.dumps(layout), encoding="utf-8")
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(
+                doc.blocks[0]["source_regions"],
+                [{"pdf_page": 1, "bbox": [100, 700, 900, 900]}],
+            )
+
+    def test_source_regions_algorithm_nested_code_sub_type(self) -> None:
+        """验证 MinerU layout.json 中 type=code + sub_type=algorithm 嵌套 code_body 的跨栏/跨页切分。"""
+        with TempDir(prefix="translation-algo-layout-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "algorithm",
+                        "bbox": [60, 620, 490, 920],
+                        "content": {
+                            "algorithm_caption": [{"type": "text", "content": "Algorithm 1 Demo"}],
+                            "algorithm_content": [{"type": "text", "content": "1. Init\n2. Loop"}],
+                        },
+                    }
+                ],
+                [],
+            ]
+            layout = {
+                "pdf_info": [
+                    {
+                        "page_size": [1000, 1000],
+                        "para_blocks": [
+                            {
+                                "type": "code",
+                                "sub_type": "algorithm",
+                                "bbox": [60, 620, 490, 920],
+                                "blocks": [
+                                    {
+                                        "type": "code_body",
+                                        "bbox": [60, 620, 490, 920],
+                                        "lines": [
+                                            {"bbox": [65, 625, 485, 915]},
+                                            {"bbox": [510, 80, 920, 260]},
+                                        ],
+                                    },
+                                    {
+                                        "type": "code_caption",
+                                        "bbox": [65, 595, 300, 615],
+                                        "lines": [{"bbox": [65, 595, 300, 615]}],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {"page_size": [1000, 1000], "para_blocks": []},
+                ]
+            }
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            (paper_dir / "layout.json").write_text(json.dumps(layout, ensure_ascii=False), encoding="utf-8")
+
+            doc = MinerUDocument(paper_dir)
+            self.assertEqual(doc.blocks[0]["type"], "algorithm")
+            self.assertEqual(
+                doc.blocks[0]["source_regions"],
+                [
+                    {"pdf_page": 1, "bbox": [65, 625, 485, 915]},
+                    {"pdf_page": 1, "bbox": [510, 80, 920, 260]},
+                ],
+            )
 
 
 if __name__ == "__main__":

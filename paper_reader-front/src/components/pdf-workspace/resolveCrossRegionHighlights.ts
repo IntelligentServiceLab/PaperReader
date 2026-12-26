@@ -15,9 +15,9 @@ const MULTI_SPACE_RE = /\s+/g;
 
 const BBOX_PAD = 12;
 const MIN_SOURCE_LENGTH = 120;
-const COVERAGE_SHORT_CIRCUIT = 0.75;
+const COVERAGE_SHORT_CIRCUIT = 0.94;
 const MIN_REMAINING_LENGTH = 25;
-const MIN_OVERLAP_CONFIDENCE = 0.6;
+const MIN_OVERLAP_CONFIDENCE = 0.55;
 
 /** 将原始文本规整为用于几何覆盖率与头尾锚点匹配的小写紧凑串（兼容中英文）。 */
 function normalizeText(raw: string): string {
@@ -107,6 +107,9 @@ async function extractNormalizedItems(
     if (!norm) continue;
 
     const tx = rawItem.transform;
+    // 跳过斜排旋转水印（如 "For Peer Review Only" / "DRAFT"），避免插进正文锚点流
+    const horizMag = Math.hypot(tx[0], tx[1]);
+    if (horizMag > 0 && Math.abs(tx[1]) > horizMag * 0.25) continue;
     const pdfX = tx[4];
     const pdfY = tx[5];
     const pdfH = rawItem.height > 0 ? rawItem.height : Math.hypot(tx[2], tx[3]) || 10;
@@ -123,14 +126,83 @@ async function extractNormalizedItems(
   return result;
 }
 
+/** 识别并剔除稿件左右页边距的竖排审稿行号（如 0..60），避免行号打断正文锚点流。 */
+function stripMarginLineNumbers(items: NormalizedTextItem[]): NormalizedTextItem[] {
+  const leftNums = items.filter(
+    (it) => it.bbox[2] < 75 && /^\d{1,3}$/.test(it.norm)
+  );
+  const rightNums = items.filter(
+    (it) => it.bbox[0] > 925 && /^\d{1,3}$/.test(it.norm)
+  );
+  const dropLeft = leftNums.length >= 4;
+  const dropRight = rightNums.length >= 4;
+  if (!dropLeft && !dropRight) return items;
+  return items.filter((it) => {
+    if (dropLeft && it.bbox[2] < 75 && /^\d{1,3}$/.test(it.norm)) return false;
+    if (dropRight && it.bbox[0] > 925 && /^\d{1,3}$/.test(it.norm)) return false;
+    return true;
+  });
+}
+
+/**
+ * 通过中缝垂直投影（Gutter Check）准确区分真双栏与词级拆分的单栏页面：
+ * 单栏 PDF 在 pdf.js 中常按词拆分，左右两侧各有大量词，但中缝 [485, 515] 会被正文频繁占据或跨越；
+ * 真双栏页面的绝大多数正文行都会在 [475, 525] 处留下空白栏缝。
+ */
 function isTwoColumnPage(items: NormalizedTextItem[]): boolean {
+  const body = items.filter((it) => it.bbox[1] > 60 && it.bbox[3] < 940);
+  if (body.length < 10) return false;
+
+  const lineBands = new Map<number, NormalizedTextItem[]>();
+  for (const it of body) {
+    const cy = Math.round(((it.bbox[1] + it.bbox[3]) / 2) / 10);
+    const list = lineBands.get(cy);
+    if (list) list.push(it);
+    else lineBands.set(cy, [it]);
+  }
+
   let leftChars = 0;
   let rightChars = 0;
-  for (const item of items) {
-    if (item.bbox[2] < 510) leftChars += item.norm.length;
-    else if (item.bbox[0] > 490) rightChars += item.norm.length;
+  let crossingLines = 0;
+  let totalMultiSideLines = 0;
+
+  for (const lineItems of lineBands.values()) {
+    const ordered = [...lineItems].sort((a, b) => a.bbox[0] - b.bbox[0]);
+    const hasLeft = ordered.some((it) => it.bbox[2] < 500);
+    const hasRight = ordered.some((it) => it.bbox[0] > 500);
+    const crossesCenter = ordered.some((it) => it.bbox[0] < 485 && it.bbox[2] > 515);
+    const occupiesGutter = ordered.some(
+      (it) => it.bbox[0] < 512 && it.bbox[2] > 488
+    );
+
+    for (const it of ordered) {
+      if (it.bbox[2] < 500) leftChars += it.norm.length;
+      else if (it.bbox[0] > 500) rightChars += it.norm.length;
+    }
+
+    if (crossesCenter) {
+      crossingLines += 1;
+      totalMultiSideLines += 1;
+      continue;
+    }
+    if (hasLeft && hasRight) {
+      totalMultiSideLines += 1;
+      if (occupiesGutter) {
+        crossingLines += 1;
+      } else {
+        // 若左半最右端到右半最左端间隔极窄（典型单栏词间距 < 14），视为单栏连续行
+        const leftMaxX = Math.max(...ordered.filter((it) => it.bbox[2] < 500).map((it) => it.bbox[2]));
+        const rightMinX = Math.min(...ordered.filter((it) => it.bbox[0] > 500).map((it) => it.bbox[0]));
+        if (rightMinX - leftMaxX < 14) {
+          crossingLines += 1;
+        }
+      }
+    }
   }
-  return leftChars >= 200 && rightChars >= 200;
+
+  if (leftChars < 160 || rightChars < 160) return false;
+  if (totalMultiSideLines === 0) return false;
+  return crossingLines / totalMultiSideLines < 0.25;
 }
 
 /** 根据英文词或中文无空格字符片段提取用于匹配与重叠率校验的 Token 集合。 */
@@ -178,22 +250,35 @@ function buildAnchors(remainingNorm: string): { headAnchors: string[]; tailAncho
   const cjkCount = (compact.match(/[\u4e00-\u9fff]/g) ?? []).length;
 
   if (cjkCount > compact.length * 0.35) {
+    const headAnchors: string[] = [];
+    const tailAnchors: string[] = [];
+    for (const offset of [0, 4, 8]) {
+      if (compact.length - offset >= 8) {
+        headAnchors.push(compact.slice(offset, offset + 12));
+        headAnchors.push(compact.slice(offset, offset + 8));
+      }
+      if (compact.length - offset >= 8) {
+        const end = compact.length - offset;
+        tailAnchors.push(compact.slice(Math.max(0, end - 12), end));
+        tailAnchors.push(compact.slice(Math.max(0, end - 8), end));
+      }
+    }
     return {
-      headAnchors: [compact.slice(0, 12), compact.slice(0, 8), compact.slice(0, 5)].filter(
-        (s) => s.length >= 4
-      ),
-      tailAnchors: [compact.slice(-12), compact.slice(-8), compact.slice(-5)].filter(
-        (s) => s.length >= 4
-      ),
+      headAnchors: headAnchors.filter((s) => s.length >= 4),
+      tailAnchors: tailAnchors.filter((s) => s.length >= 4),
     };
   }
 
   const headAnchors: string[] = [];
   const tailAnchors: string[] = [];
-  for (const count of [8, 6, 5, 4]) {
-    if (words.length >= count) {
-      headAnchors.push(words.slice(0, count).join(' '));
-      tailAnchors.push(words.slice(-count).join(' '));
+  // 先精确匹配开头/结尾 8~4 词，再退让若干词偏移以容忍 PDF 文本层局部 OCR 错字（如 intcgration/LI.M）
+  for (const offset of [0, 2, 4, 7, 11]) {
+    for (const count of offset === 0 ? [8, 6, 4] : [5, 3]) {
+      if (words.length >= offset + count) {
+        headAnchors.push(words.slice(offset, offset + count).join(' '));
+        const end = words.length - offset;
+        tailAnchors.push(words.slice(end - count, end).join(' '));
+      }
     }
   }
   if (headAnchors.length === 0 && remainingNorm.length >= 8) {
@@ -354,8 +439,9 @@ export async function resolveCrossRegionHighlights({
       return primary;
     }
 
-    // Step 1：计算原单框覆盖率
-    const pageItems = await extractNormalizedItems(pdfDoc, pageNum, getCachedTextContent);
+    // Step 1：计算原单框覆盖率（先剥离竖排审稿行号，避免污染文本流）
+    const rawPageItems = await extractNormalizedItems(pdfDoc, pageNum, getCachedTextContent);
+    const pageItems = stripMarginLineNumbers(rawPageItems);
     const coveredItems = sortReadingOrder(
       pageItems.filter((item) => {
         const cx = (item.bbox[0] + item.bbox[2]) / 2;
@@ -383,9 +469,9 @@ export async function resolveCrossRegionHighlights({
 
     const curTwoCol = isTwoColumnPage(pageItems);
 
-    // Step 3A：同页右栏顶部候选区
-    if (bbox[2] < 540 && bbox[3] > 620) {
-      const zoneA = pageItems.filter((item) => item.bbox[0] > 460 && item.bbox[1] < 620);
+    // Step 3A：同页右栏顶部候选区（仅真双栏页面启用）
+    if (curTwoCol && bbox[2] < 540 && bbox[3] > 620) {
+      const zoneA = pageItems.filter((item) => item.bbox[0] > 460 && item.bbox[1] > 40 && item.bbox[3] < 945);
       const secondA = matchCandidateZone(zoneA, remainingNorm, curTwoCol);
       if (secondA) {
         const resolved: CitationHighlight[] = [
@@ -402,26 +488,35 @@ export async function resolveCrossRegionHighlights({
       }
     }
 
-    // Step 3B：下一页上半区候选区（双栏优先左半栏）
-    if (bbox[3] > 650 && pageNum < pdfDoc.numPages) {
-      const nextItems = await extractNormalizedItems(pdfDoc, pageNum + 1, getCachedTextContent);
+    // Step 3B：下一页正文区（覆盖全页高，兼容整页单栏续段以及图下方的左/右栏续段）
+    if (bbox[3] > 600 && pageNum < pdfDoc.numPages) {
+      const rawNextItems = await extractNormalizedItems(pdfDoc, pageNum + 1, getCachedTextContent);
+      const nextItems = stripMarginLineNumbers(rawNextItems).filter(
+        (item) => item.bbox[3] > 55 && item.bbox[1] < 945
+      );
       const nextTwoCol = isTwoColumnPage(nextItems);
-      const zoneB = nextTwoCol
-        ? nextItems.filter((item) => item.bbox[1] < 580 && item.bbox[2] < 540)
-        : nextItems.filter((item) => item.bbox[1] < 580);
-      const secondB = matchCandidateZone(zoneB, remainingNorm, nextTwoCol);
-      if (secondB) {
-        const resolved: CitationHighlight[] = [
-          ...primary,
-          {
-            pdf_page: pageNum + 1,
-            bbox: secondB,
-            kind: block.block_type,
-            source_block_id: block.block_id,
-          },
-        ];
-        cache.set(cacheKey, resolved);
-        return resolved;
+      const candidateZones = nextTwoCol
+        ? [
+            nextItems.filter((item) => item.bbox[2] < 540),
+            nextItems.filter((item) => item.bbox[0] > 460),
+          ]
+        : [nextItems];
+
+      for (const zoneB of candidateZones) {
+        const secondB = matchCandidateZone(zoneB, remainingNorm, nextTwoCol);
+        if (secondB) {
+          const resolved: CitationHighlight[] = [
+            ...primary,
+            {
+              pdf_page: pageNum + 1,
+              bbox: secondB,
+              kind: block.block_type,
+              source_block_id: block.block_id,
+            },
+          ];
+          cache.set(cacheKey, resolved);
+          return resolved;
+        }
       }
     }
 

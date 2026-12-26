@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1125,20 +1124,6 @@ function scrollPaneToBlock(
   scrollPaneToPage(container, pdfPage, smooth);
 }
 
-const SIDEBAR_TRANS_LOCK_MS = 380;
-
-function setElementWidthLock(el: HTMLDivElement | null, widthPx: number | null) {
-  if (!el) return;
-  if (widthPx === null) {
-    el.style.width = '';
-    el.style.minWidth = '';
-  } else {
-    const px = `${Math.round(widthPx)}px`;
-    el.style.width = px;
-    el.style.minWidth = px;
-  }
-}
-
 export const PaperTranslationPane = forwardRef<
   PaperTranslationPaneHandle,
   PaperTranslationPaneProps
@@ -1154,8 +1139,6 @@ export const PaperTranslationPane = forwardRef<
     isFitWidth = true,
     scale = 1.25,
     transFontScale: customTransFontScale,
-    layoutTransitionKey,
-    expectedTransWidth,
     totalPages,
     currentPage,
     translation,
@@ -1184,8 +1167,6 @@ export const PaperTranslationPane = forwardRef<
   const sectionRef = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentInnerRef = useRef<HTMLDivElement | null>(null);
-  const prevLayoutKeyRef = useRef(layoutTransitionKey);
-  const widthLockTimerRef = useRef<number | null>(null);
   const lastReportedAnchorRef = useRef<ViewportAnchor | null>(null);
   const [transSelection, setTransSelection] = useState<TransSelectionState | null>(null);
   const selectionScopeKey = `${paperId ?? ''}:${viewMode}`;
@@ -1219,55 +1200,6 @@ export const PaperTranslationPane = forwardRef<
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeTransSelection]);
-
-  // 侧栏折叠/展开动画期间锁定译文内容宽为 max(当前宽, 目标宽)，把 22 次表格/KaTeX 全量重排压到 1 次
-  useLayoutEffect(() => {
-    const prevKey = prevLayoutKeyRef.current;
-    prevLayoutKeyRef.current = layoutTransitionKey;
-
-    if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
-      return;
-    }
-
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
-
-    const scrollEl = scrollRef.current;
-    const innerEl = contentInnerRef.current;
-    if (!scrollEl || !innerEl) return;
-
-    if (widthLockTimerRef.current !== null) {
-      window.clearTimeout(widthLockTimerRef.current);
-      widthLockTimerRef.current = null;
-    }
-
-    const currentScrollW = scrollEl.clientWidth;
-    const currentInnerW = innerEl.getBoundingClientRect().width;
-    if (currentScrollW <= 0 || currentInnerW <= 0) return;
-
-    const paddingDelta = Math.max(0, currentScrollW - currentInnerW);
-    const predictedTargetInnerW = expectedTransWidth
-      ? Math.max(240, expectedTransWidth - paddingDelta)
-      : currentInnerW;
-    const lockW = Math.max(currentInnerW, predictedTargetInnerW);
-
-    setElementWidthLock(innerEl, lockW);
-
-    widthLockTimerRef.current = window.setTimeout(() => {
-      widthLockTimerRef.current = null;
-      setElementWidthLock(innerEl, null);
-    }, SIDEBAR_TRANS_LOCK_MS);
-
-    return () => {
-      if (widthLockTimerRef.current !== null) {
-        window.clearTimeout(widthLockTimerRef.current);
-        widthLockTimerRef.current = null;
-      }
-      setElementWidthLock(innerEl, null);
-    };
-  }, [layoutTransitionKey, expectedTransWidth]);
 
   const stableSelectBlock = useCallback(
     (block: TranslationBlock) => onSelectBlockRef.current(block),
@@ -1309,6 +1241,21 @@ export const PaperTranslationPane = forwardRef<
     for (const p of translation?.pages ?? []) {
       for (const b of p.blocks ?? []) {
         map.set(b.block_id, b);
+      }
+    }
+    return map;
+  }, [translation?.pages]);
+
+  // 记录内容被 MinerU 合并进上一页跨页段落的续页，避免误显示“暂无可展示内容”
+  const mergedFromPrevPageMap = useMemo(() => {
+    const map = new Map<number, TranslationBlock>();
+    for (const p of translation?.pages ?? []) {
+      for (const b of p.blocks ?? []) {
+        for (const r of b.source_regions ?? []) {
+          if (r.pdf_page > b.pdf_page && !map.has(r.pdf_page)) {
+            map.set(r.pdf_page, b);
+          }
+        }
       }
     }
     return map;
@@ -1807,8 +1754,8 @@ export const PaperTranslationPane = forwardRef<
             }
             className={
               viewMode === 'only'
-                ? 'w-full mx-auto space-y-4 transition-[max-width] duration-[360ms] ease-[var(--ease-smooth)] motion-reduce:transition-none'
-                : 'w-full space-y-4'
+                ? 'translation-content-inner w-full mx-auto space-y-4 transition-[max-width] duration-[260ms] ease-[var(--ease-smooth)] motion-reduce:transition-none'
+                : 'translation-content-inner w-full space-y-4'
             }
           >
             {!llmConfigured && (
@@ -1943,7 +1890,22 @@ export const PaperTranslationPane = forwardRef<
 
                       {/* Page Content */}
                       {visibleBlocks.length === 0 ? (
-                        <PageSkeleton translating={status === 'translating'} />
+                        status !== 'translating' && mergedFromPrevPageMap.has(pageNum) ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const owner = mergedFromPrevPageMap.get(pageNum);
+                              if (owner) stableSelectBlock(owner);
+                            }}
+                            className="w-full py-3 px-3 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)]/45 hover:border-[#D97706]/50 hover:bg-[#FFFBEB]/40 text-left text-[12px] text-[var(--text-sub)] transition-colors cursor-pointer"
+                          >
+                            {mergedFromPrevPageMap.get(pageNum)?.block_type === 'table'
+                              ? `本页表格已合并至第 ${mergedFromPrevPageMap.get(pageNum)?.pdf_page} 页跨页表格，点击可高亮对照各页原文`
+                              : `本页正文已合并至第 ${mergedFromPrevPageMap.get(pageNum)?.pdf_page} 页跨页段落，点击可高亮对照各页原文`}
+                          </button>
+                        ) : (
+                          <PageSkeleton translating={status === 'translating'} />
+                        )
                       ) : (
                         <div className={isOnlyMode ? 'space-y-3' : 'space-y-4'}>
                           {visibleBlocks.map((block) => (

@@ -1,6 +1,7 @@
 import type {
   BBox,
   PaperTranslationState,
+  SourceRegion,
   TranslationBlock,
   TranslationBlockStatus,
   TranslationPage,
@@ -46,6 +47,20 @@ function normalizeBBox(raw: unknown): BBox | null {
   const nums = raw.slice(0, 4).map((n) => Number(n));
   if (nums.some((n) => !Number.isFinite(n))) return null;
   return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function normalizeSourceRegions(raw: unknown): SourceRegion[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: SourceRegion[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const page = readNum(item, 'pdf_page', 'pdfPage');
+    const bbox = normalizeBBox(item.bbox ?? item.rect);
+    if (page !== undefined && page >= 1 && bbox) {
+      out.push({ pdf_page: page, bbox });
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 export function normalizePageStatus(raw: unknown): TranslationPageStatus {
@@ -130,10 +145,13 @@ export function normalizeTranslationBlock(
     readStr(rec, 'type', 'kind') ??
     'text';
 
+  const sourceRegions = normalizeSourceRegions(rec.source_regions ?? rec.sourceRegions);
+
   return {
     block_id: blockId,
     pdf_page: pdfPage,
     bbox: normalizeBBox(rec.bbox ?? rec.rect),
+    ...(sourceRegions ? { source_regions: sourceRegions } : {}),
     block_type: blockType,
     text_level: readNum(rec, 'text_level', 'textLevel') ?? null,
     source_text:

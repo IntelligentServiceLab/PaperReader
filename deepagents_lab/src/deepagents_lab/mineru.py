@@ -157,24 +157,16 @@ def _cluster_lines_to_regions(
             and box[0] >= prev_box[2] - 20
             and box[1] < prev_box[1] - 30
         )
-        # 隐式跨页判定：MinerU 将下一页顶部续行并入当前页 para_block 且未标 page_idx
-        is_implicit_next_page_from_right = (
+        # 隐式跨页判定：MinerU 将下一页续行并入当前页 para_block 且未标 page_idx。
+        # 实测 21 篇真实论文发现：若次页顶部有图/表，续行 y0 往往落在 350~850（不一定 < 350）；
+        # 而同一栏内相邻行不会大幅上跳，因此只要非同页左→右换栏且 y0 上跳 > 80 即判定为跨页。
+        is_implicit_next_page = (
             not is_cross_page
             and not has_explicit_page
-            and prev_box[0] > 460
-            and prev_box[1] > 600
-            and box[2] < 540
-            and box[1] < 350
-        )
-        is_implicit_next_page_single_col = (
-            not is_cross_page
-            and not has_explicit_page
-            and prev_box[1] > 650
-            and box[1] < 300
-            and prev_box[1] - box[1] > 400
             and not is_col_jump
+            and (prev_box[1] - box[1]) > 80
         )
-        if is_implicit_next_page_from_right or is_implicit_next_page_single_col:
+        if is_implicit_next_page:
             next_page = prev_page + 1
             if max_page is None or next_page <= max_page:
                 implicit_page_offset += 1
@@ -269,31 +261,54 @@ def _extract_raw_block_regions(page_idx: int, raw: dict) -> list[dict[str, Any]]
     return []
 
 
-def _layout_block_kind(layout_type: str) -> str:
-    """将 layout.json 的 `para_blocks[].type` 映射为与规范化块兼容的大类。"""
+def _layout_block_kind(layout_type: str, sub_type: str = "") -> str:
+    """将 layout.json 的 `para_blocks[].type`（及可选 `sub_type`）映射为规范化块大类。
+
+    MinerU 在 `layout.json` 中会将算法伪代码表示为 `type="code"`、`sub_type="algorithm"`
+    且把实际 `lines` 放在子块 `code_body` 中，此处统一映射回 `"algorithm"`。
+    """
     low = (layout_type or "").lower()
+    sub_low = (sub_type or "").lower()
     if low in ("text", "title", "list", "paragraph"):
         return "text"
     if low == "ref_text":
         return "ref_text"
-    if low == "algorithm":
+    if low == "algorithm" or (low == "code" and sub_low == "algorithm"):
         return "algorithm"
     return low
 
 
 def _iter_layout_para_blocks(page_entry: dict) -> list[dict[str, Any]]:
-    """展平 layout.json 单页中的 `para_blocks`（兼容嵌套 `blocks` 列表）。"""
+    """展平 layout.json 单页中的 `para_blocks`（兼容嵌套 `blocks` 并透传父块语义类型）。"""
     result: list[dict[str, Any]] = []
-    stack = list(page_entry.get("para_blocks") or [])
+    stack: list[tuple[dict[str, Any], str]] = [
+        (item, "") for item in (page_entry.get("para_blocks") or []) if isinstance(item, dict)
+    ]
     while stack:
-        item = stack.pop(0)
-        if not isinstance(item, dict):
-            continue
+        item, inherited_kind = stack.pop(0)
+        cur_type = str(item.get("type") or "")
+        cur_sub = str(item.get("sub_type") or "")
+        cur_kind = _layout_block_kind(cur_type, cur_sub)
+        # 父块为 code/algorithm 时，向子块 code_body 透传 algorithm 语义，避免展平后丢失归属
+        next_inherited = (
+            "algorithm"
+            if cur_kind == "algorithm"
+            else (inherited_kind if cur_type.lower() == "code_body" else "")
+        )
+        effective_kind = (
+            inherited_kind
+            if inherited_kind == "algorithm" and cur_type.lower() == "code_body"
+            else cur_kind
+        )
         if isinstance(item.get("lines"), list) and item.get("lines"):
-            result.append(item)
+            if effective_kind != cur_type.lower():
+                result.append({**item, "type": effective_kind})
+            else:
+                result.append(item)
         nested = item.get("blocks")
         if isinstance(nested, list) and nested:
-            stack[0:0] = nested
+            children = [(child, next_inherited) for child in nested if isinstance(child, dict)]
+            stack[0:0] = children
     return result
 
 
@@ -315,14 +330,149 @@ def _load_layout_page_entries(directory: Path) -> list[dict[str, Any]]:
     return []
 
 
+def _is_empty_table_block(block: dict[str, Any]) -> bool:
+    """判断规范化后的 `table` 块是否为空壳续表占位块（表体 HTML、表题与脚注均为空）。"""
+    if block.get("type") != "table":
+        return False
+    if str(block.get("table_body") or "").strip():
+        return False
+    if any(str(c).strip() for c in (block.get("table_caption") or [])):
+        return False
+    if any(str(f).strip() for f in (block.get("table_footnote") or [])):
+        return False
+    return True
+
+
+def _is_margin_only_block(block: dict[str, Any]) -> bool:
+    """判断块是否为页眉/页脚/页码/侧边行号等非正文页边元素，避免打断跨页表格链。"""
+    return block.get("type") in (
+        "page_number",
+        "page_header",
+        "page_footer",
+        "page_aside_text",
+        "header",
+        "footer",
+        "aside_text",
+    )
+
+
+def _load_deleted_table_body_bboxes(pdf_info: list[dict[str, Any]]) -> dict[int, list[list[int]]]:
+    """从 `layout.json` 提取每页被 MinerU 合并后标记 `lines_deleted=True` 的续表 `table_body` 归一化框。"""
+    deleted_by_page: dict[int, list[list[int]]] = {}
+    for p_idx, page_entry in enumerate(pdf_info):
+        page_size = page_entry.get("page_size")
+        if (
+            not isinstance(page_size, (list, tuple))
+            or len(page_size) < 2
+            or not isinstance(page_size[0], (int, float))
+            or not isinstance(page_size[1], (int, float))
+            or page_size[0] <= 0
+            or page_size[1] <= 0
+        ):
+            continue
+        pw = float(page_size[0])
+        ph = float(page_size[1])
+        boxes: list[list[int]] = []
+        for pb in page_entry.get("para_blocks") or []:
+            if not isinstance(pb, dict) or (str(pb.get("type") or "").lower() != "table"):
+                continue
+            for sb in pb.get("blocks") or []:
+                if (
+                    isinstance(sb, dict)
+                    and str(sb.get("type") or "").lower() == "table_body"
+                    and sb.get("lines_deleted") is True
+                    and not (sb.get("lines") or [])
+                ):
+                    norm = _normalize_bbox_to_1000(sb.get("bbox"), pw, ph)
+                    if norm is None:
+                        norm = _normalize_bbox_to_1000(pb.get("bbox"), pw, ph)
+                    if norm is not None:
+                        boxes.append(norm)
+        if boxes:
+            deleted_by_page[p_idx] = boxes
+    return deleted_by_page
+
+
+def _attach_cross_page_table_regions(
+    blocks: list[dict[str, Any]],
+    pdf_info: list[dict[str, Any]],
+) -> None:
+    """将 MinerU 跨页续表空壳块的物理矩形合并至起始表块的 `source_regions`。
+
+    MinerU v2 会将跨页表格（支持 2 页及多页链式跨页）的完整 HTML 合并进起始页 `table` 块，
+    并在续页保留无标题、无 HTML、无脚注的空壳 `table` 块（且在 `layout.json` 中对应 `table_body`
+    带 `lines_deleted: true`）。保留空壳块本身不删除，以防止后续 `p{page}-b{index}` 编号漂移。
+    """
+    has_layout = bool(pdf_info)
+    deleted_by_page = _load_deleted_table_body_bboxes(pdf_info) if has_layout else {}
+
+    active_table: dict[str, Any] | None = None
+    last_table_page: int | None = None
+
+    for block in blocks:
+        if _is_margin_only_block(block):
+            continue
+        cur_page = int(block.get("page_idx", 0)) + 1
+        if block.get("type") != "table":
+            active_table = None
+            last_table_page = None
+            continue
+
+        if not _is_empty_table_block(block):
+            active_table = block
+            last_table_page = cur_page
+            continue
+
+        if active_table is None or last_table_page is None or cur_page != last_table_page + 1:
+            active_table = None
+            last_table_page = None
+            continue
+
+        cont_bbox = _normalize_bbox_to_1000(block.get("bbox"))
+        if cont_bbox is None:
+            continue
+
+        if has_layout:
+            candidates = deleted_by_page.get(cur_page - 1) or []
+            matched = any(
+                _bbox_iou(cont_bbox, cand) >= 0.70
+                or all(abs(cont_bbox[k] - cand[k]) <= 15 for k in range(4))
+                for cand in candidates
+            )
+            if not matched:
+                active_table = None
+                last_table_page = None
+                continue
+
+        # 合并至起始表块的 source_regions，同时保持幂等去重
+        regions = list(active_table.get("source_regions") or [])
+        if not regions:
+            primary_bbox = _normalize_bbox_to_1000(active_table.get("bbox"))
+            if primary_bbox is not None:
+                regions.append(
+                    {"pdf_page": int(active_table.get("page_idx", 0)) + 1, "bbox": primary_bbox}
+                )
+        new_region = {"pdf_page": cur_page, "bbox": cont_bbox}
+        if not any(
+            int(r.get("pdf_page", 0)) == cur_page and r.get("bbox") == cont_bbox
+            for r in regions
+            if isinstance(r, dict)
+        ):
+            regions.append(new_region)
+        active_table["source_regions"] = regions
+        last_table_page = cur_page
+
+
 def _attach_source_regions_from_layout(directory: Path, blocks: list[dict[str, Any]]) -> None:
-    """利用 `layout.json`/`*_middle.json` 的逐行 `lines[].bbox` 为跨栏/跨页块补齐 `source_regions`。
+    """利用 `layout.json`/`*_middle.json` 为跨栏/跨页正文块及跨页表格补齐 `source_regions`。
 
     参数：
         directory：已解包的 MinerU 结果根目录。
         blocks：已规范化的扁平块列表（原地更新 `source_regions`）。
     """
     pdf_info = _load_layout_page_entries(directory)
+    # 即使缺少 layout.json，仍可基于 content_list_v2 的相邻空壳续表结构合并跨页表格区域
+    _attach_cross_page_table_regions(blocks, pdf_info)
     if not pdf_info:
         return
 
@@ -342,7 +492,7 @@ def _attach_source_regions_from_layout(directory: Path, blocks: list[dict[str, A
         ph = float(page_size[1])
         entries: list[tuple[str, list[int], list[tuple[int, list[int], bool]]]] = []
         for pb in _iter_layout_para_blocks(page_entry):
-            kind = _layout_block_kind(str(pb.get("type") or ""))
+            kind = _layout_block_kind(str(pb.get("type") or ""), str(pb.get("sub_type") or ""))
             if kind not in ("text", "ref_text", "algorithm"):
                 continue
             pb_bbox = _normalize_bbox_to_1000(pb.get("bbox"), pw, ph)
