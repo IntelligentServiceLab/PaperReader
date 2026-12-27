@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { TextContent } from 'pdfjs-dist/types/src/display/api';
 import type {
@@ -110,6 +111,8 @@ export interface PageBoxProps {
   scale: number;
   renderScale: number;
   devicePixelRatio: number;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  detailViewportVersion: number;
   isCurrentPage: boolean;
   isVisible: boolean;
   defaultBaseSize: PageSize;

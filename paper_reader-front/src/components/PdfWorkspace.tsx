@@ -172,6 +172,41 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       onFlushPendingScroll: flushPendingScroll,
     });
 
+  // 高倍缩放局部高清层共享的视口变更节流计数（仅在 renderScale > 1.8 且非连续缩放中间态时更新）
+  const [detailViewportVersion, setDetailViewportVersion] = useState(0);
+  const liveScaleRef = useRef(scale);
+  const liveRenderScaleRef = useRef(renderScale);
+  useLayoutEffect(() => {
+    liveScaleRef.current = scale;
+    liveRenderScaleRef.current = renderScale;
+  }, [scale, renderScale]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || isHidden || renderScale <= 1.8) return;
+    let timer: number | null = null;
+    const scheduleTick = () => {
+      if (Math.abs(liveScaleRef.current - liveRenderScaleRef.current) > 0.01) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (Math.abs(liveScaleRef.current - liveRenderScaleRef.current) > 0.01) return;
+        setDetailViewportVersion((v) => v + 1);
+      }, 120);
+    };
+    el.addEventListener('scroll', scheduleTick, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(scheduleTick);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', scheduleTick);
+      ro?.disconnect();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [isHidden, renderScale]);
+
   const {
     searchQuery,
     setSearchQuery,
@@ -550,6 +585,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 scale={scale}
                 renderScale={renderScale}
                 devicePixelRatio={devicePixelRatio}
+                scrollRef={scrollRef}
+                detailViewportVersion={detailViewportVersion}
                 isCurrentPage={pageNum === currentPage}
                 isVisible={visiblePages.has(pageNum)}
                 defaultBaseSize={defaultBaseSize}

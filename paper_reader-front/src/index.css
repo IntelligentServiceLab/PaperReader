@@ -870,12 +870,22 @@
   z-index: 1;
 }
 
-/* 顶部导航栏：清透烟熏玻璃 */
+/* 顶部导航栏：工作台保持烟熏磨砂防止白底 PDF 穿透；书架/小组页改用无边框渐隐顶栏，直接融入杏花画布 */
 :root[data-theme="night"] .ios-glass-bar {
   background-color: rgba(15, 20, 21, 0.45);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border-bottom: 1px solid rgba(216, 203, 184, 0.10);
+  box-shadow: none;
+}
+
+:root[data-theme="night"] .themed-shell > header.ios-glass-bar {
+  background: none;
+  background-color: transparent;
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: none;
   box-shadow: none;
 }
 
@@ -1050,41 +1060,66 @@
   color: #171411;
 }
 
-/* 主按钮：半透明琉璃描边（卡片「继续阅读 / 开始阅读 / 打开阅读」及其他主按钮） */
+/* 卡片重复出现的次级主按钮（Secondary）：对标 Linear / GitHub Primer，降权为中性微透灰底 + 细描边 */
 :root[data-theme="night"] button.bg-\[\#D97706\],
 :root[data-theme="night"] button.bg-\[\#B45309\],
 :root[data-theme="night"] button.glass-cta {
-  background-color: rgba(212, 154, 106, 0.16);
-  color: #F5D8B8;
-  border: 1px solid rgba(212, 154, 106, 0.36);
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #E4E1DC;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 16px rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 10px rgba(0, 0, 0, 0.14);
 }
 
 :root[data-theme="night"] button.bg-\[\#D97706\]:hover:not(:disabled),
 :root[data-theme="night"] button.hover\:bg-\[\#B45309\]:hover:not(:disabled),
 :root[data-theme="night"] button.glass-cta:hover:not(:disabled) {
-  background-color: rgba(212, 154, 106, 0.28);
-  color: #FCE6CE;
-  border-color: rgba(212, 154, 106, 0.50);
+  background-color: rgba(255, 255, 255, 0.11);
+  color: #F4F1EC;
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
-/* 顶部「上传 PDF」：保留半透明陶土按钮（略实但仍通透） */
+/* 顶部「上传 PDF」：全屏唯一 Primary CTA，去饱和陶土单色平涂（弃用刺眼渐变） */
 :root[data-theme="night"] button.night-solid-amber {
-  background-color: rgba(212, 154, 106, 0.85);
-  background-image: linear-gradient(135deg, rgba(212, 154, 106, 0.92), rgba(196, 132, 82, 0.82));
-  color: #171411;
-  border: 1px solid rgba(236, 200, 166, 0.45);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 4px 16px rgba(0, 0, 0, 0.16);
+  background-color: #C48A5A;
+  background-image: none;
+  color: #15120F;
+  border: 1px solid rgba(236, 200, 166, 0.28);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 10px rgba(0, 0, 0, 0.20);
 }
 
 :root[data-theme="night"] button.night-solid-amber:hover:not(:disabled) {
-  background-color: rgba(212, 154, 106, 0.95);
-  background-image: linear-gradient(135deg, rgba(212, 154, 106, 0.98), rgba(204, 142, 92, 0.92));
-  color: #171411;
+  background-color: #CE9566;
+  background-image: none;
+  color: #15120F;
+  border-color: rgba(242, 212, 182, 0.40);
+}
+
+/* 顶栏 Logo 徽章：沉稳中性徽章，不与主按钮争视觉焦点 */
+:root[data-theme="night"] header div.bg-\[\#FEF3C7\].border-\[\#FDE68A\] {
+  background-color: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #DDD8D0;
+}
+
+/* 顶栏导航与右侧工具小图标：默认降权为次级灰（muted foreground），hover 或激活态提亮 */
+:root[data-theme="night"] header :is(svg.text-\[\#D97706\], svg.text-\[\#B45309\], svg.text-\[\#F59E0B\]) {
+  color: rgba(228, 225, 220, 0.54);
+  transition: color var(--dur-fast) ease;
+}
+
+:root[data-theme="night"] header :is(button:hover, .ios-segment-active) :is(svg.text-\[\#D97706\], svg.text-\[\#B45309\], svg.text-\[\#F59E0B\]) {
+  color: #F0EDE7;
+}
+
+/* 用户头像圆点：沉稳中性暗灰底 + 柔和白字（AI 配置状态语义点保留原色） */
+:root[data-theme="night"] header span.w-5\.5.h-5\.5.rounded-full.bg-\[\#D97706\] {
+  background-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: #E4E1DC;
 }
 
 /* 进度条：填充青绿 → 琥珀柔和渐变 */

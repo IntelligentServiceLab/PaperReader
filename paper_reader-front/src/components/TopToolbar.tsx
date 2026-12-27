@@ -42,7 +42,7 @@ import type {
   UserProfile,
 } from '../types/workbench';
 
-const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0] as const;
+const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] as const;
 
 const TRANSLATION_VIEW_OPTIONS: ReadonlyArray<{
   key: TranslationViewMode;
@@ -431,7 +431,7 @@ export function TopToolbar({
                   aria-label={`当前阅读字号 ${Math.round(transFontScale * 100)}%，选择字号`}
                   aria-haspopup="menu"
                   aria-expanded={zoomMenuOpen}
-                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[66px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
                 >
                   <span>{Math.round(transFontScale * 100)}%</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />
@@ -510,7 +510,7 @@ export function TopToolbar({
                   aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
                   aria-haspopup="menu"
                   aria-expanded={zoomMenuOpen}
-                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[60px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[66px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
                 >
                   <span>{Math.round(scale * 100)}%</span>
                   <ChevronDown className="w-3 h-3 opacity-60" />

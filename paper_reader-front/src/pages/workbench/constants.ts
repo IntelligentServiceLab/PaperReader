@@ -20,8 +20,8 @@ export const TRANS_FONT_SCALE_STEPS = [
 export const EDGE_HOVER_PX = 32;
 export const TRANSLATION_LANG = 'zh-CN';
 export const MIN_ZOOM_SCALE = 0.5;
-export const MAX_ZOOM_SCALE = 5.0;
+export const MAX_ZOOM_SCALE = 10.0;
 export const ZOOM_STEPS = [
-  0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0,
+  0.5, 0.65, 0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 10.0,
 ];
 export const ENABLE_PPT_STUDIO = false;

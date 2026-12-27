@@ -20,6 +20,11 @@ import { bboxToStyle, normalizeHighlightRectsForRender } from './geometry';
 import { pdfjsLib } from './pdfjs';
 import { applySearchHighlightsToTextLayer } from './textLayerSearch';
 import type { DragRect, PageBoxProps, PageSize } from './types';
+import {
+  getTargetRasterDpr,
+  MAX_CANVAS_PIXELS,
+  useHighZoomDetailLayer,
+} from './useHighZoomDetailLayer';
 
 export const PdfPageView = memo(function PdfPageView({
   pdfDoc,
@@ -27,6 +32,8 @@ export const PdfPageView = memo(function PdfPageView({
   scale,
   renderScale,
   devicePixelRatio,
+  scrollRef,
+  detailViewportVersion,
   isCurrentPage,
   isVisible,
   defaultBaseSize,
@@ -63,10 +70,18 @@ export const PdfPageView = memo(function PdfPageView({
 }: PageBoxProps) {
   const pageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const detailSlotRef = useRef<HTMLDivElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const isCurrentPageRef = useRef(isCurrentPage);
   const renderedKeyRef = useRef<string | null>(null);
+  const renderedBaseBackingRef = useRef<{
+    pageNum: number;
+    dprKey: string;
+    backingW: number;
+    backingH: number;
+  } | null>(null);
+  const clearDetailRef = useRef<() => void>(() => {});
   isCurrentPageRef.current = isCurrentPage;
   const [baseSize, setBaseSize] = useState<PageSize>(defaultBaseSize);
   const [textLayerReady, setTextLayerReady] = useState(0);
@@ -74,6 +89,20 @@ export const PdfPageView = memo(function PdfPageView({
 
   const width = Math.round(baseSize.width * scale);
   const height = Math.round(baseSize.height * scale);
+
+  const clearDetail = useHighZoomDetailLayer({
+    pdfDoc,
+    pageNum,
+    scale,
+    renderScale,
+    devicePixelRatio,
+    isVisible,
+    viewportVersion: detailViewportVersion,
+    scrollRef,
+    canvasRef,
+    detailSlotRef,
+  });
+  clearDetailRef.current = clearDetail;
 
   useEffect(() => {
     setBaseSize(defaultBaseSize);
@@ -85,6 +114,7 @@ export const PdfPageView = memo(function PdfPageView({
 
     if (!isVisible) {
       renderedKeyRef.current = null;
+      renderedBaseBackingRef.current = null;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
@@ -92,7 +122,8 @@ export const PdfPageView = memo(function PdfPageView({
       return;
     }
 
-    const targetKey = `${pageNum}@${renderScale.toFixed(3)}@${devicePixelRatio.toFixed(3)}`;
+    const dprKey = devicePixelRatio.toFixed(3);
+    const targetKey = `${pageNum}@${renderScale.toFixed(3)}@${dprKey}`;
     if (renderedKeyRef.current === targetKey && canvas && canvas.width > 0) {
       return;
     }
@@ -115,9 +146,8 @@ export const PdfPageView = memo(function PdfPageView({
           );
 
           const viewport = page.getViewport({ scale: renderScale });
-          const MAX_CANVAS_PIXELS = 16_000_000;
           // At least 2x supersampling so small 2-column academic fonts stay crisp even in split mode or 1x displays
-          const rawDpr = Math.min(Math.max(devicePixelRatio || 1, 2), 3);
+          const rawDpr = getTargetRasterDpr(devicePixelRatio);
           const pixelCap = Math.sqrt(
             MAX_CANVAS_PIXELS / Math.max(1, viewport.width * viewport.height)
           );
@@ -125,40 +155,69 @@ export const PdfPageView = memo(function PdfPageView({
           const outputScale = Math.min(rawDpr, pixelCap);
           const backingW = Math.max(1, Math.round(viewport.width * outputScale));
           const backingH = Math.max(1, Math.round(viewport.height * outputScale));
+          const needsDetailLayer = pixelCap < rawDpr - 0.02;
+
+          // 高倍下底层整页位图已达 16M px 封顶且尺寸不变，跳过无意义整页重绘，消除主线程卡顿与闪烁
+          const prevBacking = renderedBaseBackingRef.current;
+          if (
+            needsDetailLayer &&
+            prevBacking &&
+            prevBacking.pageNum === pageNum &&
+            prevBacking.dprKey === dprKey &&
+            Math.abs(prevBacking.backingW - backingW) <= 2 &&
+            Math.abs(prevBacking.backingH - backingH) <= 2 &&
+            canvas &&
+            canvas.width > 0
+          ) {
+            renderedKeyRef.current = targetKey;
+            return;
+          }
 
           // Render to offscreen canvas first so visible canvas never flashes blank white
           const offscreen = document.createElement('canvas');
           offscreen.width = backingW;
           offscreen.height = backingH;
           const offCtx = offscreen.getContext('2d');
-          if (!offCtx) return;
-
-          const scaleX = backingW / Math.max(1, viewport.width);
-          const scaleY = backingH / Math.max(1, viewport.height);
-          offCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-          renderTask = page.render({ canvas: offscreen, canvasContext: offCtx, viewport });
-          await renderTask.promise;
-
-          if (cancelled) {
+          if (!offCtx) {
             offscreen.width = 0;
             offscreen.height = 0;
             return;
           }
 
-          const targetCanvas = canvasRef.current;
-          if (targetCanvas) {
-            targetCanvas.width = backingW;
-            targetCanvas.height = backingH;
-            const targetCtx = targetCanvas.getContext('2d');
-            if (targetCtx) {
-              targetCtx.imageSmoothingEnabled = false;
-              targetCtx.setTransform(1, 0, 0, 1, 0, 0);
-              targetCtx.drawImage(offscreen, 0, 0);
+          const scaleX = backingW / Math.max(1, viewport.width);
+          const scaleY = backingH / Math.max(1, viewport.height);
+          try {
+            offCtx.setTransform(1, 0, 0, 1, 0, 0);
+            renderTask = page.render({
+              canvas: offscreen,
+              viewport,
+              transform: [scaleX, 0, 0, scaleY, 0, 0],
+            });
+            await renderTask.promise;
+
+            if (cancelled) return;
+
+            const targetCanvas = canvasRef.current;
+            if (targetCanvas) {
+              targetCanvas.width = backingW;
+              targetCanvas.height = backingH;
+              const targetCtx = targetCanvas.getContext('2d');
+              if (targetCtx) {
+                targetCtx.imageSmoothingEnabled = false;
+                targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+                targetCtx.drawImage(offscreen, 0, 0);
+              }
+              renderedKeyRef.current = targetKey;
+              renderedBaseBackingRef.current = { pageNum, dprKey, backingW, backingH };
+              // 退回常规倍率时与底层新整页位图在同一帧同步卸载局部高清层，消除锐→糊→锐闪烁
+              if (!needsDetailLayer) {
+                clearDetailRef.current();
+              }
             }
-            renderedKeyRef.current = targetKey;
+          } finally {
+            offscreen.width = 0;
+            offscreen.height = 0;
           }
-          offscreen.width = 0;
-          offscreen.height = 0;
         })
         .catch(() => {
           // Cancelled or failed render
@@ -346,6 +405,11 @@ export const PdfPageView = memo(function PdfPageView({
       className="relative mx-auto border border-[#E2DFD7] rounded-[3px] shadow-[0_1px_3px_rgba(31,35,40,0.06),0_8px_24px_rgba(31,35,40,0.04)] shrink-0"
     >
       <canvas ref={canvasRef} className="block w-full h-full" />
+      <div
+        ref={detailSlotRef}
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none overflow-hidden"
+      />
 
       {/* 0. Zotero-style 5-color highlights (group-level opacity + multiply eliminates overlap bands) */}
       <div className="absolute inset-0 pointer-events-none">
