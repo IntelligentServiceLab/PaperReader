@@ -296,9 +296,79 @@ export const PdfPageView = memo(function PdfPageView({
   }, [isVisible, searchQuery, activeMatchIndexInPage, textLayerReady]);
 
   const handleMouseDown = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    if (!selectMode || ev.button !== 0) return;
+    if (ev.button !== 0) return;
     const overlay = overlayRef.current;
     if (!overlay) return;
+
+    // 添加文字模式：支持单击放置默认宽自由框，或拖拽拉出指定大小草稿框
+    if (textBoxMode && !selectMode) {
+      // 已有草稿框打开时，点击空白处仅触发失焦提交，不再开启第二个框
+      if (draftTextBox) return;
+      const rect = overlay.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const startClientX = ev.clientX;
+      const startClientY = ev.clientY;
+      const startX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+      const startY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+      let dragged = false;
+      ev.preventDefault();
+
+      const onMove = (moveEv: MouseEvent) => {
+        const curX = Math.max(0, Math.min(rect.width, moveEv.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, moveEv.clientY - rect.top));
+        if (Math.hypot(moveEv.clientX - startClientX, moveEv.clientY - startClientY) < 8) {
+          return;
+        }
+        dragged = true;
+        const left = Math.min(startX, curX);
+        const top = Math.min(startY, curY);
+        const w = Math.abs(curX - startX);
+        const h = Math.abs(curY - startY);
+        setDragRect({
+          pageNum,
+          leftPct: (left / rect.width) * 100,
+          topPct: (top / rect.height) * 100,
+          widthPct: (w / rect.width) * 100,
+          heightPct: (h / rect.height) * 100,
+          bboxLabel: `${Math.round((w / rect.width) * 100)}% 宽`,
+        });
+      };
+
+      const onUp = (upEv: MouseEvent) => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        setDragRect(null);
+
+        const curX = Math.max(0, Math.min(rect.width, upEv.clientX - rect.left));
+        const curY = Math.max(0, Math.min(rect.height, upEv.clientY - rect.top));
+
+        if (!dragged) {
+          const nx = (startX / rect.width) * 1000;
+          const ny = (startY / rect.height) * 1000;
+          const x0 = Math.max(12, Math.min(1000 - 240 - 12, Math.round(nx * 10) / 10));
+          const y0 = Math.max(12, Math.min(940, Math.round(ny * 10) / 10));
+          onDropDraftTextBox(pageNum, x0, y0, 240);
+          return;
+        }
+
+        const rawX0 = (Math.min(startX, curX) / rect.width) * 1000;
+        const rawY0 = (Math.min(startY, curY) / rect.height) * 1000;
+        const rawX1 = (Math.max(startX, curX) / rect.width) * 1000;
+        const rawY1 = (Math.max(startY, curY) / rect.height) * 1000;
+        const widthNorm = Math.max(100, Math.min(976, Math.round((rawX1 - rawX0) * 10) / 10));
+        const minHeightNorm = Math.max(32, Math.min(600, Math.round((rawY1 - rawY0) * 10) / 10));
+        const x0 = Math.max(12, Math.min(1000 - widthNorm - 12, Math.round(rawX0 * 10) / 10));
+        const y0 = Math.max(12, Math.min(960 - 32, Math.round(rawY0 * 10) / 10));
+        onDropDraftTextBox(pageNum, x0, y0, widthNorm, minHeightNorm);
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      return;
+    }
+
+    if (!selectMode) return;
 
     const rect = overlay.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -355,17 +425,8 @@ export const PdfPageView = memo(function PdfPageView({
   };
 
   const handleOverlayClick = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    if (!textBoxMode || selectMode || ev.button !== 0) return;
-    const overlay = overlayRef.current;
-    if (!overlay) return;
-    const rect = overlay.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    const nx = ((ev.clientX - rect.left) / rect.width) * 1000;
-    const ny = ((ev.clientY - rect.top) / rect.height) * 1000;
-    const x0 = Math.max(12, Math.min(1000 - 240 - 12, Math.round(nx * 10) / 10));
-    const y0 = Math.max(12, Math.min(940, Math.round(ny * 10) / 10));
-    onDropDraftTextBox(pageNum, x0, y0);
+    // textBoxMode 创建已统一由 handleMouseDown/mouseup（单击或拉框）处理
+    void ev;
   };
 
   const pageAnnotations = annotationVisibility.aiAnnotations

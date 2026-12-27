@@ -1328,6 +1328,106 @@ class TranslationTests(unittest.TestCase):
                 ],
             )
 
+    def test_make_compat_translation_llm_retries_transient_network_errors(self) -> None:
+        """验证 APIConnectionError/503 等瞬时错误按有限次数退避重试，400 客户端错误直接抛出。"""
+        from unittest.mock import patch
+
+        class FakeAPIConnectionError(Exception):
+            pass
+
+        FakeAPIConnectionError.__name__ = "APIConnectionError"
+
+        class FakeStatusError(Exception):
+            def __init__(self, status_code: int) -> None:
+                super().__init__(f"HTTP {status_code}")
+                self.status_code = status_code
+
+        attempts = {"count": 0}
+        sleeps: list[float] = []
+
+        def flaky_create(**_kwargs: Any) -> Any:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise FakeAPIConnectionError("connection reset")
+            if attempts["count"] == 2:
+                raise FakeStatusError(503)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="已成功翻译"))],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=flaky_create)))
+        llm = make_compat_translation_llm(fake_client, "demo-model", network_retries=2, backoff_delays=(0.5, 1.5))  # type: ignore[arg-type]
+        with patch("deepagents_lab.translation.time.sleep", side_effect=sleeps.append):
+            text, usage = llm([{"role": "user", "content": "hi"}])
+        self.assertEqual(text, "已成功翻译")
+        self.assertEqual(attempts["count"], 3)
+        self.assertEqual(sleeps, [0.5, 1.5])
+        self.assertEqual(usage["total_tokens"], 15)
+
+        # 400 客户端错误绝不重试
+        bad_attempts = {"count": 0}
+
+        def bad_create(**_kwargs: Any) -> Any:
+            bad_attempts["count"] += 1
+            raise FakeStatusError(400)
+
+        bad_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=bad_create)))
+        bad_llm = make_compat_translation_llm(bad_client, "demo-model", network_retries=2, backoff_delays=(0.5, 1.5))  # type: ignore[arg-type]
+        with self.assertRaises(FakeStatusError):
+            bad_llm([{"role": "user", "content": "hi"}])
+        self.assertEqual(bad_attempts["count"], 1)
+
+    def test_retry_single_block_force_translates_code_block(self) -> None:
+        """验证默认 retry 跳过 code 块，显式 force=True 时按需翻译并注入 code 专用提示词。"""
+        with TempDir(prefix="translation-force-code-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "code",
+                        "bbox": [189, 101, 805, 238],
+                        "content": {
+                            "code_caption": [{"type": "text", "content": "Figure 1: Memory examples."}],
+                            "code_content": "World Network: Alice works at Google on the AI team.",
+                        },
+                    }
+                ]
+            ]
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            prompts: list[str] = []
+
+            def fake_code_llm(messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
+                prompts.append(messages[0]["content"])
+                payload = json.loads(messages[-1]["content"])
+                return (
+                    json.dumps(
+                        {"id": payload["id"], "text": "图 1：记忆示例。\n\n世界网络：Alice 在 Google AI 团队工作。"},
+                        ensure_ascii=False,
+                    ),
+                    {"prompt_tokens": 25, "completion_tokens": 20, "total_tokens": 45, "cached_tokens": 0},
+                )
+
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                bid = doc.block_id(0)
+                # 默认 force=False 仍原样跳过
+                unchanged, zero_usage = retry_single_block(store, bid, "zh-CN", fake_code_llm)
+                self.assertEqual(unchanged["status"], "skipped")
+                self.assertEqual(zero_usage["total_tokens"], 0)
+                self.assertEqual(prompts, [])
+
+                # 用户主动点击「翻译」传 force=True 后翻译成功并持久化 done
+                updated, usage = retry_single_block(store, bid, "zh-CN", fake_code_llm, force=True)
+                self.assertEqual(updated["status"], "done")
+                self.assertIn("图 1：记忆示例。", updated["translated_text"])
+                self.assertGreater(usage["total_tokens"], 0)
+                self.assertIn('kind == "code"', prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

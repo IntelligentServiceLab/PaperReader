@@ -9,6 +9,7 @@ import type {
   HighlightColor,
   PdfHighlightItem,
   PendingRegion,
+  TextBoxStyle,
   TocHighlightTarget,
   TranslationBlock,
   ViewportAnchor,
@@ -87,7 +88,8 @@ export interface PdfWorkspaceProps {
     color: HighlightColor;
     selected_text: string;
     font_size: number;
-  }) => Promise<void>;
+    style?: TextBoxStyle | null;
+  }) => Promise<PdfHighlightItem | null>;
   onUpdateHighlight: (
     id: number,
     payload: {
@@ -96,6 +98,7 @@ export interface PdfWorkspaceProps {
       selected_text?: string;
       font_size?: number;
       rects?: BBox[];
+      style?: TextBoxStyle | null;
     }
   ) => Promise<void>;
   onDeleteHighlight: (id: number) => Promise<void>;
@@ -141,7 +144,13 @@ export interface PageBoxProps {
   getCachedTextContent: (pageNum: number) => Promise<TextContent>;
   onPageMeasured: (pageNum: number, node: HTMLDivElement | null) => void;
   onRegionSelected: (region: PendingRegion) => void;
-  onDropDraftTextBox: (pageNum: number, x0: number, y0: number) => void;
+  onDropDraftTextBox: (
+    pageNum: number,
+    x0: number,
+    y0: number,
+    widthNorm?: number,
+    minHeightNorm?: number
+  ) => void;
   onSelectTextBox: (id: number) => void;
   onStartEditTextBox: (id: number) => void;
   onStopEditTextBox: () => void;
@@ -151,6 +160,7 @@ export interface PageBoxProps {
     color: HighlightColor;
     selected_text: string;
     font_size: number;
+    style?: TextBoxStyle | null;
   }) => Promise<void>;
   onCancelDraftTextBox: () => void;
   onUpdateTextBox: (
@@ -160,6 +170,7 @@ export interface PageBoxProps {
       selected_text?: string;
       font_size?: number;
       rects?: BBox[];
+      style?: TextBoxStyle | null;
     }
   ) => Promise<void>;
   onDeleteTextBox: (id: number) => Promise<void>;

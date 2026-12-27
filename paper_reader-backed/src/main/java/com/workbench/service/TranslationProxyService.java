@@ -334,6 +334,9 @@ public class TranslationProxyService {
     private TranslateLangRequest normalizeLangRequest(TranslateLangRequest request) {
         TranslateLangRequest normalized = new TranslateLangRequest();
         normalized.setLang(normalizeLang(request != null ? request.getLang() : null));
+        if (request != null && Boolean.TRUE.equals(request.getForce())) {
+            normalized.setForce(Boolean.TRUE);
+        }
         return normalized;
     }
 

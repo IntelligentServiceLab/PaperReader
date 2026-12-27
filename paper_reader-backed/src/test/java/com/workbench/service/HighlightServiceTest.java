@@ -240,12 +240,18 @@ class HighlightServiceTest {
         req.setColor("ink");
         req.setFontSize(18);
         req.setSelectedText("这里推导使用了 Cauchy-Schwarz 不等式");
+        Map<String, Object> initialStyle = new java.util.HashMap<>();
+        initialStyle.put("bg", "white");
+        initialStyle.put("border", true);
+        req.setStyle(initialStyle);
 
         HighlightResp created = highlightService.createHighlight(1L, "paper_1", req);
         assertEquals(120L, created.getId());
         assertEquals("textbox", created.getKind());
         assertEquals("ink", created.getColor());
         assertEquals(18, created.getFontSize());
+        assertEquals("white", created.getStyle().get("bg"));
+        assertEquals(true, created.getStyle().get("border"));
         assertEquals("这里推导使用了 Cauchy-Schwarz 不等式", created.getSelectedText());
 
         ArgumentCaptor<UserPdfHighlight> insertCaptor = ArgumentCaptor.forClass(UserPdfHighlight.class);
@@ -253,7 +259,7 @@ class HighlightServiceTest {
         UserPdfHighlight stored = insertCaptor.getValue();
         when(userPdfHighlightMapper.selectById(120L)).thenReturn(stored);
 
-        // 局部更新 selected_text / rects / font_size / ink 颜色
+        // 局部更新 selected_text / rects / font_size / ink 颜色（未传 style 时保留原 style）
         UpdateHighlightRequest patchReq = new UpdateHighlightRequest();
         patchReq.setSelectedText("  更新后的文字框批注内容  ");
         patchReq.setRects(Collections.singletonList(Arrays.asList(150.0, 260.0, 480.0, 350.0)));
@@ -266,6 +272,40 @@ class HighlightServiceTest {
         assertEquals(Arrays.asList(150.0, 260.0, 480.0, 350.0), updated.getRects().get(0));
         assertEquals(22, updated.getFontSize());
         assertEquals("blue", updated.getColor());
+        assertEquals("white", updated.getStyle().get("bg"));
+        assertEquals(true, updated.getStyle().get("border"));
+
+        // 更新 style 为 tinted 无边框
+        UpdateHighlightRequest styleReq = new UpdateHighlightRequest();
+        Map<String, Object> nextStyle = new java.util.HashMap<>();
+        nextStyle.put("bg", "tinted");
+        nextStyle.put("border", false);
+        styleReq.setStyle(nextStyle);
+        HighlightResp styleUpdated = highlightService.updateHighlight(1L, 120L, styleReq);
+        assertEquals("tinted", styleUpdated.getStyle().get("bg"));
+        assertEquals(false, styleUpdated.getStyle().get("border"));
+
+        // 非法 style.bg / 非法键 / 非布尔 border 返回 400
+        UpdateHighlightRequest badBgReq = new UpdateHighlightRequest();
+        Map<String, Object> badBg = new java.util.HashMap<>();
+        badBg.put("bg", "neon");
+        badBgReq.setStyle(badBg);
+        assertEquals(400, assertThrows(BizException.class,
+                () -> highlightService.updateHighlight(1L, 120L, badBgReq)).getCode());
+
+        UpdateHighlightRequest badKeyReq = new UpdateHighlightRequest();
+        Map<String, Object> badKey = new java.util.HashMap<>();
+        badKey.put("script", "alert(1)");
+        badKeyReq.setStyle(badKey);
+        assertEquals(400, assertThrows(BizException.class,
+                () -> highlightService.updateHighlight(1L, 120L, badKeyReq)).getCode());
+
+        UpdateHighlightRequest badBorderReq = new UpdateHighlightRequest();
+        Map<String, Object> badBorder = new java.util.HashMap<>();
+        badBorder.put("border", "yes");
+        badBorderReq.setStyle(badBorder);
+        assertEquals(400, assertThrows(BizException.class,
+                () -> highlightService.updateHighlight(1L, 120L, badBorderReq)).getCode());
 
         // 切换回 ink 颜色，仅传 color 不覆盖其他字段
         UpdateHighlightRequest inkReq = new UpdateHighlightRequest();
@@ -273,6 +313,7 @@ class HighlightServiceTest {
         HighlightResp inkUpdated = highlightService.updateHighlight(1L, 120L, inkReq);
         assertEquals("ink", inkUpdated.getColor());
         assertEquals(22, inkUpdated.getFontSize());
+        assertEquals("tinted", inkUpdated.getStyle().get("bg"));
         assertEquals("更新后的文字框批注内容", inkUpdated.getSelectedText());
 
         // 非法 kind 返回 400

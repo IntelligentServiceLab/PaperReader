@@ -14,6 +14,7 @@ import {
 import { BookOpen, FileUp, Hand, SquareDashedMousePointer, Type, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
+  DEFAULT_NEW_TEXTBOX_STYLE,
   readStoredHighlightStyle,
   saveStoredHighlightStyle,
   type HighlightDisplayStyle,
@@ -441,7 +442,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       {textBoxMode && !selectMode && paperId && !loading && !error && (
         <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
           <Type className="w-3.5 h-3.5 text-[#FBBF24]" />
-          <span>点击页面任意空白处落笔输入文字 · 按 Esc 退出</span>
+          <span>点击放置或拖拽拉出自由文字框 · 按 Esc 退出</span>
           <button
             type="button"
             onClick={onExitTextBoxMode}
@@ -676,16 +677,18 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 getCachedTextContent={getCachedTextContent}
                 onPageMeasured={registerPageNode}
                 onRegionSelected={onRegionSelected}
-                onDropDraftTextBox={(pNum, x0, y0) => {
+                onDropDraftTextBox={(pNum, x0, y0, widthNorm = 240, minHeightNorm) => {
                   setSelectedTextBoxId(null);
                   setEditingTextBoxId(null);
                   setDraftTextBox({
                     pageNum: pNum,
                     x0,
                     y0,
-                    widthNorm: 240,
+                    widthNorm,
+                    minHeightNorm,
                     color: 'ink',
                     fontSize: 14,
+                    style: { ...DEFAULT_NEW_TEXTBOX_STYLE },
                   });
                 }}
                 onSelectTextBox={(id) => {
@@ -700,7 +703,11 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 onStopEditTextBox={() => setEditingTextBoxId(null)}
                 onCommitDraftTextBox={async (payload) => {
                   setDraftTextBox(null);
-                  await onCreateTextBox(payload);
+                  const created = await onCreateTextBox(payload);
+                  onExitTextBoxMode();
+                  if (created?.id) {
+                    setSelectedTextBoxId(created.id);
+                  }
                 }}
                 onCancelDraftTextBox={() => setDraftTextBox(null)}
                 onUpdateTextBox={onUpdateHighlight}

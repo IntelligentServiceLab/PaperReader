@@ -1,15 +1,24 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { GripHorizontal, Minus, Pencil, Plus, Trash2 } from 'lucide-react';
-import type { BBox, HighlightColor, PdfHighlightItem } from '../types/workbench';
-import { getHighlightColorMeta, TEXTBOX_COLORS } from '../utils/highlights';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Check, GripHorizontal, Minus, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
+import type { BBox, HighlightColor, PdfHighlightItem, TextBoxStyle } from '../types/workbench';
+import {
+  DEFAULT_NEW_TEXTBOX_STYLE,
+  getTextBoxSurfaceStyle,
+  LEGACY_TEXTBOX_STYLE,
+  resolveTextBoxStyle,
+  TEXTBOX_BG_OPTIONS,
+  TEXTBOX_COLORS,
+} from '../utils/highlights';
 
 export interface DraftTextBoxState {
   pageNum: number;
   x0: number;
   y0: number;
   widthNorm: number;
+  minHeightNorm?: number;
   color: HighlightColor;
   fontSize: number;
+  style?: TextBoxStyle;
 }
 
 interface PageTextBoxLayerProps {
@@ -30,6 +39,7 @@ interface PageTextBoxLayerProps {
     color: HighlightColor;
     selected_text: string;
     font_size: number;
+    style?: TextBoxStyle | null;
   }) => Promise<void>;
   onCancelDraft: () => void;
   onUpdateTextBox: (
@@ -39,16 +49,207 @@ interface PageTextBoxLayerProps {
       selected_text?: string;
       font_size?: number;
       rects?: BBox[];
+      style?: TextBoxStyle | null;
     }
   ) => Promise<void>;
   onDeleteTextBox: (id: number) => Promise<void>;
+}
+
+interface TextBoxToolbarProps {
+  color: HighlightColor;
+  fontSize: number;
+  style: Required<TextBoxStyle>;
+  placeBelow: boolean;
+  isDraft?: boolean;
+  onChangeColor: (color: HighlightColor) => void;
+  onChangeFontSize: (fontSize: number) => void;
+  onChangeStyle: (patch: Partial<TextBoxStyle>) => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+  onDone?: () => void;
+  onCancel?: () => void;
+}
+
+/**
+ * 新建草稿态与选中/编辑态共用的自由文字框悬浮样式工具条。
+ * 所有按钮通过 onMouseDown preventDefault 防止抢夺 textarea 焦点导致 premature onBlur。
+ */
+function TextBoxToolbar({
+  color,
+  fontSize,
+  style,
+  placeBelow,
+  isDraft = false,
+  onChangeColor,
+  onChangeFontSize,
+  onChangeStyle,
+  onEdit,
+  onDelete,
+  onDone,
+  onCancel,
+}: TextBoxToolbarProps) {
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      className={`ios-modal-enter absolute left-1/2 -translate-x-1/2 ${
+        placeBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+      } z-40 inline-flex items-center gap-1 px-2 py-1 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_24px_rgba(0,0,0,0.28)] border border-white/15 whitespace-nowrap select-none`}
+    >
+      {/* 6 text colors */}
+      <div className="inline-flex items-center gap-1 px-0.5">
+        {TEXTBOX_COLORS.map((c) => {
+          const active = color === c.key;
+          return (
+            <button
+              key={c.key}
+              type="button"
+              title={c.label}
+              aria-label={c.label}
+              onClick={() => onChangeColor(c.key)}
+              style={{ backgroundColor: c.dot }}
+              className={`w-3.5 h-3.5 rounded-full cursor-pointer transition-transform ${
+                active
+                  ? 'scale-115 ring-2 ring-white ring-offset-1 ring-offset-[#1C1917]'
+                  : 'border border-white/25 hover:scale-115 opacity-85 hover:opacity-100'
+              }`}
+            />
+          );
+        })}
+      </div>
+
+      <div className="w-px h-3.5 bg-white/15 mx-0.5" />
+
+      {/* Font size A- / value / A+ */}
+      <button
+        type="button"
+        disabled={fontSize <= 8}
+        onClick={() => onChangeFontSize(Math.max(8, fontSize - 2))}
+        title="减小字号"
+        className="h-6 px-1 rounded-lg hover:bg-white/15 disabled:opacity-35 text-[11px] font-medium inline-flex items-center gap-0.5 cursor-pointer"
+      >
+        <span className="text-[11px]">A</span>
+        <Minus className="w-2.5 h-2.5" />
+      </button>
+      <span className="text-[10.5px] font-mono tabular-nums text-white/75 min-w-[18px] text-center">
+        {fontSize}
+      </span>
+      <button
+        type="button"
+        disabled={fontSize >= 72}
+        onClick={() => onChangeFontSize(Math.min(72, fontSize + 2))}
+        title="增大字号"
+        className="h-6 px-1 rounded-lg hover:bg-white/15 disabled:opacity-35 text-[11px] font-medium inline-flex items-center gap-0.5 cursor-pointer"
+      >
+        <span className="text-[11px]">A</span>
+        <Plus className="w-2.5 h-2.5" />
+      </button>
+
+      <div className="w-px h-3.5 bg-white/15 mx-0.5" />
+
+      {/* Extensible surface background mode: transparent / white / tinted */}
+      <div className="inline-flex items-center p-0.5 rounded-lg bg-white/10">
+        {TEXTBOX_BG_OPTIONS.map((opt) => {
+          const active = style.bg === opt.key;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => onChangeStyle({ bg: opt.key })}
+              title={`背景：${opt.label}`}
+              className={`h-5 px-1.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors ${
+                active
+                  ? 'bg-white text-[#1C1917]'
+                  : 'text-white/75 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Border toggle */}
+      <button
+        type="button"
+        onClick={() => onChangeStyle({ border: !style.border })}
+        title={style.border ? '隐藏边框' : '显示边框'}
+        aria-pressed={style.border}
+        className={`h-6 px-1.5 rounded-lg text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+          style.border
+            ? 'bg-[#D97706]/28 text-[#FDE68A] ring-1 ring-[#F59E0B]/50'
+            : 'text-white/70 hover:text-white hover:bg-white/15'
+        }`}
+      >
+        <Square className="w-2.5 h-2.5" />
+        <span>边框</span>
+      </button>
+
+      <div className="w-px h-3.5 bg-white/15 mx-0.5" />
+
+      {isDraft ? (
+        <>
+          <button
+            type="button"
+            onClick={onDone}
+            title="保存文字框 (Ctrl+Enter)"
+            className="h-6 px-1.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[10.5px] font-medium inline-flex items-center gap-0.5 cursor-pointer transition-colors"
+          >
+            <Check className="w-3 h-3" />
+            <span>完成</span>
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            title="取消 (Esc)"
+            className="h-6 w-6 rounded-lg hover:bg-white/15 text-white/70 hover:text-white inline-flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </>
+      ) : (
+        <>
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              title="编辑文字内容"
+              className="h-6 px-1.5 rounded-lg hover:bg-white/15 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Pencil className="w-3 h-3 text-[#FBBF24]" />
+              <span>编辑</span>
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              title="删除文字框"
+              className="h-6 px-1.5 rounded-lg hover:bg-white/15 text-[#FCA5A5] text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 interface DraftTextBoxEditorProps {
   draft: DraftTextBoxState;
   scale: number;
   pageHeight: number;
-  onCommit: (text: string, heightNorm: number) => Promise<void>;
+  onCommit: (payload: {
+    text: string;
+    heightNorm: number;
+    color: HighlightColor;
+    fontSize: number;
+    style: Required<TextBoxStyle>;
+  }) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -60,11 +261,28 @@ function DraftTextBoxEditor({
   onCancel,
 }: DraftTextBoxEditorProps) {
   const [text, setText] = useState('');
+  const [color, setColor] = useState<HighlightColor>(draft.color);
+  const [fontSize, setFontSize] = useState<number>(draft.fontSize);
+  const [style, setStyle] = useState<Required<TextBoxStyle>>(() =>
+    resolveTextBoxStyle(draft.style, DEFAULT_NEW_TEXTBOX_STYLE)
+  );
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const doneRef = useRef(false);
-  const meta = getHighlightColorMeta(draft.color);
-  const textColor = meta.textLight;
-  const scaledFont = Math.max(10, Math.round(draft.fontSize * scale * 10) / 10);
+  const scaledFont = Math.max(10, Math.round(fontSize * scale * 10) / 10);
+  const surface = getTextBoxSurfaceStyle(color, style);
+  const minHeightPx =
+    draft.minHeightNorm && pageHeight > 0
+      ? Math.max(36, Math.round((draft.minHeightNorm / 1000) * pageHeight))
+      : undefined;
+  const placeBelow = draft.y0 < 90;
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, minHeightPx ? minHeightPx - 16 : 44)}px`;
+  }, [text, scaledFont, minHeightPx]);
 
   const commitIfNeeded = async () => {
     if (doneRef.current) return;
@@ -76,7 +294,13 @@ function DraftTextBoxEditor({
     }
     const hPx = boxRef.current?.offsetHeight ?? 48;
     const heightNorm = pageHeight > 0 ? (hPx / pageHeight) * 1000 : 40;
-    await onCommit(trimmed, Math.max(24, Math.round(heightNorm * 10) / 10));
+    await onCommit({
+      text: trimmed,
+      heightNorm: Math.max(24, Math.round(heightNorm * 10) / 10),
+      color,
+      fontSize,
+      style,
+    });
   };
 
   return (
@@ -86,14 +310,33 @@ function DraftTextBoxEditor({
         left: `${(draft.x0 / 10).toFixed(2)}%`,
         top: `${(draft.y0 / 10).toFixed(2)}%`,
         width: `${(draft.widthNorm / 10).toFixed(2)}%`,
+        backgroundColor: surface.backgroundColor,
+        boxShadow: surface.boxShadow ?? '0 4px 16px rgba(28, 25, 23, 0.1)',
       }}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute z-30 rounded-lg bg-transparent border border-dashed border-[#D97706] p-2"
+      className="pointer-events-auto absolute z-30 rounded-lg border border-dashed border-[#D97706] p-2 transition-colors"
     >
+      <TextBoxToolbar
+        isDraft
+        color={color}
+        fontSize={fontSize}
+        style={style}
+        placeBelow={placeBelow}
+        onChangeColor={setColor}
+        onChangeFontSize={setFontSize}
+        onChangeStyle={(patch) => setStyle((prev) => ({ ...prev, ...patch }))}
+        onDone={() => void commitIfNeeded()}
+        onCancel={() => {
+          doneRef.current = true;
+          onCancel();
+        }}
+      />
+
       <textarea
+        ref={textareaRef}
         autoFocus
-        rows={2}
+        rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => void commitIfNeeded()}
@@ -109,12 +352,12 @@ function DraftTextBoxEditor({
           }
         }}
         style={{
-          color: textColor,
+          color: surface.textColor,
           fontSize: `${scaledFont}px`,
           lineHeight: 1.45,
         }}
         placeholder="输入批注文字… (Ctrl+Enter 保存)"
-        className="w-full bg-transparent focus:outline-none resize-none placeholder:text-[#9CA3AF]"
+        className="w-full block bg-transparent focus:outline-none resize-none overflow-hidden placeholder:text-[#9CA3AF]"
       />
     </div>
   );
@@ -135,6 +378,7 @@ interface TextBoxCardProps {
     selected_text?: string;
     font_size?: number;
     rects?: BBox[];
+    style?: TextBoxStyle | null;
   }) => Promise<void>;
   onDelete: () => Promise<void>;
 }
@@ -156,6 +400,7 @@ function TextBoxCard({
   const [dragRect, setDragRect] = useState<BBox | null>(null);
   const [resizePreview, setResizePreview] = useState<{ rect: BBox; fontSize?: number } | null>(null);
   const [editDraft, setEditDraft] = useState(tb.selected_text);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const savingEditRef = useRef(false);
 
   useEffect(() => {
@@ -169,9 +414,17 @@ function TextBoxCard({
   const widthNorm = Math.max(60, activeRect[2] - activeRect[0]);
   const fontSize = resizePreview?.fontSize ?? (tb.font_size ?? 14);
   const scaledFont = Math.max(6, Math.round(fontSize * scale * 10) / 10);
-  const meta = getHighlightColorMeta(tb.color);
-  const textColor = meta.textLight;
-  const placeBelow = activeRect[1] < 75;
+  const resolvedStyle = resolveTextBoxStyle(tb.style, LEGACY_TEXTBOX_STYLE);
+  const surface = getTextBoxSurfaceStyle(tb.color, resolvedStyle);
+  const placeBelow = activeRect[1] < 90;
+
+  useLayoutEffect(() => {
+    if (!isEditing) return;
+    const el = editTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, 32)}px`;
+  }, [isEditing, editDraft, scaledFont]);
 
   const commitEdit = async () => {
     if (savingEditRef.current) return;
@@ -199,11 +452,12 @@ function TextBoxCard({
 
     const onMove = (moveEv: MouseEvent) => {
       if (pageWidth <= 0 || pageHeight <= 0) return;
+      if (Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) < 3 && !moved) {
+        return;
+      }
+      moved = true;
       const dxNorm = ((moveEv.clientX - startX) / pageWidth) * 1000;
       const dyNorm = ((moveEv.clientY - startY) / pageHeight) * 1000;
-      if (Math.abs(dxNorm) > 1.2 || Math.abs(dyNorm) > 1.2) {
-        moved = true;
-      }
       const nx0 = Math.max(0, Math.min(1000 - w, Math.round((x0 + dxNorm) * 10) / 10));
       const ny0 = Math.max(0, Math.min(1000 - h, Math.round((y0 + dyNorm) * 10) / 10));
       latestRect = [nx0, ny0, Math.round((nx0 + w) * 10) / 10, Math.round((ny0 + h) * 10) / 10];
@@ -310,12 +564,25 @@ function TextBoxCard({
     window.addEventListener('mouseup', onUp);
   };
 
+  const borderStyle =
+    isSelected || isEditing
+      ? '1px dashed #D97706'
+      : surface.borderColor
+        ? `1px solid ${surface.borderColor}`
+        : '1px solid transparent';
+
   return (
     <div
       style={{
         left: `${(activeRect[0] / 10).toFixed(2)}%`,
         top: `${(activeRect[1] / 10).toFixed(2)}%`,
         width: `${(widthNorm / 10).toFixed(2)}%`,
+        backgroundColor: surface.backgroundColor,
+        border: borderStyle,
+        boxShadow:
+          isSelected || isEditing
+            ? '0 4px 16px rgba(217, 119, 6, 0.14)'
+            : surface.boxShadow,
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -326,103 +593,36 @@ function TextBoxCard({
         onSelect();
         onStartEdit();
       }}
-      onMouseDown={(e) => e.stopPropagation()}
-      className={`group pointer-events-auto absolute rounded-lg bg-transparent border transition-colors ${
+      onMouseDown={handleDragStart}
+      className={`group pointer-events-auto absolute rounded-lg transition-shadow ${
         isSelected || isEditing ? 'z-30' : 'z-20'
-      } ${
-        isSelected || isEditing
-          ? 'border-dashed border-[#D97706]'
-          : 'border-transparent hover:border-dashed hover:border-black/20'
+      } ${!isEditing ? 'cursor-grab active:cursor-grabbing' : ''} ${
+        !isSelected && !isEditing && !surface.borderColor
+          ? 'hover:border-dashed hover:border-black/20'
+          : ''
       }`}
     >
-      {/* Floating Mini Toolbar above selected textbox */}
-      {isSelected && !isEditing && !dragRect && !resizePreview && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          className={`ios-modal-enter absolute left-1/2 -translate-x-1/2 ${
-            placeBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
-          } z-40 inline-flex items-center gap-1 px-2 py-1 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_24px_rgba(0,0,0,0.28)] border border-white/15 whitespace-nowrap select-none`}
-        >
-          {/* 6 color dots */}
-          <div className="inline-flex items-center gap-1 px-0.5">
-            {TEXTBOX_COLORS.map((c) => {
-              const active = tb.color === c.key;
-              return (
-                <button
-                  key={c.key}
-                  type="button"
-                  title={c.label}
-                  aria-label={c.label}
-                  onClick={() => void onUpdate({ color: c.key })}
-                  style={{ backgroundColor: c.dot }}
-                  className={`w-3.5 h-3.5 rounded-full cursor-pointer transition-transform ${
-                    active
-                      ? 'scale-115 ring-2 ring-white ring-offset-1 ring-offset-[#1C1917]'
-                      : 'border border-white/25 hover:scale-115 opacity-85 hover:opacity-100'
-                  }`}
-                />
-              );
-            })}
-          </div>
-
-          <div className="w-px h-3.5 bg-white/15 mx-0.5" />
-
-          {/* Font size A- / A+ */}
-          <button
-            type="button"
-            disabled={fontSize <= 8}
-            onClick={() => void onUpdate({ font_size: Math.max(8, fontSize - 2) })}
-            title="减小字号"
-            className="h-6 px-1.5 rounded-lg hover:bg-white/15 disabled:opacity-35 text-[11px] font-medium inline-flex items-center gap-0.5 cursor-pointer"
-          >
-            <span className="text-[11px]">A</span>
-            <Minus className="w-2.5 h-2.5" />
-          </button>
-          <span className="text-[10.5px] font-mono tabular-nums text-white/70 px-0.5">
-            {fontSize}
-          </span>
-          <button
-            type="button"
-            disabled={fontSize >= 72}
-            onClick={() => void onUpdate({ font_size: Math.min(72, fontSize + 2) })}
-            title="增大字号"
-            className="h-6 px-1.5 rounded-lg hover:bg-white/15 disabled:opacity-35 text-[11px] font-medium inline-flex items-center gap-0.5 cursor-pointer"
-          >
-            <span className="text-[11px]">A</span>
-            <Plus className="w-2.5 h-2.5" />
-          </button>
-
-          <div className="w-px h-3.5 bg-white/15 mx-0.5" />
-
-          <button
-            type="button"
-            onClick={onStartEdit}
-            title="编辑文字内容"
-            className="h-6 px-1.5 rounded-lg hover:bg-white/15 text-[11px] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Pencil className="w-3 h-3 text-[#FBBF24]" />
-            <span>编辑</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void onDelete()}
-            title="删除文字框"
-            className="h-6 px-1.5 rounded-lg hover:bg-white/15 text-[#FCA5A5] text-[11px] inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        </div>
+      {/* Shared Floating Style Toolbar (also available while editing) */}
+      {(isSelected || isEditing) && !dragRect && !resizePreview && (
+        <TextBoxToolbar
+          color={tb.color}
+          fontSize={fontSize}
+          style={resolvedStyle}
+          placeBelow={placeBelow}
+          onChangeColor={(nextColor) => void onUpdate({ color: nextColor })}
+          onChangeFontSize={(nextSize) => void onUpdate({ font_size: nextSize })}
+          onChangeStyle={(patch) => void onUpdate({ style: { ...resolvedStyle, ...patch } })}
+          onEdit={!isEditing ? onStartEdit : undefined}
+          onDelete={() => void onDelete()}
+        />
       )}
 
-      {/* Subtle Top Drag Handle */}
+      {/* Subtle Top Drag Hint */}
       {!isEditing && (
         <div
-          onMouseDown={handleDragStart}
-          title="按住拖拽移动文字框位置"
-          className={`h-3.5 flex items-center justify-center cursor-grab active:cursor-grabbing rounded-t-lg transition-opacity ${
-            isSelected ? 'opacity-90' : 'opacity-0 group-hover:opacity-80'
+          title="按住文字框任意位置拖动移动"
+          className={`h-3 flex items-center justify-center rounded-t-lg transition-opacity ${
+            isSelected ? 'opacity-80' : 'opacity-0 group-hover:opacity-65'
           }`}
         >
           <GripHorizontal className="w-3.5 h-3.5 text-black/35" />
@@ -433,10 +633,12 @@ function TextBoxCard({
       <div className={`px-2.5 pb-2 ${isEditing ? 'pt-2' : 'pt-0.5'}`}>
         {isEditing ? (
           <textarea
+            ref={editTextareaRef}
             autoFocus
-            rows={Math.max(2, Math.min(6, tb.selected_text.split('\n').length))}
+            rows={1}
             value={editDraft}
             onChange={(e) => setEditDraft(e.target.value)}
+            onMouseDown={(e) => e.stopPropagation()}
             onBlur={() => void commitEdit()}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -450,16 +652,16 @@ function TextBoxCard({
               }
             }}
             style={{
-              color: textColor,
+              color: surface.textColor,
               fontSize: `${scaledFont}px`,
               lineHeight: 1.45,
             }}
-            className="w-full bg-transparent focus:outline-none resize-none"
+            className="w-full block bg-transparent focus:outline-none resize-none overflow-hidden"
           />
         ) : (
           <div
             style={{
-              color: textColor,
+              color: surface.textColor,
               fontSize: `${scaledFont}px`,
               lineHeight: 1.45,
             }}
@@ -536,18 +738,22 @@ export function PageTextBoxLayer({
           draft={draftTextBox}
           scale={scale}
           pageHeight={pageHeight}
-          onCancel={onCancelDraft}
-          onCommit={async (selectedText, heightNorm) => {
-            const x1 = Math.min(995, Math.round((draftTextBox.x0 + draftTextBox.widthNorm) * 10) / 10);
+          onCommit={async ({ text, heightNorm, color, fontSize, style }) => {
+            const x1 = Math.min(
+              995,
+              Math.round((draftTextBox.x0 + draftTextBox.widthNorm) * 10) / 10
+            );
             const y1 = Math.min(995, Math.round((draftTextBox.y0 + heightNorm) * 10) / 10);
             await onCommitDraft({
-              pdf_page: pageNum,
+              pdf_page: draftTextBox.pageNum,
               rects: [[draftTextBox.x0, draftTextBox.y0, x1, y1]],
-              color: draftTextBox.color,
-              selected_text: selectedText,
-              font_size: draftTextBox.fontSize,
+              color,
+              selected_text: text,
+              font_size: fontSize,
+              style,
             });
           }}
+          onCancel={onCancelDraft}
         />
       )}
     </>

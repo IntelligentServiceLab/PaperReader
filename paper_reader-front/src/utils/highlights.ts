@@ -1,4 +1,4 @@
-import type { BBox, HighlightColor } from '../types/workbench';
+import type { BBox, HighlightColor, TextBoxBgStyle, TextBoxStyle } from '../types/workbench';
 
 /** 高亮渲染风格：荧光色块 / 彩色下划线（纯前端偏好，存 localStorage）。 */
 export type HighlightDisplayStyle = 'fill' | 'underline';
@@ -115,6 +115,77 @@ export function getHighlightColorMeta(color: HighlightColor): HighlightColorMeta
   return (
     TEXTBOX_COLORS.find((item) => item.key === color) ?? HIGHLIGHT_COLORS[0]
   );
+}
+
+export const DEFAULT_NEW_TEXTBOX_STYLE: Required<TextBoxStyle> = {
+  bg: 'white',
+  border: true,
+};
+
+export const LEGACY_TEXTBOX_STYLE: Required<TextBoxStyle> = {
+  bg: 'transparent',
+  border: false,
+};
+
+export const TEXTBOX_BG_OPTIONS: readonly { key: TextBoxBgStyle; label: string }[] = [
+  { key: 'transparent', label: '透明' },
+  { key: 'white', label: '白底' },
+  { key: 'tinted', label: '便签' },
+] as const;
+
+/** 将后端可空 style_json 归一化为完整的展示样式对象（兼容历史老数据）。 */
+export function resolveTextBoxStyle(
+  raw?: TextBoxStyle | null,
+  fallback: Required<TextBoxStyle> = LEGACY_TEXTBOX_STYLE
+): Required<TextBoxStyle> {
+  const bg: TextBoxBgStyle =
+    raw?.bg === 'transparent' || raw?.bg === 'white' || raw?.bg === 'tinted'
+      ? raw.bg
+      : fallback.bg;
+  const border = typeof raw?.border === 'boolean' ? raw.border : fallback.border;
+  return { bg, border };
+}
+
+const TINTED_BG_BY_COLOR: Record<HighlightColor, string> = {
+  ink: 'rgba(245, 244, 240, 0.94)',
+  yellow: 'rgba(254, 249, 195, 0.92)',
+  green: 'rgba(220, 252, 231, 0.92)',
+  blue: 'rgba(219, 234, 254, 0.92)',
+  pink: 'rgba(252, 231, 243, 0.92)',
+  purple: 'rgba(243, 232, 255, 0.92)',
+};
+
+export function getTextBoxSurfaceStyle(
+  color: HighlightColor,
+  style: Required<TextBoxStyle>
+): {
+  backgroundColor: string;
+  borderColor?: string;
+  boxShadow?: string;
+  textColor: string;
+} {
+  const meta = getHighlightColorMeta(color);
+  if (style.bg === 'white') {
+    return {
+      backgroundColor: 'rgba(255, 255, 255, 0.94)',
+      borderColor: style.border ? 'rgba(28, 25, 23, 0.22)' : undefined,
+      boxShadow: '0 2px 10px rgba(28, 25, 23, 0.08)',
+      textColor: meta.textLight,
+    };
+  }
+  if (style.bg === 'tinted') {
+    return {
+      backgroundColor: TINTED_BG_BY_COLOR[color] ?? TINTED_BG_BY_COLOR.yellow,
+      borderColor: style.border ? meta.ring : undefined,
+      boxShadow: '0 2px 10px rgba(28, 25, 23, 0.07)',
+      textColor: meta.textLight,
+    };
+  }
+  return {
+    backgroundColor: 'transparent',
+    borderColor: style.border ? meta.stripe : undefined,
+    textColor: meta.textLight,
+  };
 }
 
 export function mergeBBoxes(rects: BBox[]): BBox {

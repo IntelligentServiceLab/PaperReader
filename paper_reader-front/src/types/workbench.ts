@@ -119,12 +119,20 @@ export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple' | '
 
 export type HighlightKind = 'highlight' | 'textbox';
 
+export type TextBoxBgStyle = 'transparent' | 'white' | 'tinted';
+
+export interface TextBoxStyle {
+  bg?: TextBoxBgStyle;
+  border?: boolean;
+}
+
 export interface PdfHighlightItem {
   id: number;
   paper_id: string;
   pdf_page: number;
   kind?: HighlightKind;
   font_size?: number;
+  style?: TextBoxStyle | null;
   rects: BBox[];
   color: HighlightColor;
   selected_text: string;

@@ -419,13 +419,18 @@ export async function cancelTranslationApi(
 export async function retryTranslationBlockApi(
   paperId: string,
   blockId: string,
-  lang = 'zh-CN'
+  lang = 'zh-CN',
+  force = false
 ): Promise<TranslationBlock> {
+  const payload: { lang: string; force?: boolean } = { lang };
+  if (force) {
+    payload.force = true;
+  }
   const res = await apiJson<unknown>(
     `/api/papers/${encodeURIComponent(paperId)}/translation/blocks/${encodeURIComponent(blockId)}/retry`,
     {
       method: 'POST',
-      body: JSON.stringify({ lang }),
+      body: JSON.stringify(payload),
     }
   );
   const rawBlock = isRecord(res) && isRecord(res.block) ? res.block : res;

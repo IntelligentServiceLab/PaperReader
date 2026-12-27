@@ -45,6 +45,7 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    rects_json    JSON         NOT NULL COMMENT '多行 0-1000 归一化矩形数组 [[x0,y0,x1,y1],...]'," +
             "    color         VARCHAR(16)  NOT NULL DEFAULT 'yellow' COMMENT 'yellow/green/blue/pink/purple/ink'," +
             "    font_size     INT          NOT NULL DEFAULT 14 COMMENT '文字框字号(px)'," +
+            "    style_json    JSON         DEFAULT NULL COMMENT '可扩展样式 JSON（bg/border 等）'," +
             "    selected_text TEXT         NOT NULL COMMENT '划选原文'," +
             "    comment       TEXT         DEFAULT NULL COMMENT '用户批注备注'," +
             "    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
@@ -286,6 +287,12 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                     "user_pdf_highlight",
                     "font_size",
                     "ALTER TABLE user_pdf_highlight ADD COLUMN font_size INT NOT NULL DEFAULT 14 COMMENT '文字框字号(px)'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_pdf_highlight",
+                    "style_json",
+                    "ALTER TABLE user_pdf_highlight ADD COLUMN style_json JSON DEFAULT NULL COMMENT '可扩展样式 JSON（bg/border 等）'"
             );
             ensureColumnExists(
                     conn,

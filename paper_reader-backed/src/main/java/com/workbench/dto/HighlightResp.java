@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * PDF 多色荧光高亮 / 自由文字框响应 DTO。
@@ -35,6 +36,9 @@ public class HighlightResp {
 
     @JsonProperty("font_size")
     private Integer fontSize;
+
+    @JsonProperty("style")
+    private Map<String, Object> style;
 
     @JsonProperty("selected_text")
     private String selectedText;

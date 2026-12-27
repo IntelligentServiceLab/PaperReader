@@ -33,6 +33,10 @@ interface WorkbenchCenterPaneProps {
   onChangeTranslationViewMode: (mode: TranslationViewMode) => void;
   splitLeftPct: number;
   transFontScale: number;
+  onSetTransFontScale: (nextScale: number) => void;
+  onTransFontZoomIn: () => void;
+  onTransFontZoomOut: () => void;
+  onResetTransFontScale: () => void;
   onStartResizeSplit: (startClientX: number) => void;
   onResetSplitLeftPct: () => void;
 
@@ -141,6 +145,10 @@ export function WorkbenchCenterPane({
   onChangeTranslationViewMode,
   splitLeftPct,
   transFontScale,
+  onSetTransFontScale,
+  onTransFontZoomIn,
+  onTransFontZoomOut,
+  onResetTransFontScale,
   onStartResizeSplit,
   onResetSplitLeftPct,
   pdfRef,
@@ -472,6 +480,10 @@ export function WorkbenchCenterPane({
               isFitWidth={zoomMode === 'fit-width'}
               scale={scale}
               transFontScale={transFontScale}
+              onSetTransFontScale={onSetTransFontScale}
+              onTransFontZoomIn={onTransFontZoomIn}
+              onTransFontZoomOut={onTransFontZoomOut}
+              onResetTransFontScale={onResetTransFontScale}
               layoutTransitionKey={layoutTransitionKey}
               expectedTransWidth={expectedTransWidth}
               totalPages={totalPages}
@@ -491,6 +503,7 @@ export function WorkbenchCenterPane({
               onStopFull={onStopFull}
               onRetryBlock={onRetryBlock}
               onSelectBlock={onSelectBlock}
+              onClearActiveBlock={onClearCitation}
               onAskTextSelection={onAskTextSelection}
               onEnablePaperAi={onEnablePaperAi}
               onOpenAiSettings={onOpenAiSettings}
@@ -506,6 +519,9 @@ export function WorkbenchCenterPane({
         splitLeftPct={splitLeftPct}
         isResizingLayout={isResizingLayout}
         enabled={Boolean(activePaperId)}
+        rightHandleVisible={rightHandleVisible}
+        onRightHandleMouseEnter={onRightHandleMouseEnter}
+        onRightHandleMouseLeave={onRightHandleMouseLeave}
         onChangeViewMode={onChangeTranslationViewMode}
       />
 

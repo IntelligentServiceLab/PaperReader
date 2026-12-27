@@ -474,6 +474,10 @@ export function WorkbenchPage() {
           onChangeTranslationViewMode={translation.handleChangeTranslationViewMode}
           splitLeftPct={translation.splitLeftPct}
           transFontScale={translation.transFontScale}
+          onSetTransFontScale={translation.handleSetTransFontScale}
+          onTransFontZoomIn={translation.handleTransFontZoomIn}
+          onTransFontZoomOut={translation.handleTransFontZoomOut}
+          onResetTransFontScale={translation.handleResetTransFontScale}
           onStartResizeSplit={translation.startResizeSplit}
           onResetSplitLeftPct={translation.resetSplitLeftPct}
           pdfRef={pdfRef}

@@ -26,6 +26,7 @@ import type {
   PaperItem,
   PdfHighlightItem,
   PendingRegion,
+  TextBoxStyle,
   ThreadItem,
   TocItem,
 } from '../../../types/workbench';
@@ -173,8 +174,9 @@ export function usePaperNotes({
     color: HighlightColor;
     selected_text: string;
     font_size: number;
-  }) => {
-    if (!activePaperId) return;
+    style?: TextBoxStyle | null;
+  }): Promise<PdfHighlightItem | null> => {
+    if (!activePaperId) return null;
     setBannerError(null);
     try {
       const created = await createHighlightApi(activePaperId, {
@@ -183,8 +185,10 @@ export function usePaperNotes({
       });
       setHighlights((prev) => [...prev, created]);
       setActiveHighlightId(created.id);
+      return created;
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '创建文字框批注失败');
+      return null;
     }
   };
 
@@ -196,6 +200,7 @@ export function usePaperNotes({
       selected_text?: string;
       font_size?: number;
       rects?: BBox[];
+      style?: TextBoxStyle | null;
     }
   ) => {
     setBannerError(null);

@@ -31,6 +31,8 @@ public class UserPdfHighlight {
 
     private Integer fontSize;
 
+    private String styleJson;
+
     private String selectedText;
 
     private String comment;

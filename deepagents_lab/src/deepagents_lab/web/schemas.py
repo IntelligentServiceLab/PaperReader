@@ -63,6 +63,8 @@ class TranslateLangRequest(BaseModel):
     """全篇翻译、取消或单块重试的目标语种请求体。"""
 
     lang: str = "zh-CN"
+    # 单块重试专用：为 True 时允许用户按需强制翻译默认跳过的 code 块
+    force: bool = False
 
 
 class PptGenerateRequest(BaseModel):

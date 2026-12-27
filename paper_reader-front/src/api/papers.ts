@@ -10,6 +10,7 @@ import type {
   PaperStatusResponse,
   PaperUploadResponse,
   PdfHighlightItem,
+  TextBoxStyle,
   ReadingStatus,
   ThreadItem,
   TocItem,
@@ -81,6 +82,7 @@ export async function createHighlightApi(
     color: HighlightColor;
     selected_text: string;
     comment?: string;
+    style?: TextBoxStyle | null;
   }
 ): Promise<PdfHighlightItem> {
   return apiJson<PdfHighlightItem>(
@@ -100,6 +102,7 @@ export async function updateHighlightApi(
     selected_text?: string;
     font_size?: number;
     rects?: BBox[];
+    style?: TextBoxStyle | null;
   }
 ): Promise<PdfHighlightItem> {
   return apiJson<PdfHighlightItem>(`/api/v1/highlights/${id}`, {

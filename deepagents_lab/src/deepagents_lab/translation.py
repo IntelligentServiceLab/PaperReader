@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any
 
 from openai import OpenAI
@@ -81,6 +82,13 @@ _ALGORITHM_TRANSLATION_INSTRUCTION = (
     "（如 `Require:`、`Ensure:`、`Input:`、`Output:`、`for ... do`、`if ... then`、`else`、`while`、`end for`、`end if`、`return` 可保留英文或规范对照）"
     "以及所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符原样不动**。"
 )
+_CODE_FORCE_TRANSLATION_INSTRUCTION = (
+    "对于用户主动要求翻译的 `kind == \"code\"` 块：若内容实际为自然语言示例、图注或提示词，"
+    "请保留原有换行、引号与冒号标签结构并完整准确地翻译为目标语种；若包含真实代码语法，"
+    "请保留关键字、变量/类名与缩进结构，仅翻译注释、文档说明及人类可读文案，"
+    "并原样保留所有 `<<MATH_*>>`/`<<CITE_*>>` 占位符。"
+)
+_RETRYABLE_HTTP_STATUS_CODES = {429, 500, 502, 503, 504}
 _NESTED_MATH_DELIMITER_RE = re.compile(r"(?:^|[^\\])(?:\\\(|\\\)|\\\[|\\\]|\$)")
 _DANGLING_SCRIPT_RE = re.compile(r"(?:^|[^\\])[_^]+(?=\s*(?:$|[)}\]]))")
 _ENV_TAG_RE = re.compile(r"(?:^|[^\\])\\(begin|end)\{([a-zA-Z*]+)\}")
@@ -1394,11 +1402,28 @@ def _extract_usage_dict(response: Any) -> dict[str, int]:
     }
 
 
+def _is_retryable_llm_error(exc: Exception) -> bool:
+    """判断翻译 LLM 调用异常是否属于可安全重试的瞬时网络/限流/服务端错误。"""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in _RETRYABLE_HTTP_STATUS_CODES
+    return type(exc).__name__ in (
+        "APIConnectionError",
+        "APITimeoutError",
+        "RateLimitError",
+        "InternalServerError",
+    )
+
+
 def make_compat_translation_llm(
     client: OpenAI,
     model: str,
     *,
     empty_retries: int = 1,
+    network_retries: int = 2,
+    backoff_delays: tuple[float, ...] = (1.0, 3.0),
 ) -> TranslationLLM:
     """构造基于 `create_chat_completion_compat` 的翻译专用 LLM 调用器（关闭 thinking）。
 
@@ -1406,10 +1431,13 @@ def make_compat_translation_llm(
         client：OpenAI 兼容客户端实例。
         model：目标模型 ID。
         empty_retries：模型返回空文本或空 choices 时的自动重试次数，默认 1。
+        network_retries：瞬时网络抖动（APIConnectionError/超时/429/5xx）的指数退避重试次数，默认 2。
+        backoff_delays：每次网络重试前的等待秒数序列，默认 `(1.0, 3.0)`。
     """
     temperature_supported = {"value": True}
     thinking_supported = {"value": True}
-    max_attempts = 1 + max(0, int(empty_retries))
+    max_empty_attempts = 1 + max(0, int(empty_retries))
+    max_network_retries = max(0, int(network_retries))
 
     def call(messages: list[dict[str, str]]) -> tuple[str, dict[str, Any]]:
         """发起单次翻译或术语表提取请求并返回 `(text, usage)`。参数：messages 为消息列表。"""
@@ -1420,15 +1448,32 @@ def make_compat_translation_llm(
             "cached_tokens": 0,
         }
         content = ""
-        for _attempt in range(max_attempts):
-            response = create_chat_completion_compat(
-                client,
-                {"model": model, "messages": messages},
-                temperature=0.1,
-                enable_thinking=False,
-                temperature_supported=temperature_supported,
-                thinking_supported=thinking_supported,
-            )
+        network_used = 0
+        empty_attempts = 0
+        while empty_attempts < max_empty_attempts:
+            try:
+                response = create_chat_completion_compat(
+                    client,
+                    {"model": model, "messages": messages},
+                    temperature=0.1,
+                    enable_thinking=False,
+                    temperature_supported=temperature_supported,
+                    thinking_supported=thinking_supported,
+                )
+            except Exception as exc:
+                if network_used < max_network_retries and _is_retryable_llm_error(exc):
+                    delay = (
+                        float(backoff_delays[min(network_used, len(backoff_delays) - 1)])
+                        if backoff_delays
+                        else 0.0
+                    )
+                    network_used += 1
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise
+
+            empty_attempts += 1
             _merge_usage(usage_acc, _extract_usage_dict(response))
             choices = getattr(response, "choices", None) or []
             if choices:
@@ -1768,6 +1813,7 @@ def retry_single_block(
     llm_caller: TranslationLLM,
     *,
     glossary: dict[str, str] | None = None,
+    force: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """重新翻译单个块并写回 SQLite 缓存，未译出中文时自动走纯文本兜底。
 
@@ -1777,12 +1823,17 @@ def retry_single_block(
         target_lang：目标翻译语种。
         llm_caller：翻译模型回调。
         glossary：可选术语表字典。
+        force：为 `True` 时允许用户按需强制翻译默认跳过的 `code` 块；默认 `False` 保持零 Token 原样跳过。
     """
     blk = store.get_block(target_lang, block_id)
     source = (blk.get("source_text") or "").strip()
-    if not source or blk["block_type"] in ("equation", "ref_text", "code"):
+    if not source:
         return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
-    if blk["block_type"] == "text" and _is_passthrough_metadata(source):
+    if blk["block_type"] in ("equation", "ref_text", "code") and not (
+        force and blk["block_type"] == "code"
+    ):
+        return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
+    if blk["block_type"] == "text" and _is_passthrough_metadata(source) and not force:
         updated = store.save_single_block_translation(target_lang, block_id, source, status="skipped")
         return updated, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
 
@@ -1796,6 +1847,8 @@ def retry_single_block(
         extra_retry_rules += f"\n{_TABLE_TRANSLATION_INSTRUCTION}"
     elif blk["block_type"] == "algorithm":
         extra_retry_rules += f"\n{_ALGORITHM_TRANSLATION_INSTRUCTION}"
+    elif blk["block_type"] == "code":
+        extra_retry_rules += f"\n{_CODE_FORCE_TRANSLATION_INSTRUCTION}"
     if has_fffd:
         extra_retry_rules += f"\n{_FFFD_REPAIR_INSTRUCTION}"
     if has_abnormal_math:

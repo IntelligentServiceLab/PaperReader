@@ -11,4 +11,7 @@ import lombok.Data;
 public class TranslateLangRequest {
 
     private String lang = "zh-CN";
+
+    /** 单块重试专用：为 true 时允许用户按需强制翻译默认跳过的 code 块。 */
+    private Boolean force;
 }

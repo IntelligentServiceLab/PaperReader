@@ -40,11 +40,18 @@ public class HighlightService {
     private static final Set<String> ALLOWED_KINDS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("highlight", "textbox"))
     );
+    private static final Set<String> ALLOWED_STYLE_BGS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList("transparent", "white", "tinted"))
+    );
+    private static final int MAX_STYLE_JSON_LENGTH = 512;
     private static final int DEFAULT_FONT_SIZE = 14;
     private static final int MIN_FONT_SIZE = 8;
     private static final int MAX_FONT_SIZE = 72;
     private static final TypeReference<List<List<Double>>> RECTS_TYPE =
             new TypeReference<List<List<Double>>>() {
+            };
+    private static final TypeReference<Map<String, Object>> STYLE_TYPE =
+            new TypeReference<Map<String, Object>>() {
             };
 
     private final UserPdfHighlightMapper userPdfHighlightMapper;
@@ -86,6 +93,8 @@ public class HighlightService {
 
         String normalizedColor = normalizeColor(request.getColor(), true);
         String rectsJson = serializeRects(request.getRects());
+        Map<String, Object> normalizedStyle = normalizeStyle(request.getStyle());
+        String styleJson = serializeStyle(normalizedStyle);
         LocalDateTime now = LocalDateTime.now();
 
         UserPdfHighlight entity = new UserPdfHighlight();
@@ -96,13 +105,14 @@ public class HighlightService {
         entity.setRectsJson(rectsJson);
         entity.setColor(normalizedColor);
         entity.setFontSize(resolvedFontSize);
+        entity.setStyleJson(styleJson);
         entity.setSelectedText(request.getSelectedText().trim());
         entity.setComment(request.getComment());
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         userPdfHighlightMapper.insert(entity);
 
-        return toResp(entity, request.getRects());
+        return toResp(entity, request.getRects(), normalizedStyle);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -113,8 +123,9 @@ public class HighlightService {
         boolean hasSelectedText = request != null && request.getSelectedText() != null;
         boolean hasRects = request != null && request.getRects() != null;
         boolean hasFontSize = request != null && request.getFontSize() != null;
+        boolean hasStyle = request != null && request.getStyle() != null;
 
-        if (hasColor || hasComment || hasSelectedText || hasRects || hasFontSize) {
+        if (hasColor || hasComment || hasSelectedText || hasRects || hasFontSize || hasStyle) {
             LocalDateTime now = LocalDateTime.now();
             LambdaUpdateWrapper<UserPdfHighlight> wrapper = Wrappers.<UserPdfHighlight>lambdaUpdate()
                     .eq(UserPdfHighlight::getId, entity.getId());
@@ -147,6 +158,12 @@ public class HighlightService {
                 int resolvedFontSize = normalizeFontSize(request.getFontSize());
                 wrapper.set(UserPdfHighlight::getFontSize, resolvedFontSize);
                 entity.setFontSize(resolvedFontSize);
+            }
+            if (hasStyle) {
+                Map<String, Object> normalizedStyle = normalizeStyle(request.getStyle());
+                String styleJson = serializeStyle(normalizedStyle);
+                wrapper.set(UserPdfHighlight::getStyleJson, styleJson);
+                entity.setStyleJson(styleJson);
             }
             wrapper.set(UserPdfHighlight::getUpdatedAt, now);
             userPdfHighlightMapper.update(null, wrapper);
@@ -257,11 +274,84 @@ public class HighlightService {
         }
     }
 
-    private HighlightResp toResp(UserPdfHighlight entity) {
-        return toResp(entity, deserializeRects(entity.getRectsJson()));
+    /**
+     * 可扩展展示样式白名单校验与归一化（拒绝非法键/类型并限制体积，兼容历史 null 记录）。
+     */
+    private Map<String, Object> normalizeStyle(Map<String, Object> rawStyle) {
+        if (rawStyle == null || rawStyle.isEmpty()) {
+            return null;
+        }
+        if (rawStyle.size() > 16) {
+            throw BizException.badRequest("style 字段数量超出限制");
+        }
+        Map<String, Object> clean = new HashMap<>();
+        for (Map.Entry<String, Object> entry : rawStyle.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (value == null) {
+                continue;
+            }
+            if ("bg".equals(key)) {
+                if (!(value instanceof String)) {
+                    throw BizException.badRequest("style.bg 必须为字符串");
+                }
+                String bg = ((String) value).trim().toLowerCase(Locale.ROOT);
+                if (!ALLOWED_STYLE_BGS.contains(bg)) {
+                    throw BizException.badRequest("不支持的文字框背景样式 bg: " + value);
+                }
+                clean.put("bg", bg);
+            } else if ("border".equals(key)) {
+                if (!(value instanceof Boolean)) {
+                    throw BizException.badRequest("style.border 必须为布尔值");
+                }
+                clean.put("border", value);
+            } else {
+                throw BizException.badRequest("不支持的样式键 style." + key);
+            }
+        }
+        return clean.isEmpty() ? null : clean;
     }
 
-    private HighlightResp toResp(UserPdfHighlight entity, List<List<Double>> rects) {
+    private String serializeStyle(Map<String, Object> style) {
+        if (style == null || style.isEmpty()) {
+            return null;
+        }
+        try {
+            String json = objectMapper.writeValueAsString(style);
+            if (json.length() > MAX_STYLE_JSON_LENGTH) {
+                throw BizException.badRequest("style JSON 体积超出限制");
+            }
+            return json;
+        } catch (JsonProcessingException ex) {
+            throw BizException.badRequest("序列化 style 失败: " + ex.getMessage());
+        }
+    }
+
+    private Map<String, Object> deserializeStyle(String styleJson) {
+        if (!StringUtils.hasText(styleJson)) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(styleJson, STYLE_TYPE);
+            return (parsed == null || parsed.isEmpty()) ? null : parsed;
+        } catch (JsonProcessingException ex) {
+            return null;
+        }
+    }
+
+    private HighlightResp toResp(UserPdfHighlight entity) {
+        return toResp(
+                entity,
+                deserializeRects(entity.getRectsJson()),
+                deserializeStyle(entity.getStyleJson())
+        );
+    }
+
+    private HighlightResp toResp(
+            UserPdfHighlight entity,
+            List<List<Double>> rects,
+            Map<String, Object> style
+    ) {
         return HighlightResp.builder()
                 .id(entity.getId())
                 .paperId(entity.getPaperId())
@@ -270,6 +360,7 @@ public class HighlightService {
                 .rects(rects)
                 .color(entity.getColor())
                 .fontSize(entity.getFontSize() != null ? entity.getFontSize() : DEFAULT_FONT_SIZE)
+                .style(style)
                 .selectedText(entity.getSelectedText())
                 .comment(entity.getComment())
                 .createdAt(entity.getCreatedAt())

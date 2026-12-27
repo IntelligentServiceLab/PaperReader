@@ -240,6 +240,7 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
                     cleaned_lang,
                     llm_fn,
                     glossary=meta.get("glossary") or {},
+                    force=bool(req.force),
                 )
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=f"未找到块：{block_id}") from exc

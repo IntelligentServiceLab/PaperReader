@@ -28,7 +28,15 @@ import {
   Sparkles,
   Square,
   Table2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
+import {
+  DEFAULT_TRANS_FONT_SCALE,
+  MAX_TRANS_FONT_SCALE,
+  MIN_TRANS_FONT_SCALE,
+  TRANS_FONT_SCALE_STEPS,
+} from '../pages/workbench/constants';
 import type {
   AiConfigStatus,
   BBox,
@@ -66,6 +74,10 @@ interface PaperTranslationPaneProps {
   isFitWidth?: boolean;
   scale?: number;
   transFontScale?: number;
+  onSetTransFontScale?: (nextScale: number) => void;
+  onTransFontZoomIn?: () => void;
+  onTransFontZoomOut?: () => void;
+  onResetTransFontScale?: () => void;
   layoutTransitionKey?: string;
   expectedTransWidth?: number;
   totalPages: number;
@@ -85,6 +97,7 @@ interface PaperTranslationPaneProps {
   onStopFull: () => void;
   onRetryBlock: (blockId: string) => void;
   onSelectBlock: (block: TranslationBlock) => void;
+  onClearActiveBlock?: () => void;
   onAskTextSelection?: (region: PendingRegion) => void;
   onEnablePaperAi: () => void;
   onOpenAiSettings: (notice?: string) => void;
@@ -422,6 +435,10 @@ function getEffectivePageStatus(page?: TranslationPage): TranslationPage['status
 
 /** 判断块是否已有可展示译文（按块类型取对应译文字段） */
 function blockHasTranslation(block: TranslationBlock): boolean {
+  // 默认跳过的 code 块会保留 verbatim 原文在 translated_text，不能误判为“已译”
+  if (block.block_type === 'code' && block.status === 'skipped') {
+    return false;
+  }
   if (block.block_type === 'image') {
     return Boolean(
       (block.translated_caption || block.translated_text || '').trim()
@@ -440,14 +457,15 @@ function blockHasTranslation(block: TranslationBlock): boolean {
   return Boolean((block.translated_text || '').trim());
 }
 
-/** 后端对正文、标题、图表及算法伪代码块调用翻译模型；纯公式/参考文献/代码等原文保留块不提供单块翻译动作 */
+/** 后端对正文、标题、图表及算法伪代码块自动翻译；code 块默认保留原文，但提供按需「翻译」按钮由用户决定 */
 function blockCanTranslate(block: TranslationBlock): boolean {
   if (
     block.block_type !== 'title' &&
     block.block_type !== 'text' &&
     block.block_type !== 'image' &&
     block.block_type !== 'table' &&
-    block.block_type !== 'algorithm'
+    block.block_type !== 'algorithm' &&
+    block.block_type !== 'code'
   ) {
     return false;
   }
@@ -1139,6 +1157,10 @@ export const PaperTranslationPane = forwardRef<
     isFitWidth = true,
     scale = 1.25,
     transFontScale: customTransFontScale,
+    onSetTransFontScale,
+    onTransFontZoomIn,
+    onTransFontZoomOut,
+    onResetTransFontScale,
     totalPages,
     currentPage,
     translation,
@@ -1156,6 +1178,7 @@ export const PaperTranslationPane = forwardRef<
     onStopFull,
     onRetryBlock,
     onSelectBlock,
+    onClearActiveBlock,
     onAskTextSelection,
     onEnablePaperAi,
     onOpenAiSettings,
@@ -1168,6 +1191,9 @@ export const PaperTranslationPane = forwardRef<
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentInnerRef = useRef<HTMLDivElement | null>(null);
   const lastReportedAnchorRef = useRef<ViewportAnchor | null>(null);
+  const fontMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastWheelZoomTsRef = useRef<number>(0);
+  const [fontMenuOpen, setFontMenuOpen] = useState(false);
   const [transSelection, setTransSelection] = useState<TransSelectionState | null>(null);
   const selectionScopeKey = `${paperId ?? ''}:${viewMode}`;
   const activeTransSelection =
@@ -1189,6 +1215,47 @@ export const PaperTranslationPane = forwardRef<
   useEffect(() => {
     lastReportedAnchorRef.current = null;
   }, [paperId]);
+
+  useEffect(() => {
+    if (!fontMenuOpen) return;
+    const onMouseDown = (ev: globalThis.MouseEvent) => {
+      if (fontMenuRef.current && ev.target instanceof Node && !fontMenuRef.current.contains(ev.target)) {
+        setFontMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setFontMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fontMenuOpen]);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !onTransFontZoomIn || !onTransFontZoomOut) return;
+    // 原生非被动监听，避免浏览器把右栏内 Ctrl/Cmd+滚轮（及触控板捏合）当作整页缩放
+    const onWheelZoom = (ev: WheelEvent) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      if (Math.abs(ev.deltaY) < 4) return;
+      const now = performance.now();
+      if (now - lastWheelZoomTsRef.current < 120) return;
+      lastWheelZoomTsRef.current = now;
+      if (ev.deltaY < 0) {
+        onTransFontZoomIn();
+      } else {
+        onTransFontZoomOut();
+      }
+    };
+    container.addEventListener('wheel', onWheelZoom, { passive: false });
+    return () => container.removeEventListener('wheel', onWheelZoom);
+  }, [onTransFontZoomIn, onTransFontZoomOut]);
 
   useEffect(() => {
     if (!activeTransSelection) return;
@@ -1325,6 +1392,21 @@ export const PaperTranslationPane = forwardRef<
     const top = placeBelow ? rangeRect.bottom - sectionRect.top : relTop;
 
     setTransSelection({ scopeKey: selectionScopeKey, text, block, left, top, placeBelow });
+  };
+
+  const handlePaneClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!activeBlockId || !onClearActiveBlock) return;
+    if (hasActiveTextSelection()) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (
+      target.closest(
+        '[data-trans-block], [data-trans-selection-popover], button, a, input, textarea, select, [role="button"]'
+      )
+    ) {
+      return;
+    }
+    onClearActiveBlock();
   };
 
   const handlePaneScroll = () => {
@@ -1471,9 +1553,9 @@ export const PaperTranslationPane = forwardRef<
     translatedPageCount >= effectiveTotalPages &&
     Array.from(pageMap.values()).every((p) => getEffectivePageStatus(p) !== 'error');
 
-  // 纯译文使用独立字号缩放（不与 PDF scale / 适配宽度耦合）；中英对照保持跟随左侧 PDF 缩放
+  // 中英对照与纯译文统一使用独立字号缩放（与左侧 PDF scale / 适配宽度彻底解耦）
   const transFontScale =
-    viewMode === 'only' && customTransFontScale !== undefined
+    customTransFontScale !== undefined
       ? customTransFontScale
       : Math.max(0.86, Math.min(1.38, Number((scale / 1.25).toFixed(2))));
 
@@ -1514,6 +1596,7 @@ export const PaperTranslationPane = forwardRef<
       <div
         ref={scrollRef}
         onScroll={handlePaneScroll}
+        onClick={handlePaneClick}
         onMouseUp={handlePaneMouseUp}
         onWheel={onUserScrollIntent}
         onTouchStart={onUserScrollIntent}
@@ -1560,7 +1643,102 @@ export const PaperTranslationPane = forwardRef<
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {/* Split-mode Independent Font Zoom Control */}
+          {viewMode === 'split' && onSetTransFontScale && onTransFontZoomIn && onTransFontZoomOut && (
+            <div
+              className="inline-flex items-center h-7.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-0.5 shrink-0"
+              role="group"
+              aria-label="右侧译文字号缩放"
+            >
+              <button
+                type="button"
+                onClick={onTransFontZoomOut}
+                disabled={transFontScale <= MIN_TRANS_FONT_SCALE + 0.005}
+                title="缩小译文字号（支持在右栏内 Ctrl+滚轮）"
+                aria-label="缩小译文字号"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-[var(--bg-surface)] disabled:opacity-35 text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer disabled:cursor-default transition-colors"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+
+              <div ref={fontMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setFontMenuOpen((v) => !v)}
+                  title={`当前译文字号 ${Math.round(transFontScale * 100)}%，点击选择预设或恢复默认`}
+                  aria-label={`当前译文字号 ${Math.round(transFontScale * 100)}%，选择字号`}
+                  aria-haspopup="menu"
+                  aria-expanded={fontMenuOpen}
+                  className="h-6.5 px-1.5 rounded-lg hover:bg-[var(--bg-surface)] text-[11.5px] font-mono tabular-nums text-[var(--text-sub)] hover:text-[var(--text-main)] min-w-[52px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
+                >
+                  <span>{Math.round(transFontScale * 100)}%</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </button>
+
+                {fontMenuOpen && (
+                  <div
+                    role="menu"
+                    className="ios-popover-enter absolute right-0 top-8.5 z-40 w-[132px] p-1.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5"
+                  >
+                    {TRANS_FONT_SCALE_STEPS.map((preset) => {
+                      const active = Math.abs(transFontScale - preset) < 0.02;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFontMenuOpen(false);
+                            onSetTransFontScale(preset);
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[var(--amber-tint-bg)] text-[var(--amber-ink)] font-semibold'
+                              : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <span>{Math.round(preset * 100)}%</span>
+                          {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setFontMenuOpen(false);
+                        if (onResetTransFontScale) {
+                          onResetTransFontScale();
+                        } else {
+                          onSetTransFontScale(DEFAULT_TRANS_FONT_SCALE);
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between text-[var(--text-main)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                    >
+                      <span>默认 ({Math.round(DEFAULT_TRANS_FONT_SCALE * 100)}%)</span>
+                      {Math.abs(transFontScale - DEFAULT_TRANS_FONT_SCALE) < 0.02 && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onTransFontZoomIn}
+                disabled={transFontScale >= MAX_TRANS_FONT_SCALE - 0.005}
+                title="放大译文字号（支持在右栏内 Ctrl+滚轮）"
+                aria-label="放大译文字号"
+                className="h-6.5 w-6.5 rounded-lg hover:bg-[var(--bg-surface)] disabled:opacity-35 text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer disabled:cursor-default transition-colors"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Sync Scroll Switch */}
           {viewMode === 'split' && (
             <button

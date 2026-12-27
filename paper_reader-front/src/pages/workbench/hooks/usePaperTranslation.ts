@@ -393,12 +393,17 @@ export function usePaperTranslation({
       return;
     }
     const targetPaperId = activePaperId;
+    const targetBlock = translation?.pages
+      ?.flatMap((p) => p.blocks ?? [])
+      .find((b) => b.block_id === blockId);
+    const forceTranslate = targetBlock?.block_type === 'code';
     setRetryingBlockIds((prev) => new Set(prev).add(blockId));
     try {
       const updatedBlock = await retryTranslationBlockApi(
         targetPaperId,
         blockId,
-        TRANSLATION_LANG
+        TRANSLATION_LANG,
+        forceTranslate
       );
       if (activePaperIdRef.current !== targetPaperId) return;
       setTranslation((prev) => {
