@@ -13,6 +13,7 @@ import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
 import type {
   AnnotationLayerVisibility,
   PaperItem,
+  PdfToolMode,
   TocHighlightTarget,
   ViewportAnchor,
 } from '../../../types/workbench';
@@ -39,8 +40,10 @@ export function usePdfViewerState({
   const [zoomMode, setZoomMode] = useState<'fit-width' | 'manual'>('fit-width');
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
-  const [selectMode, setSelectMode] = useState(false);
-  const [textBoxMode, setTextBoxMode] = useState(false);
+  const [toolMode, setToolMode] = useState<PdfToolMode>('select');
+  const panMode = toolMode === 'pan';
+  const selectMode = toolMode === 'region';
+  const textBoxMode = toolMode === 'textbox';
   const [annotationVisibility, setAnnotationVisibility] = useState<AnnotationLayerVisibility>(
     () => readStoredAnnotationVisibility()
   );
@@ -148,10 +151,11 @@ export function usePdfViewerState({
     currentPage,
     setCurrentPage: setCurrentPage as Dispatch<SetStateAction<number>>,
     currentPageRef,
+    toolMode,
+    setToolMode,
+    panMode,
     selectMode,
-    setSelectMode: setSelectMode as Dispatch<SetStateAction<boolean>>,
     textBoxMode,
-    setTextBoxMode: setTextBoxMode as Dispatch<SetStateAction<boolean>>,
     annotationVisibility,
     setAnnotationVisibility: setAnnotationVisibility as Dispatch<
       SetStateAction<AnnotationLayerVisibility>

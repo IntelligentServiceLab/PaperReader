@@ -197,6 +197,24 @@ export function WorkbenchPage() {
   const handleTransFontZoomIn = translation.handleTransFontZoomIn;
   const handleTransFontZoomOut = translation.handleTransFontZoomOut;
 
+  const toolMode = viewer.toolMode;
+  const setToolMode = viewer.setToolMode;
+  const clearCitationHighlight = notes.clearCitationHighlight;
+  const setActiveHighlightId = notes.setActiveHighlightId;
+  const setActiveAnnotationId = notes.setActiveAnnotationId;
+
+  const handleTogglePanMode = useCallback(() => {
+    const next = toolMode === 'pan' ? 'select' : 'pan';
+    setToolMode(next);
+    if (next === 'pan') {
+      // 切入抓手模式时同步清空其他选中/编辑/引用高亮状态，防止拖动误触
+      pdfRef.current?.clearAllInteraction();
+      setActiveHighlightId(null);
+      setActiveAnnotationId(null);
+      clearCitationHighlight();
+    }
+  }, [toolMode, setToolMode, setActiveHighlightId, setActiveAnnotationId, clearCitationHighlight]);
+
   const handleShortcutZoomIn = useCallback(() => {
     if (translationViewMode === 'only') {
       handleTransFontZoomIn();
@@ -215,6 +233,7 @@ export function WorkbenchPage() {
 
   useWorkbenchShortcuts({
     activePaperId: library.activePaperId,
+    translationViewMode: translation.translationViewMode,
     searchOpen: viewer.searchOpen,
     setSearchOpen: viewer.setSearchOpen,
     setSearchFocusTrigger: viewer.setSearchFocusTrigger,
@@ -225,6 +244,7 @@ export function WorkbenchPage() {
     handleZoomIn: handleShortcutZoomIn,
     handleZoomOut: handleShortcutZoomOut,
     handleFitWidth: handleToggleFitWidth,
+    onTogglePanMode: handleTogglePanMode,
   });
 
   const handleSetScale = useCallback(
@@ -294,13 +314,8 @@ export function WorkbenchPage() {
       <TopToolbar
         papers={library.papers}
         activePaperId={library.activePaperId}
-        activePaperCompleted={Boolean(library.activePaper?.is_completed)}
-        onTogglePaperCompleted={() => void library.handleTogglePaperCompleted()}
-        togglingCompleted={library.togglingCompleted}
         onSelectPaper={(id) => void lifecycle.selectPaper(id, true)}
         onBackToLibrary={() => navigate('/library')}
-        onRemovePaper={lifecycle.handleRemovePaper}
-        removingPaper={library.removingPaper}
         currentPage={viewer.currentPage}
         totalPages={viewer.totalPages}
         onJumpToPage={translation.handleJumpToPage}
@@ -314,28 +329,26 @@ export function WorkbenchPage() {
         onTransFontZoomOut={translation.handleTransFontZoomOut}
         onTransFontZoomIn={translation.handleTransFontZoomIn}
         onSetTransFontScale={translation.handleSetTransFontScale}
+        panMode={viewer.panMode}
+        onTogglePanMode={handleTogglePanMode}
         selectMode={viewer.selectMode}
         onToggleSelectMode={() => {
           if (!viewer.selectMode && !shell.requireLlmKey('请先配置个人 LLM API Key，即可开启「框选提问」精读图表与公式。')) {
             return;
           }
-          viewer.setSelectMode((v) => {
-            const next = !v;
-            if (next) {
-              viewer.setTextBoxMode(false);
-              notes.clearCitationHighlight();
-            }
-            return next;
-          });
+          const next = viewer.toolMode === 'region' ? 'select' : 'region';
+          viewer.setToolMode(next);
+          if (next === 'region') {
+            notes.clearCitationHighlight();
+          }
         }}
         textBoxMode={viewer.textBoxMode}
         onToggleTextBoxMode={() => {
-          const next = !viewer.textBoxMode;
-          viewer.setTextBoxMode(next);
-          if (next) {
-            viewer.setSelectMode(false);
-            viewer.setAnnotationVisibility((prev) =>
-              prev.textBoxes ? prev : { ...prev, textBoxes: true }
+          const next = viewer.toolMode === 'textbox' ? 'select' : 'textbox';
+          viewer.setToolMode(next);
+          if (next === 'textbox') {
+            viewer.setAnnotationVisibility((vis) =>
+              vis.textBoxes ? vis : { ...vis, textBoxes: true }
             );
             notes.clearCitationHighlight();
           }
@@ -348,7 +361,7 @@ export function WorkbenchPage() {
             notes.setActiveHighlightId(null);
           }
           if (!next.textBoxes) {
-            viewer.setTextBoxMode(false);
+            viewer.setToolMode((prev) => (prev === 'textbox' ? 'select' : prev));
             pdfRef.current?.clearTextBoxInteraction();
           }
           if (!next.aiAnnotations) {
@@ -362,7 +375,7 @@ export function WorkbenchPage() {
             viewer.setAnnotationVisibility({ ...ALL_ANNOTATIONS_VISIBLE });
           } else {
             viewer.setAnnotationVisibility({ ...ALL_ANNOTATIONS_HIDDEN });
-            viewer.setTextBoxMode(false);
+            viewer.setToolMode((prev) => (prev === 'textbox' ? 'select' : prev));
             pdfRef.current?.clearAnnotationInteraction();
             notes.setActiveHighlightId(null);
             notes.setActiveAnnotationId(null);
@@ -376,15 +389,7 @@ export function WorkbenchPage() {
         onChangeTranslationViewMode={translation.handleChangeTranslationViewMode}
         theme={shell.theme}
         onCycleTheme={shell.cycleTheme}
-        aiConfigured={Boolean(shell.aiConfig?.llm_configured)}
-        onOpenAiSettings={() => shell.openAiSettingsWithNotice()}
-        onOpenGuide={() => shell.setGuideOpen(true)}
-        onOpenUsage={() => shell.setUsageOpen(true)}
         onOpenPpt={ENABLE_PPT_STUDIO ? () => shell.setPptOpen(true) : undefined}
-        onOpenSecurity={() => shell.setSecurityOpen(true)}
-        user={user}
-        onLogout={() => void lifecycle.handleLogout()}
-        loggingOut={shell.loggingOut}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -485,6 +490,7 @@ export function WorkbenchPage() {
           expectedPdfWidth={expectedPdfWidth}
           expectedTransWidth={expectedTransWidth}
           onAutoFitScale={viewer.setScale}
+          panMode={viewer.panMode}
           selectMode={viewer.selectMode}
           textBoxMode={viewer.textBoxMode}
           annotationVisibility={viewer.annotationVisibility}
@@ -523,8 +529,9 @@ export function WorkbenchPage() {
           onUpdateHighlight={notes.handleUpdateHighlight}
           onDeleteHighlight={notes.handleDeleteHighlight}
           onAskHighlight={conversation.handleAskHighlight}
-          onExitSelectMode={() => viewer.setSelectMode(false)}
-          onExitTextBoxMode={() => viewer.setTextBoxMode(false)}
+          onExitPanMode={() => viewer.setToolMode('select')}
+          onExitSelectMode={() => viewer.setToolMode('select')}
+          onExitTextBoxMode={() => viewer.setToolMode('select')}
           onZoomIn={viewer.handleZoomIn}
           onZoomOut={viewer.handleZoomOut}
           onSetScale={handleSetScale}

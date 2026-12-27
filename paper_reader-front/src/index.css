@@ -1247,6 +1247,13 @@
   isolation: isolate;
 }
 
+/* 抓手平移激活期间统一屏蔽页面内部子层命中与文字选中，确保拖动任意区域不误触划词/批注/文本框 */
+[data-pan-active="true"] [data-page] * {
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 /* Soft warm paper gradient backdrop for centered auth screen */
 .paper-dot-bg {
   background-color: var(--bg-paper);

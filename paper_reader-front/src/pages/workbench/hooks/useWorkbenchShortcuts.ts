@@ -1,8 +1,10 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react';
+import type { TranslationViewMode } from '../../../types/workbench';
 import { isEditableElement } from '../helpers';
 
 interface UseWorkbenchShortcutsOptions {
   activePaperId: string | null;
+  translationViewMode?: TranslationViewMode;
   searchOpen: boolean;
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   setSearchFocusTrigger: Dispatch<SetStateAction<number>>;
@@ -13,11 +15,13 @@ interface UseWorkbenchShortcutsOptions {
   handleZoomIn: () => void;
   handleZoomOut: () => void;
   handleFitWidth: () => void;
+  onTogglePanMode?: () => void;
 }
 
-/** 桌面端全局快捷键：Ctrl/Cmd+F 搜索、Ctrl/Cmd+B/J 侧栏、Ctrl/Cmd+/ 聚焦提问、缩放与 Esc 关闭搜索。 */
+/** 桌面端全局快捷键：Ctrl/Cmd+F 搜索、Ctrl/Cmd+B/J 侧栏、Ctrl/Cmd+/ 聚焦提问、缩放、P 抓手平移与 Esc 关闭搜索。 */
 export function useWorkbenchShortcuts({
   activePaperId,
+  translationViewMode,
   searchOpen,
   setSearchOpen,
   setSearchFocusTrigger,
@@ -28,6 +32,7 @@ export function useWorkbenchShortcuts({
   handleZoomIn,
   handleZoomOut,
   handleFitWidth,
+  onTogglePanMode,
 }: UseWorkbenchShortcutsOptions) {
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -70,6 +75,17 @@ export function useWorkbenchShortcuts({
       } else if (hasModifier && ev.key === '0') {
         ev.preventDefault();
         void handleFitWidth();
+      } else if (
+        !hasModifier &&
+        !ev.altKey &&
+        !ev.shiftKey &&
+        ev.key.toLowerCase() === 'p' &&
+        activePaperId &&
+        translationViewMode !== 'only' &&
+        onTogglePanMode
+      ) {
+        ev.preventDefault();
+        onTogglePanMode();
       }
     };
 
@@ -77,6 +93,7 @@ export function useWorkbenchShortcuts({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activePaperId,
+    translationViewMode,
     searchOpen,
     anyModalOpen,
     updateLeftCollapsed,
@@ -84,6 +101,7 @@ export function useWorkbenchShortcuts({
     handleZoomIn,
     handleZoomOut,
     handleFitWidth,
+    onTogglePanMode,
     setSearchOpen,
     setSearchFocusTrigger,
     focusChatInput,

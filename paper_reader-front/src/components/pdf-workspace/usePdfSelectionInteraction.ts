@@ -23,6 +23,7 @@ interface UsePdfSelectionInteractionOptions {
   textBBoxesByPage?: Record<number, BBox[]>;
   selectMode: boolean;
   textBoxMode: boolean;
+  panActive?: boolean;
   annotationVisibility: AnnotationLayerVisibility;
   activeHighlightId: number | null;
   activeAnnotationId: string | null;
@@ -42,6 +43,7 @@ export function usePdfSelectionInteraction({
   textBBoxesByPage,
   selectMode,
   textBoxMode,
+  panActive = false,
   annotationVisibility,
   activeHighlightId,
   activeAnnotationId,
@@ -72,6 +74,17 @@ export function usePdfSelectionInteraction({
     clearHighlightInteraction();
     clearTextBoxInteraction();
   }, [clearHighlightInteraction, clearTextBoxInteraction]);
+
+  const clearNativeSelection = useCallback(() => {
+    setTextSelection(null);
+    window.getSelection()?.removeAllRanges();
+  }, []);
+
+  /** 切入抓手平移等互斥模式时清空全部页面内选中/编辑/草稿状态，防止误触。 */
+  const clearAllInteraction = useCallback(() => {
+    clearNativeSelection();
+    clearAnnotationInteraction();
+  }, [clearNativeSelection, clearAnnotationInteraction]);
 
   const resetInteraction = useCallback(() => {
     setTextSelection(null);
@@ -145,7 +158,7 @@ export function usePdfSelectionInteraction({
   };
 
   const handleTextMouseUp = (ev: ReactMouseEvent<HTMLDivElement>) => {
-    if (selectMode) return;
+    if (selectMode || panActive || ev.button === 1) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       setTextSelection(null);
@@ -255,11 +268,6 @@ export function usePdfSelectionInteraction({
     });
   };
 
-  const clearNativeSelection = () => {
-    setTextSelection(null);
-    window.getSelection()?.removeAllRanges();
-  };
-
   const activeEditingHighlight = editingHighlight
     ? highlights.find((h) => h.id === editingHighlight.highlightId) ?? null
     : null;
@@ -283,6 +291,7 @@ export function usePdfSelectionInteraction({
     clearHighlightInteraction,
     clearTextBoxInteraction,
     clearAnnotationInteraction,
+    clearAllInteraction,
     resetInteraction,
   };
 }

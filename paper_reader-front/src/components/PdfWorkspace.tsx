@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BookOpen, FileUp, SquareDashedMousePointer, Type, X } from 'lucide-react';
+import { BookOpen, FileUp, Hand, SquareDashedMousePointer, Type, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
   readStoredHighlightStyle,
@@ -27,6 +27,7 @@ import { resolveCrossRegionHighlights } from './pdf-workspace/resolveCrossRegion
 import { usePdfDocument } from './pdf-workspace/usePdfDocument';
 import { usePdfEscapeKey } from './pdf-workspace/usePdfEscapeKey';
 import { usePdfPages } from './pdf-workspace/usePdfPages';
+import { usePdfPanTool } from './pdf-workspace/usePdfPanTool';
 import { usePdfScale } from './pdf-workspace/usePdfScale';
 import { usePdfScrollTracking } from './pdf-workspace/usePdfScrollTracking';
 import { usePdfSearch } from './pdf-workspace/usePdfSearch';
@@ -54,6 +55,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     layoutTransitionKey,
     expectedPdfWidth,
     onAutoFitScale,
+    panMode,
     selectMode,
     textBoxMode,
     annotationVisibility,
@@ -90,6 +92,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onUpdateHighlight,
     onDeleteHighlight,
     onAskHighlight,
+    onExitPanMode,
     onExitSelectMode,
     onExitTextBoxMode,
     onZoomIn,
@@ -254,6 +257,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     clearHighlightInteraction,
     clearTextBoxInteraction,
     clearAnnotationInteraction,
+    clearAllInteraction,
     resetInteraction,
   } = usePdfSelectionInteraction({
     containerRef,
@@ -263,6 +267,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     textBBoxesByPage,
     selectMode,
     textBoxMode,
+    panActive: panMode,
     annotationVisibility,
     activeHighlightId,
     activeAnnotationId,
@@ -272,6 +277,34 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onClearActiveAnnotation,
     onClearCitation,
   });
+
+  const handlePanStart = useCallback(() => {
+    onUserScrollIntent?.();
+    clearAllInteraction();
+    onClearActiveHighlight?.();
+    onClearActiveAnnotation?.();
+    onClearCitation?.();
+  }, [
+    onUserScrollIntent,
+    clearAllInteraction,
+    onClearActiveHighlight,
+    onClearActiveAnnotation,
+    onClearCitation,
+  ]);
+
+  const { isPanActive, isDragging } = usePdfPanTool({
+    scrollRef,
+    enabled: Boolean(pdfDoc) && !loading && !error && !isHidden,
+    panMode,
+    hasOpenModal,
+    onPanStart: handlePanStart,
+  });
+
+  // 切入常驻抓手模式时立即清空页面内全部临时选中/编辑/草稿态，防止误触
+  useEffect(() => {
+    if (!panMode) return;
+    clearAllInteraction();
+  }, [panMode, clearAllInteraction]);
 
   usePdfEscapeKey({
     hasOpenModal,
@@ -290,11 +323,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onClearActiveAnnotation,
     textSelection,
     setTextSelection,
+    panMode,
     selectMode,
     textBoxMode,
     activeCitationId,
     activeHighlightsLength: activeHighlights.length,
     onClearCitation,
+    onExitPanMode,
     onExitSelectMode,
     onExitTextBoxMode,
   });
@@ -335,8 +370,10 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       clearHighlightInteraction,
       clearTextBoxInteraction,
       clearAnnotationInteraction,
+      clearAllInteraction,
     }),
     [
+      clearAllInteraction,
       clearAnnotationInteraction,
       clearHighlightInteraction,
       clearTextBoxInteraction,
@@ -368,6 +405,22 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       ref={containerRef}
       className="relative flex-1 min-w-0 bg-[#F3F1EC] flex flex-col overflow-hidden"
     >
+      {/* Floating Pan Mode Guide Pill */}
+      {panMode && !selectMode && !textBoxMode && paperId && !loading && !error && (
+        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
+          <Hand className="w-3.5 h-3.5 text-[#FBBF24]" />
+          <span>拖动模式：按住左键平移页面 · 按 P 或 Esc 退出</span>
+          <button
+            type="button"
+            onClick={onExitPanMode}
+            title="退出拖动模式"
+            className="p-0.5 rounded-full hover:bg-white/15 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Floating Box-Select Guide Pill */}
       {selectMode && paperId && !loading && !error && (
         <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
@@ -401,7 +454,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       )}
 
       {/* Floating Citation Locator Pill */}
-      {!selectMode &&
+      {!panMode &&
+        !selectMode &&
         !textBoxMode &&
         activeCitationId &&
         activeHighlights.length > 0 &&
@@ -449,7 +503,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       />
 
       {/* Native Text Selection Floating Action Bar */}
-      {textSelection && !selectMode && (
+      {textSelection && !selectMode && !isPanActive && (
         <TextSelectionPopover
           left={textSelection.left}
           top={textSelection.top}
@@ -487,7 +541,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       {annotationVisibility.highlights &&
         activeEditingHighlight &&
         editingHighlight &&
-        !selectMode && (
+        !selectMode &&
+        !isPanActive && (
         <HighlightEditPopover
           highlight={activeEditingHighlight}
           left={editingHighlight.left}
@@ -515,6 +570,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
 
       <div
         ref={scrollRef}
+        data-pan-active={isPanActive ? 'true' : undefined}
         onScroll={handleScroll}
         onWheel={onUserScrollIntent}
         onTouchStart={onUserScrollIntent}
@@ -539,7 +595,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           setSelectedTextBoxId(null);
         }}
         onMouseUp={handleTextMouseUp}
-        className="flex-1 overflow-y-auto overflow-x-auto px-2.5 sm:px-3.5 py-4 pb-14 flex flex-col gap-5"
+        className={`flex-1 overflow-y-auto overflow-x-auto px-2.5 sm:px-3.5 py-4 pb-14 flex flex-col gap-5 ${
+          isDragging ? 'cursor-grabbing select-none' : isPanActive ? 'cursor-grab select-none' : ''
+        }`}
       >
         {!paperId ? (
           hasPapers ? (

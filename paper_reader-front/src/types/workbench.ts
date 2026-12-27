@@ -13,6 +13,9 @@ export interface TocHighlightTarget {
 
 export type ReaderTheme = 'paper' | 'sepia' | 'night';
 
+/** PDF 画布交互工具单值互斥状态机（避免多布尔组合出非法态）。 */
+export type PdfToolMode = 'select' | 'pan' | 'region' | 'textbox';
+
 /** 画布持久化批注图层可见性（纯净阅读支持按图层多选过滤）。 */
 export interface AnnotationLayerVisibility {
   aiAnnotations: boolean;

@@ -50,6 +50,7 @@ interface WorkbenchCenterPaneProps {
   expectedPdfWidth?: number;
   expectedTransWidth?: number;
   onAutoFitScale: PdfWorkspaceProps['onAutoFitScale'];
+  panMode: boolean;
   selectMode: boolean;
   textBoxMode: boolean;
   annotationVisibility: AnnotationLayerVisibility;
@@ -83,6 +84,7 @@ interface WorkbenchCenterPaneProps {
   onUpdateHighlight: PdfWorkspaceProps['onUpdateHighlight'];
   onDeleteHighlight: PdfWorkspaceProps['onDeleteHighlight'];
   onAskHighlight: PdfWorkspaceProps['onAskHighlight'];
+  onExitPanMode: () => void;
   onExitSelectMode: () => void;
   onExitTextBoxMode: () => void;
   onZoomIn: () => void;
@@ -155,6 +157,7 @@ export function WorkbenchCenterPane({
   expectedPdfWidth,
   expectedTransWidth,
   onAutoFitScale,
+  panMode,
   selectMode,
   textBoxMode,
   annotationVisibility,
@@ -188,6 +191,7 @@ export function WorkbenchCenterPane({
   onUpdateHighlight,
   onDeleteHighlight,
   onAskHighlight,
+  onExitPanMode,
   onExitSelectMode,
   onExitTextBoxMode,
   onZoomIn,
@@ -383,6 +387,7 @@ export function WorkbenchCenterPane({
             layoutTransitionKey={layoutTransitionKey}
             expectedPdfWidth={expectedPdfWidth}
             onAutoFitScale={onAutoFitScale}
+            panMode={panMode}
             selectMode={selectMode}
             textBoxMode={textBoxMode}
             annotationVisibility={annotationVisibility}
@@ -418,6 +423,7 @@ export function WorkbenchCenterPane({
             onUpdateHighlight={onUpdateHighlight}
             onDeleteHighlight={onDeleteHighlight}
             onAskHighlight={onAskHighlight}
+            onExitPanMode={onExitPanMode}
             onExitSelectMode={onExitSelectMode}
             onExitTextBoxMode={onExitTextBoxMode}
             onZoomIn={onZoomIn}

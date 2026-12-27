@@ -1,28 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
-  BarChart3,
-  BookOpen,
-  BookOpenText,
   Check,
-  CheckCircle2,
   ChevronDown,
-  Circle,
   Eye,
   EyeOff,
-  KeyRound,
-  Languages,
-  Loader2,
-  LogOut,
+  Hand,
   Maximize2,
   Moon,
   Presentation,
   Search,
-  Shield,
   SquareDashedMousePointer,
   Sun,
   SunMedium,
-  Trash2,
   Type,
   ZoomIn,
   ZoomOut,
@@ -39,7 +29,6 @@ import type {
   PaperItem,
   ReaderTheme,
   TranslationViewMode,
-  UserProfile,
 } from '../types/workbench';
 
 const ZOOM_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] as const;
@@ -58,13 +47,8 @@ const TRANSLATION_VIEW_OPTIONS: ReadonlyArray<{
 interface TopToolbarProps {
   papers: PaperItem[];
   activePaperId: string | null;
-  activePaperCompleted?: boolean;
-  onTogglePaperCompleted?: () => void;
-  togglingCompleted?: boolean;
   onSelectPaper: (paperId: string) => void;
   onBackToLibrary: () => void;
-  onRemovePaper: (paperId: string) => Promise<void>;
-  removingPaper?: boolean;
   currentPage: number;
   totalPages: number;
   onJumpToPage: (page: number) => void;
@@ -78,6 +62,8 @@ interface TopToolbarProps {
   onTransFontZoomOut: () => void;
   onTransFontZoomIn: () => void;
   onSetTransFontScale: (nextScale: number) => void;
+  panMode: boolean;
+  onTogglePanMode: () => void;
   selectMode: boolean;
   onToggleSelectMode: () => void;
   textBoxMode: boolean;
@@ -90,15 +76,7 @@ interface TopToolbarProps {
   onChangeTranslationViewMode: (mode: TranslationViewMode) => void;
   theme: ReaderTheme;
   onCycleTheme: () => void;
-  aiConfigured?: boolean;
-  onOpenAiSettings: () => void;
-  onOpenGuide?: () => void;
-  onOpenUsage: () => void;
   onOpenPpt?: () => void;
-  onOpenSecurity: () => void;
-  user: UserProfile | null;
-  onLogout: () => void;
-  loggingOut?: boolean;
 }
 
 const THEME_META: Record<ReaderTheme, { label: string; nextHint: string }> = {
@@ -107,16 +85,26 @@ const THEME_META: Record<ReaderTheme, { label: string; nextHint: string }> = {
   night: { label: '夜间', nextHint: '当前：夜间深色（点击切换纸感浅色）' },
 };
 
+const GHOST_BTN_BASE =
+  'ios-press h-7 rounded-[7px] inline-flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-default transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--amber-accent)]/55';
+
+const GHOST_BTN_IDLE =
+  'text-[var(--text-sub)] hover:text-[var(--text-main)] hover:bg-[var(--bg-hover)]';
+
+function ToolbarDivider({ className = '' }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`h-4 w-px bg-[var(--border-subtle)] shrink-0 ${className}`}
+    />
+  );
+}
+
 export function TopToolbar({
   papers,
   activePaperId,
-  activePaperCompleted = false,
-  onTogglePaperCompleted,
-  togglingCompleted = false,
   onSelectPaper,
   onBackToLibrary,
-  onRemovePaper,
-  removingPaper = false,
   currentPage,
   totalPages,
   onJumpToPage,
@@ -130,6 +118,8 @@ export function TopToolbar({
   onTransFontZoomOut,
   onTransFontZoomIn,
   onSetTransFontScale,
+  panMode,
+  onTogglePanMode,
   selectMode,
   onToggleSelectMode,
   textBoxMode,
@@ -142,22 +132,14 @@ export function TopToolbar({
   onChangeTranslationViewMode,
   theme,
   onCycleTheme,
-  aiConfigured = false,
-  onOpenAiSettings,
-  onOpenGuide,
-  onOpenUsage,
   onOpenPpt,
-  onOpenSecurity,
-  user,
-  onLogout,
-  loggingOut = false,
 }: TopToolbarProps) {
   const [editingPage, setEditingPage] = useState(false);
   const [pageInput, setPageInput] = useState('');
-  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [paperMenuOpen, setPaperMenuOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
-  const removeAnchorRef = useRef<HTMLDivElement | null>(null);
+  const paperMenuRef = useRef<HTMLDivElement | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const filterCloseTimerRef = useRef<number | null>(null);
@@ -189,19 +171,15 @@ export function TopToolbar({
   }, []);
 
   useEffect(() => {
-    setConfirmRemoveOpen(false);
-  }, [activePaperId]);
-
-  useEffect(() => {
-    if (!confirmRemoveOpen && !zoomMenuOpen && !filterMenuOpen) return;
+    if (!paperMenuOpen && !zoomMenuOpen && !filterMenuOpen) return;
     const onDocClick = (ev: MouseEvent) => {
       if (
-        confirmRemoveOpen &&
-        removeAnchorRef.current &&
+        paperMenuOpen &&
+        paperMenuRef.current &&
         ev.target instanceof Node &&
-        !removeAnchorRef.current.contains(ev.target)
+        !paperMenuRef.current.contains(ev.target)
       ) {
-        setConfirmRemoveOpen(false);
+        setPaperMenuOpen(false);
       }
       if (
         zoomMenuOpen &&
@@ -222,7 +200,7 @@ export function TopToolbar({
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        setConfirmRemoveOpen(false);
+        setPaperMenuOpen(false);
         setZoomMenuOpen(false);
         setFilterMenuOpen(false);
       }
@@ -233,7 +211,7 @@ export function TopToolbar({
       document.removeEventListener('mousedown', onDocClick);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [confirmRemoveOpen, zoomMenuOpen, filterMenuOpen]);
+  }, [paperMenuOpen, zoomMenuOpen, filterMenuOpen]);
 
   const startEditPage = () => {
     if (totalPages <= 0) return;
@@ -251,523 +229,523 @@ export function TopToolbar({
     }
   };
 
-  const userInitial = user?.username ? user.username.slice(0, 1).toUpperCase() : 'U';
   const themeMeta = THEME_META[theme];
+  const activePaper = papers.find((p) => p.paper_id === activePaperId) ?? null;
+  const activePaperTitle = activePaper
+    ? activePaper.alias_title || activePaper.title || activePaper.paper_id
+    : '暂无论文';
+  const activePaperTooltip = activePaper
+    ? `${activePaperTitle}（${activePaper.annotation_count ?? 0} 条标签，点击切换论文）`
+    : '暂无论文';
+
+  const hiddenCount =
+    (annotationVisibility.aiAnnotations ? 0 : 1) +
+    (annotationVisibility.highlights ? 0 : 1) +
+    (annotationVisibility.textBoxes ? 0 : 1);
+  const allHidden = hiddenCount === 3;
+  const partialHidden = hiddenCount > 0 && hiddenCount < 3;
+  const filterOptions: ReadonlyArray<{
+    key: keyof AnnotationLayerVisibility;
+    label: string;
+  }> = [
+    { key: 'aiAnnotations', label: 'AI 标签' },
+    { key: 'highlights', label: '高亮 / 下划线' },
+    { key: 'textBoxes', label: '文字框' },
+  ];
+
+  // 夜间模式下弱化激活态陶土底色浓度，避免与右侧杏花青视图分段控件产生色彩竞争
+  const activeGhostBtnClass =
+    theme === 'night'
+      ? 'bg-[var(--amber-tint-bg)] text-[var(--amber-ink)] ring-1 ring-inset ring-[var(--amber-tint-border)] font-medium'
+      : 'bg-[var(--amber-tint-bg-hover)] text-[var(--amber-ink)] ring-1 ring-inset ring-[var(--amber-tint-border)] font-medium';
 
   return (
-    <header className="ios-glass-bar h-12 px-2.5 xl:px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20 max-lg:overflow-x-auto no-scrollbar">
-      {/* Left: Back + Brand + Paper switcher + Completed toggle + Remove */}
-      <div className="flex items-center gap-1.5 shrink-0">
+    <header className="ios-glass-bar h-11 px-3 xl:px-4 flex items-center justify-between lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2 lg:gap-3 shrink-0 select-none z-20 max-lg:overflow-x-auto no-scrollbar">
+      {/* Left zone: Back + borderless document switcher */}
+      <div className="flex items-center gap-1.5 min-w-0 shrink-0 lg:shrink">
         <button
           type="button"
           onClick={onBackToLibrary}
-          title="返回我的论文书架"
-          className="ios-press h-8 px-2 xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#57606A] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+          title="返回我的论文书架（AI 配置、文档、用量、账号管理与删除论文均在书架页）"
+          aria-label="返回书架"
+          className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} px-2 gap-1 text-[12px] font-medium shrink-0`}
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">书架</span>
+          <ArrowLeft className="w-[15px] h-[15px]" />
+          <span className="hidden sm:inline">书架</span>
         </button>
 
-        <div className="hidden min-[1880px]:flex items-center gap-2 pr-2 border-r border-[#E6E4DD] shrink-0">
-          <div className="w-6.5 h-6.5 rounded-lg bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309]">
-            <BookOpen className="w-3.5 h-3.5" />
-          </div>
-          <span className="text-[13.5px] font-semibold tracking-tight text-[#1F2328]">
-            Paper Reader
-          </span>
-        </div>
+        <ToolbarDivider className="mx-0.5" />
 
-        <select
-          value={activePaperId ?? ''}
-          onChange={(e) => {
-            if (e.target.value) onSelectPaper(e.target.value);
-          }}
-          disabled={!papers.length}
-          aria-label="选择论文"
-          className="ios-input h-8 w-[88px] sm:w-[96px] xl:w-[148px] 2xl:w-[180px] shrink-0 px-2.5 text-[12.5px] rounded-xl text-[#1F2328] truncate"
+        {/* 自定义无边框论文切换浮层：避免原生 <select> 双箭头与暗色弹层割裂 */}
+        <div
+          ref={paperMenuRef}
+          className="relative inline-flex items-center min-w-0 max-w-[160px] sm:max-w-[200px] lg:max-w-[260px] xl:max-w-[320px] 2xl:max-w-[380px]"
         >
-          {!papers.length ? (
-            <option value="">暂无论文</option>
-          ) : (
-            papers.map((paper) => {
-              const displayName = paper.alias_title || paper.title || paper.paper_id;
-              const annCount = paper.annotation_count ?? 0;
-              return (
-                <option key={paper.paper_id} value={paper.paper_id}>
-                  {displayName} ({annCount} 标签)
-                </option>
-              );
-            })
-          )}
-        </select>
-
-        {activePaperId && onTogglePaperCompleted && (
           <button
             type="button"
-            disabled={togglingCompleted}
-            onClick={onTogglePaperCompleted}
-            aria-pressed={activePaperCompleted}
-            aria-label={activePaperCompleted ? '取消已读完标记' : '标记为已读完'}
-            title={activePaperCompleted ? '点击取消“已读完”标记' : '手动标记为已读完'}
-            className={`ios-press h-8 px-2 2xl:px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 transition-all disabled:opacity-50 ${
-              activePaperCompleted
-                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                : 'bg-[#FAF9F6] border-[#E6E4DD] text-[#57606A] hover:border-[#2E9E5B]/50 hover:text-[#2E9E5B]'
-            }`}
+            disabled={!papers.length}
+            onClick={() => setPaperMenuOpen((v) => !v)}
+            title={activePaperTooltip}
+            aria-label={`选择论文，当前：${activePaperTitle}`}
+            aria-haspopup="listbox"
+            aria-expanded={paperMenuOpen}
+            className="ios-press h-7 max-w-full min-w-0 px-2 rounded-[7px] bg-transparent hover:bg-[var(--bg-hover)] disabled:opacity-50 text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-main)] inline-flex items-center gap-1 cursor-pointer disabled:cursor-default transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--amber-accent)]/55"
           >
-            {activePaperCompleted ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#2E9E5B]" />
-            ) : (
-              <Circle className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden 2xl:inline">{activePaperCompleted ? '已读完' : '标已读'}</span>
-          </button>
-        )}
-
-        <div ref={removeAnchorRef} className="relative flex items-center shrink-0">
-          <button
-            type="button"
-            disabled={!activePaperId || removingPaper}
-            onClick={() => setConfirmRemoveOpen((v) => !v)}
-            aria-expanded={confirmRemoveOpen}
-            aria-label="从我的书架移除当前论文"
-            title="从我的书架移除当前论文"
-            className="ios-press h-8 w-8 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-40 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-colors"
-          >
-            {removingPaper ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Trash2 className="w-3.5 h-3.5" />
-            )}
+            <span className="truncate">{activePaperTitle}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={`w-3.5 h-3.5 text-[var(--text-faint)] shrink-0 transition-transform duration-150 ${
+                paperMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
           </button>
 
-          {confirmRemoveOpen && activePaperId && (
-            <div className="ios-modal-enter absolute left-0 top-9.5 z-40 w-[290px] p-3.5 rounded-[18px] bg-white border border-[#E6E4DD] shadow-[0_14px_34px_rgba(31,35,40,0.14)] space-y-2.5 whitespace-normal">
-              <div className="text-[12.5px] font-semibold text-[#1F2328]">
-                从书架移除当前论文？
-              </div>
-              <p className="text-[12px] text-[#57606A] leading-relaxed">
-                仅从你的书架移除，不影响其他用户，重新上传同一 PDF 可秒传。
-              </p>
-              <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  disabled={removingPaper}
-                  onClick={() => setConfirmRemoveOpen(false)}
-                  className="ios-press h-7.5 px-2.5 rounded-lg border border-[#D1D5DB] bg-white hover:bg-[#F5F3EE] text-[12px] text-[#57606A] cursor-pointer"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={removingPaper}
-                  onClick={() => {
-                    const targetId = activePaperId;
-                    setConfirmRemoveOpen(false);
-                    void onRemovePaper(targetId);
-                  }}
-                  className="ios-press h-7.5 px-2.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  {removingPaper && <Loader2 className="w-3 h-3 animate-spin" />}
-                  <span>确认移除</span>
-                </button>
-              </div>
+          {paperMenuOpen && papers.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="切换论文"
+              className="ios-popover-enter absolute left-0 top-full mt-1.5 z-40 w-[300px] max-h-[360px] overflow-y-auto p-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_12px_30px_rgba(31,35,40,0.16)] space-y-0.5"
+            >
+              {papers.map((paper) => {
+                const displayName = paper.alias_title || paper.title || paper.paper_id;
+                const annCount = paper.annotation_count ?? 0;
+                const selected = paper.paper_id === activePaperId;
+                return (
+                  <button
+                    key={paper.paper_id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setPaperMenuOpen(false);
+                      if (!selected) onSelectPaper(paper.paper_id);
+                    }}
+                    className={`w-full px-2.5 py-2 rounded-lg text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      selected
+                        ? 'bg-[var(--amber-tint-bg)] text-[var(--amber-ink)] font-medium'
+                        : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-[12.5px]">{displayName}</span>
+                    <span className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[var(--text-faint)]">
+                      <span>{annCount} 标签</span>
+                      {selected && <Check className="w-3.5 h-3.5 text-[var(--amber-accent)]" />}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
       </div>
 
-      {/* Center: Segmented Page + Zoom + Select mode + Search */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div className="ios-segment flex items-center h-8 px-1 gap-0.5">
-          {editingPage ? (
-            <form onSubmit={commitPageJump} className="inline-flex items-center px-1.5 gap-1">
-              <span className="text-[11.5px] text-[#57606A]">第</span>
-              <input
-                type="text"
-                autoFocus
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value)}
-                onBlur={() => commitPageJump()}
-                className="w-10 h-5.5 px-1 text-center text-[12px] font-mono tabular-nums bg-white border border-[#D97706] rounded-md focus:outline-none"
-              />
-              <span className="text-[11.5px] font-mono tabular-nums text-[#57606A]">
-                / {totalPages} 页
-              </span>
-            </form>
-          ) : (
-            <button
-              type="button"
-              onClick={startEditPage}
-              disabled={totalPages <= 0}
-              title="点击输入页码快速跳转"
-              aria-label={`当前第 ${currentPage} 页，共 ${totalPages} 页，点击输入页码跳转`}
-              className="h-6.5 px-2 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-default transition-colors"
-            >
-              第 {totalPages > 0 ? currentPage : '-'} / {totalPages > 0 ? totalPages : '-'} 页
-            </button>
-          )}
-
-          <div className="h-3.5 w-px bg-[#E6E4DD] mx-0.5" />
-
-          {translationViewMode === 'only' ? (
-            <>
-              <button
-                type="button"
-                onClick={onTransFontZoomOut}
-                disabled={transFontScale <= MIN_TRANS_FONT_SCALE + 0.005}
-                title="缩小阅读字号 (Ctrl+-)"
-                aria-label="缩小阅读字号"
-                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-
-              <div ref={zoomMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setZoomMenuOpen((v) => !v)}
-                  title={`当前阅读字号 ${Math.round(transFontScale * 100)}%，点击选择字号（不影响铺满/居中宽度）`}
-                  aria-label={`当前阅读字号 ${Math.round(transFontScale * 100)}%，选择字号`}
-                  aria-haspopup="menu"
-                  aria-expanded={zoomMenuOpen}
-                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[66px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
-                >
-                  <span>{Math.round(transFontScale * 100)}%</span>
-                  <ChevronDown className="w-3 h-3 opacity-60" />
-                </button>
-
-                {zoomMenuOpen && (
-                  <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[132px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
-                    {TRANS_FONT_SCALE_STEPS.map((preset) => {
-                      const active = Math.abs(transFontScale - preset) < 0.02;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            setZoomMenuOpen(false);
-                            onSetTransFontScale(preset);
-                          }}
-                          className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
-                              : 'text-[#1F2328] hover:bg-[#F5F3EE]'
-                          }`}
-                        >
-                          <span>{Math.round(preset * 100)}%</span>
-                          {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
-                        </button>
-                      );
-                    })}
-                    <div className="my-1 h-px bg-[#ECEAE4]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setZoomMenuOpen(false);
-                        onSetTransFontScale(DEFAULT_TRANS_FONT_SCALE);
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between text-[#1F2328] hover:bg-[#F5F3EE] cursor-pointer transition-colors"
-                    >
-                      <span>默认 ({Math.round(DEFAULT_TRANS_FONT_SCALE * 100)}%)</span>
-                      {Math.abs(transFontScale - DEFAULT_TRANS_FONT_SCALE) < 0.02 && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onTransFontZoomIn}
-                disabled={transFontScale >= MAX_TRANS_FONT_SCALE - 0.005}
-                title="放大阅读字号 (Ctrl+=)"
-                aria-label="放大阅读字号"
-                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onZoomOut}
-                disabled={scale <= 0.5}
-                title="缩小 (Ctrl+-)"
-                aria-label="缩小页面"
-                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomOut className="w-3.5 h-3.5" />
-              </button>
-
-              <div ref={zoomMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setZoomMenuOpen((v) => !v)}
-                  title="点击选择预设缩放比例（Ctrl+0 重置为 125%）"
-                  aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
-                  aria-haspopup="menu"
-                  aria-expanded={zoomMenuOpen}
-                  className="h-6.5 px-1.5 rounded-lg hover:bg-white text-[12px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] min-w-[66px] inline-flex items-center justify-center gap-0.5 cursor-pointer transition-colors"
-                >
-                  <span>{Math.round(scale * 100)}%</span>
-                  <ChevronDown className="w-3 h-3 opacity-60" />
-                </button>
-
-                {zoomMenuOpen && (
-                  <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-8.5 z-40 w-[124px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
-                    {ZOOM_PRESETS.map((preset) => {
-                      const active = Math.abs(scale - preset) < 0.02;
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            setZoomMenuOpen(false);
-                            onSetScale(preset);
-                          }}
-                          className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
-                              : 'text-[#1F2328] hover:bg-[#F5F3EE]'
-                          }`}
-                        >
-                          <span>{Math.round(preset * 100)}%</span>
-                          {active && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
-                        </button>
-                      );
-                    })}
-                    <div className="my-1 h-px bg-[#ECEAE4]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setZoomMenuOpen(false);
-                        onFitWidth();
-                      }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-[12px] text-left inline-flex items-center justify-between cursor-pointer transition-colors ${
-                        isFitWidth
-                          ? 'bg-[#FFFBEB] text-[#B45309] font-semibold'
-                          : 'text-[#1F2328] hover:bg-[#F5F3EE]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Maximize2 className="w-3 h-3 text-[#D97706]" />
-                        <span>自动适配宽度</span>
-                      </span>
-                      {isFitWidth && <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onZoomIn}
-                disabled={scale >= MAX_ZOOM_SCALE}
-                title="放大 (Ctrl+=)"
-                aria-label="放大页面"
-                className="h-6.5 w-6.5 rounded-lg hover:bg-white disabled:opacity-35 text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomIn className="w-3.5 h-3.5" />
-              </button>
-            </>
-          )}
-
-          <div className="h-3.5 w-px bg-[#E6E4DD] mx-0.5" />
-
+      {/* Center zone: Grouped borderless reading tools separated by hairline dividers */}
+      <div
+        role="toolbar"
+        aria-label="阅读与交互工具"
+        className="flex items-center justify-center gap-0.5 shrink-0"
+      >
+        {/* Group 1: Page jump */}
+        {editingPage ? (
+          <form onSubmit={commitPageJump} className="inline-flex items-center px-1 gap-1">
+            <input
+              type="text"
+              autoFocus
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => commitPageJump()}
+              aria-label="输入页码"
+              className="w-10 h-6 px-1 text-center text-[12px] font-mono tabular-nums bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--amber-accent)] rounded-[6px] focus:outline-none"
+            />
+            <span className="text-[12px] font-mono tabular-nums text-[var(--text-faint)]">
+              / {totalPages}
+            </span>
+          </form>
+        ) : (
           <button
             type="button"
-            onClick={onFitWidth}
-            aria-pressed={isFitWidth}
-            aria-label={
-              translationViewMode === 'only'
-                ? isFitWidth
-                  ? '切换纯译文为居中阅读宽度'
-                  : '切换纯译文为铺满阅读区'
-                : '自动适配画布宽度'
-            }
-            title={
-              translationViewMode === 'only'
-                ? isFitWidth
-                  ? '当前已铺满阅读区（点击切换为居中舒适宽度，Ctrl+0）'
-                  : '当前为居中舒适宽度（点击铺满阅读区，Ctrl+0）'
-                : isFitWidth
-                  ? '当前已开启自动适配宽度（窗口或侧栏变化时自动贴合）'
-                  : '点击开启自动适配画布宽度 (Ctrl+0)'
-            }
-            className={`h-6.5 px-1.5 2xl:px-2 rounded-lg text-[12px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
-              isFitWidth
-                ? 'ios-segment-active text-[#B45309] font-semibold'
-                : 'hover:bg-white text-[#1F2328]'
-            }`}
+            onClick={startEditPage}
+            disabled={totalPages <= 0}
+            title="点击输入页码快速跳转"
+            aria-label={`当前第 ${currentPage} 页，共 ${totalPages} 页，点击输入页码跳转`}
+            className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} px-2 text-[12px] font-mono tabular-nums whitespace-nowrap`}
           >
-            <Maximize2
-              className={`w-3 h-3 ${isFitWidth ? 'text-[#D97706]' : 'text-[#57606A]'}`}
-            />
-            <span className="hidden 2xl:inline">适配</span>
+            <span className="text-[var(--text-main)] font-medium">
+              {totalPages > 0 ? currentPage : '-'}
+            </span>
+            <span className="mx-1 text-[var(--text-faint)]">/</span>
+            <span className="text-[var(--text-faint)]">{totalPages > 0 ? totalPages : '-'}</span>
           </button>
-        </div>
+        )}
 
-        <button
-          type="button"
-          onClick={onToggleSelectMode}
-          aria-pressed={selectMode}
-          aria-label="框选提问"
-          title="开启后可在 PDF 页面上拖拽框选图表、公式或段落进行提问"
-          className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer transition-all ${
-            selectMode
-              ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
-              : 'bg-white border-[#D1D5DB] text-[#1F2328] hover:bg-[#F5F3EE]'
-          }`}
-        >
-          {selectMode ? (
-            <span className="w-2 h-2 rounded-full bg-[#D97706] animate-pulse" />
-          ) : (
-            <SquareDashedMousePointer className="w-3.5 h-3.5" />
-          )}
-          <span className="hidden xl:inline">{selectMode ? '框选提问中' : '框选提问'}</span>
-        </button>
+        <ToolbarDivider className="mx-1.5" />
 
-        <button
-          type="button"
-          disabled={!activePaperId}
-          onClick={onToggleTextBoxMode}
-          aria-pressed={textBoxMode}
-          aria-label="添加文字批注"
-          title="开启后点击 PDF 页面任意空白处即可添加自由文字框批注 (Esc 退出)"
-          className={`ios-press h-8 px-2 xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default transition-all ${
-            textBoxMode
-              ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
-              : 'bg-white border-[#D1D5DB] text-[#1F2328] hover:bg-[#F5F3EE]'
-          }`}
-        >
-          <Type className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">{textBoxMode ? '添加文字中' : '添加文字'}</span>
-        </button>
-
-        {(() => {
-          const hiddenCount =
-            (annotationVisibility.aiAnnotations ? 0 : 1) +
-            (annotationVisibility.highlights ? 0 : 1) +
-            (annotationVisibility.textBoxes ? 0 : 1);
-          const allHidden = hiddenCount === 3;
-          const partialHidden = hiddenCount > 0 && hiddenCount < 3;
-          const filterOptions: ReadonlyArray<{
-            key: keyof AnnotationLayerVisibility;
-            label: string;
-          }> = [
-            { key: 'aiAnnotations', label: 'AI 标签' },
-            { key: 'highlights', label: '高亮 / 下划线' },
-            { key: 'textBoxes', label: '文字框' },
-          ];
-
-          return (
-            <div
-              ref={filterMenuRef}
-              onMouseEnter={openFilterMenu}
-              onMouseLeave={scheduleCloseFilterMenu}
-              onFocus={openFilterMenu}
-              onBlur={(e) => {
-                if (
-                  e.relatedTarget instanceof Node &&
-                  !filterMenuRef.current?.contains(e.relatedTarget)
-                ) {
-                  setFilterMenuOpen(false);
-                }
-              }}
-              className="relative shrink-0"
+        {/* Group 2: Zoom / font scale + de-emphasized fit width */}
+        {translationViewMode === 'only' ? (
+          <>
+            <button
+              type="button"
+              onClick={onTransFontZoomOut}
+              disabled={transFontScale <= MIN_TRANS_FONT_SCALE + 0.005}
+              title="缩小阅读字号 (Ctrl+-)"
+              aria-label="缩小阅读字号"
+              className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7`}
             >
+              <ZoomOut className="w-[15px] h-[15px]" />
+            </button>
+
+            <div ref={zoomMenuRef} className="relative">
               <button
                 type="button"
-                onClick={onToggleCleanReading}
-                aria-pressed={hiddenCount > 0}
+                onClick={() => setZoomMenuOpen((v) => !v)}
+                title={`当前阅读字号 ${Math.round(transFontScale * 100)}%，点击选择字号`}
+                aria-label={`当前阅读字号 ${Math.round(transFontScale * 100)}%，选择字号`}
                 aria-haspopup="menu"
-                aria-expanded={filterMenuOpen}
-                aria-label="纯净阅读"
-                className={`ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border text-[12px] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all ${
-                  allHidden
-                    ? 'bg-[#FEF3C7] border-[#D97706] text-[#92400E] font-semibold shadow-xs'
-                    : partialHidden
-                      ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309] font-medium'
-                      : 'bg-white border-[#E6E4DD] text-[#57606A] hover:bg-[#F5F3EE] hover:text-[#1F2328]'
-                }`}
+                aria-expanded={zoomMenuOpen}
+                className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} min-w-[60px] px-1.5 text-[12px] font-mono tabular-nums text-[var(--text-main)] gap-0.5`}
               >
-                {allHidden ? (
-                  <EyeOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Eye className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden 2xl:inline">纯净阅读</span>
-                {partialHidden && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706] shrink-0" />
-                )}
+                <span>{Math.round(transFontScale * 100)}%</span>
+                <ChevronDown className="w-3 h-3 text-[var(--text-faint)]" />
               </button>
 
-              {filterMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="过滤批注图层"
-                  className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-9.5 z-40 w-[176px] p-1.5 rounded-2xl bg-white border border-[#E6E4DD] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5"
-                >
-                  <div className="px-2 py-1 flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-[#8C959F]">
-                      隐藏图层
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeAnnotationVisibility(
-                          allHidden
-                            ? { aiAnnotations: true, highlights: true, textBoxes: true }
-                            : { aiAnnotations: false, highlights: false, textBoxes: false }
-                        )
-                      }
-                      className="text-[11px] font-medium text-[#B45309] hover:underline cursor-pointer"
-                    >
-                      {allHidden ? '全部显示' : '全部隐藏'}
-                    </button>
-                  </div>
-                  <div className="h-px bg-[#ECEAE4] mx-1 my-0.5" />
-                  {filterOptions.map((opt) => {
-                    const isHidden = !annotationVisibility[opt.key];
+              {zoomMenuOpen && (
+                <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 w-[132px] p-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
+                  {TRANS_FONT_SCALE_STEPS.map((preset) => {
+                    const active = Math.abs(transFontScale - preset) < 0.02;
                     return (
                       <button
-                        key={opt.key}
+                        key={preset}
                         type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={isHidden}
-                        onClick={() =>
-                          onChangeAnnotationVisibility({
-                            ...annotationVisibility,
-                            [opt.key]: !annotationVisibility[opt.key],
-                          })
-                        }
-                        className={`w-full px-2 py-1.5 rounded-xl text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
-                          isHidden
-                            ? 'bg-[#FFFBEB] text-[#92400E] font-medium'
-                            : 'text-[#1F2328] hover:bg-[#F5F3EE]'
+                        onClick={() => {
+                          setZoomMenuOpen(false);
+                          onSetTransFontScale(preset);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--amber-tint-bg-hover)] text-[var(--amber-ink)] font-semibold'
+                            : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
                         }`}
                       >
-                        <span
-                          className={`w-3.5 h-3.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 transition-colors ${
-                            isHidden
-                              ? 'bg-[#D97706] border-[#D97706] text-white'
-                              : 'bg-white border-[#D1D5DB]'
-                          }`}
-                        >
-                          {isHidden && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                        </span>
-                        <span>{opt.label}</span>
+                        <span>{Math.round(preset * 100)}%</span>
+                        {active && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber-accent)]" />
+                        )}
                       </button>
                     );
                   })}
+                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomMenuOpen(false);
+                      onSetTransFontScale(DEFAULT_TRANS_FONT_SCALE);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-[12px] text-left inline-flex items-center justify-between text-[var(--text-main)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                  >
+                    <span>默认 ({Math.round(DEFAULT_TRANS_FONT_SCALE * 100)}%)</span>
+                    {Math.abs(transFontScale - DEFAULT_TRANS_FONT_SCALE) < 0.02 && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber-accent)]" />
+                    )}
+                  </button>
                 </div>
               )}
             </div>
-          );
-        })()}
+
+            <button
+              type="button"
+              onClick={onTransFontZoomIn}
+              disabled={transFontScale >= MAX_TRANS_FONT_SCALE - 0.005}
+              title="放大阅读字号 (Ctrl+=)"
+              aria-label="放大阅读字号"
+              className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7`}
+            >
+              <ZoomIn className="w-[15px] h-[15px]" />
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onZoomOut}
+              disabled={scale <= 0.5}
+              title="缩小 (Ctrl+-)"
+              aria-label="缩小页面"
+              className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7`}
+            >
+              <ZoomOut className="w-[15px] h-[15px]" />
+            </button>
+
+            <div ref={zoomMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setZoomMenuOpen((v) => !v)}
+                title="点击选择预设缩放比例（Ctrl+0 重置）"
+                aria-label={`当前缩放 ${Math.round(scale * 100)}%，选择缩放比例`}
+                aria-haspopup="menu"
+                aria-expanded={zoomMenuOpen}
+                className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} min-w-[60px] px-1.5 text-[12px] font-mono tabular-nums text-[var(--text-main)] gap-0.5`}
+              >
+                <span>{Math.round(scale * 100)}%</span>
+                <ChevronDown className="w-3 h-3 text-[var(--text-faint)]" />
+              </button>
+
+              {zoomMenuOpen && (
+                <div className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 w-[132px] p-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5">
+                  {ZOOM_PRESETS.map((preset) => {
+                    const active = Math.abs(scale - preset) < 0.02;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setZoomMenuOpen(false);
+                          onSetScale(preset);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] font-mono tabular-nums text-left flex items-center justify-between cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--amber-tint-bg-hover)] text-[var(--amber-ink)] font-semibold'
+                            : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <span>{Math.round(preset * 100)}%</span>
+                        {active && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber-accent)]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomMenuOpen(false);
+                      onFitWidth();
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] text-left inline-flex items-center justify-between cursor-pointer transition-colors ${
+                      isFitWidth
+                        ? 'bg-[var(--amber-tint-bg-hover)] text-[var(--amber-ink)] font-semibold'
+                        : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Maximize2 className="w-3 h-3 text-[var(--amber-accent)]" />
+                      <span>自动适配宽度</span>
+                    </span>
+                    {isFitWidth && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--amber-accent)]" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onZoomIn}
+              disabled={scale >= MAX_ZOOM_SCALE}
+              title="放大 (Ctrl+=)"
+              aria-label="放大页面"
+              className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7`}
+            >
+              <ZoomIn className="w-[15px] h-[15px]" />
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          onClick={onFitWidth}
+          aria-pressed={isFitWidth}
+          aria-label={
+            translationViewMode === 'only'
+              ? isFitWidth
+                ? '切换纯译文为居中阅读宽度'
+                : '切换纯译文为铺满阅读区'
+              : '自动适配画布宽度'
+          }
+          title={
+            translationViewMode === 'only'
+              ? isFitWidth
+                ? '当前已铺满阅读区（点击切换居中舒适宽度，Ctrl+0）'
+                : '当前为居中舒适宽度（点击铺满阅读区，Ctrl+0）'
+              : isFitWidth
+                ? '已开启自动适配宽度（Ctrl+0）'
+                : '自动适配画布宽度 (Ctrl+0)'
+          }
+          className={`${GHOST_BTN_BASE} px-2 ml-0.5 gap-1 text-[12px] ${
+            isFitWidth ? activeGhostBtnClass : GHOST_BTN_IDLE
+          }`}
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">适配</span>
+        </button>
+
+        <ToolbarDivider className="mx-1.5" />
+
+        {/* Group 3: Interactive tool group (纯图标 + Tooltip，仅激活态亮柔和底色) */}
+        <div role="group" aria-label="PDF 交互工具" className="inline-flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={!activePaperId || translationViewMode === 'only'}
+            onClick={onTogglePanMode}
+            aria-pressed={panMode}
+            aria-label="移动抓手 (P)"
+            title={
+              panMode
+                ? '移动模式已开启：按住左键拖拽页面 · 按 P 或 Esc 退出'
+                : '移动 (P)：拖拽平移 PDF 页面（也可按住 Space 或鼠标中键临时拖动）'
+            }
+            className={`${GHOST_BTN_BASE} w-7 ${panMode ? activeGhostBtnClass : GHOST_BTN_IDLE}`}
+          >
+            <Hand className={`w-[15px] h-[15px] ${panMode ? 'stroke-[2.2]' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSelectMode}
+            aria-pressed={selectMode}
+            aria-label="框选提问"
+            title={
+              selectMode
+                ? '框选提问中：在页面上拖拽框选区域提问 · 再次点击或按 Esc 退出'
+                : '框选提问：拖拽框选图表、公式或段落向 AI 提问'
+            }
+            className={`${GHOST_BTN_BASE} w-7 ${selectMode ? activeGhostBtnClass : GHOST_BTN_IDLE}`}
+          >
+            <SquareDashedMousePointer
+              className={`w-[15px] h-[15px] ${selectMode ? 'stroke-[2.2]' : ''}`}
+            />
+          </button>
+
+          <button
+            type="button"
+            disabled={!activePaperId}
+            onClick={onToggleTextBoxMode}
+            aria-pressed={textBoxMode}
+            aria-label="添加文字批注"
+            title={
+              textBoxMode
+                ? '添加文字模式已开启：点击页面空白处放置文本框 · Esc 退出'
+                : '添加文字：点击 PDF 页面空白处创建自由文字批注'
+            }
+            className={`${GHOST_BTN_BASE} w-7 ${textBoxMode ? activeGhostBtnClass : GHOST_BTN_IDLE}`}
+          >
+            <Type className={`w-[15px] h-[15px] ${textBoxMode ? 'stroke-[2.2]' : ''}`} />
+          </button>
+        </div>
+
+        <ToolbarDivider className="mx-1.5" />
+
+        {/* Group 4: Utilities (Layer visibility + In-page search) */}
+        <div
+          ref={filterMenuRef}
+          onMouseEnter={openFilterMenu}
+          onMouseLeave={scheduleCloseFilterMenu}
+          onFocus={openFilterMenu}
+          onBlur={(e) => {
+            if (
+              e.relatedTarget instanceof Node &&
+              !filterMenuRef.current?.contains(e.relatedTarget)
+            ) {
+              setFilterMenuOpen(false);
+            }
+          }}
+          className="relative shrink-0"
+        >
+          <button
+            type="button"
+            onClick={onToggleCleanReading}
+            aria-pressed={hiddenCount > 0}
+            aria-haspopup="menu"
+            aria-expanded={filterMenuOpen}
+            aria-label="纯净阅读（过滤批注图层）"
+            title={
+              allHidden
+                ? '当前已隐藏全部批注图层（点击恢复显示）'
+                : partialHidden
+                  ? `已隐藏 ${hiddenCount} 类批注图层（点击切换纯净阅读，悬停细选）`
+                  : '纯净阅读：点击隐藏全部批注图层（悬停可按图层勾选）'
+            }
+            className={`${GHOST_BTN_BASE} w-7 relative ${
+              allHidden
+                ? activeGhostBtnClass
+                : partialHidden
+                  ? 'bg-[var(--amber-tint-bg)] text-[var(--amber-ink)]'
+                  : GHOST_BTN_IDLE
+            }`}
+          >
+            {allHidden ? (
+              <EyeOff className="w-[15px] h-[15px]" />
+            ) : (
+              <Eye className="w-[15px] h-[15px]" />
+            )}
+            {partialHidden && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-[var(--amber-accent)] absolute top-1 right-1"
+              />
+            )}
+          </button>
+
+          {filterMenuOpen && (
+            <div
+              role="menu"
+              aria-label="过滤批注图层"
+              className="ios-popover-enter absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 w-[176px] p-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[0_12px_30px_rgba(31,35,40,0.14)] space-y-0.5"
+            >
+              <div className="px-2 py-1 flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[var(--text-faint)]">隐藏图层</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeAnnotationVisibility(
+                      allHidden
+                        ? { aiAnnotations: true, highlights: true, textBoxes: true }
+                        : { aiAnnotations: false, highlights: false, textBoxes: false }
+                    )
+                  }
+                  className="text-[11px] font-medium text-[var(--amber-ink)] hover:underline cursor-pointer"
+                >
+                  {allHidden ? '全部显示' : '全部隐藏'}
+                </button>
+              </div>
+              <div className="h-px bg-[var(--border-subtle)] mx-1 my-0.5" />
+              {filterOptions.map((opt) => {
+                const isHidden = !annotationVisibility[opt.key];
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={isHidden}
+                    onClick={() =>
+                      onChangeAnnotationVisibility({
+                        ...annotationVisibility,
+                        [opt.key]: !annotationVisibility[opt.key],
+                      })
+                    }
+                    className={`w-full px-2 py-1.5 rounded-lg text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                      isHidden
+                        ? 'bg-[var(--amber-tint-bg)] text-[var(--amber-ink)] font-medium'
+                        : 'text-[var(--text-main)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 transition-colors ${
+                        isHidden
+                          ? 'bg-[var(--amber-accent)] border-[var(--amber-accent)] text-white'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-strong)]'
+                      }`}
+                    >
+                      {isHidden && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
@@ -775,23 +753,19 @@ export function TopToolbar({
           onClick={onOpenSearch}
           aria-label="页内全文搜索"
           title="页内全文搜索 (Ctrl+F)"
-          className="ios-press h-8 w-8 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-40 text-[#57606A] hover:text-[#1F2328] inline-flex items-center justify-center cursor-pointer disabled:cursor-default transition-colors"
+          className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7`}
         >
-          <Search className="w-3.5 h-3.5" />
+          <Search className="w-[15px] h-[15px]" />
         </button>
+      </div>
 
-        {/* Full-Paper Translation View Switcher */}
+      {/* Right zone: Translation view switcher + optional PPT + theme */}
+      <div className="flex items-center justify-end gap-1.5 shrink-0">
         <div
           role="group"
           aria-label="全文翻译视图"
-          className="ios-segment h-8 inline-flex items-center gap-0.5 shrink-0"
+          className="h-7 p-[2px] rounded-[8px] bg-[var(--segment-bg)] inline-flex items-center gap-0.5 shrink-0"
         >
-          <span
-            title="全文翻译视图"
-            className="hidden 2xl:inline-flex items-center pl-1.5 pr-0.5 text-[#D97706]"
-          >
-            <Languages className="w-3.5 h-3.5" />
-          </span>
           {TRANSLATION_VIEW_OPTIONS.map((opt) => {
             const active = translationViewMode === opt.key;
             return (
@@ -803,10 +777,10 @@ export function TopToolbar({
                 aria-pressed={active}
                 aria-label={`${opt.label}（${opt.hint}）`}
                 title={opt.hint}
-                className={`h-6.5 px-1.5 2xl:px-2 rounded-[9px] text-[11.5px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all ${
+                className={`h-6 px-2 2xl:px-2.5 rounded-[6px] text-[12px] whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-default transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--amber-accent)]/45 ${
                   active
-                    ? 'ios-segment-active text-[#B45309] font-semibold'
-                    : 'text-[#57606A] hover:text-[#1F2328]'
+                    ? 'ios-segment-active text-[var(--text-main)] font-medium'
+                    : 'text-[var(--text-sub)] hover:text-[var(--text-main)]'
                 }`}
               >
                 <span className="2xl:hidden">{opt.compactLabel}</span>
@@ -815,42 +789,8 @@ export function TopToolbar({
             );
           })}
         </div>
-      </div>
 
-      {/* Right: Theme + AI + Usage + Security + User + Logout */}
-      <div className="flex items-center justify-end gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={onCycleTheme}
-          title={themeMeta.nextHint}
-          aria-label={`切换阅读主题，当前${themeMeta.label}`}
-          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
-        >
-          {theme === 'paper' ? (
-            <Sun className="w-3.5 h-3.5 text-[#D97706]" />
-          ) : theme === 'sepia' ? (
-            <SunMedium className="w-3.5 h-3.5 text-[#B45309]" />
-          ) : (
-            <Moon className="w-3.5 h-3.5 text-[#FBBF24]" />
-          )}
-          <span className="hidden min-[1720px]:inline">{themeMeta.label}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenAiSettings}
-          title="配置个人 LLM API Key 与 MinerU Token"
-          aria-label="AI 配置"
-          className="ios-press h-8 px-2 xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-        >
-          <KeyRound className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="hidden xl:inline">AI 配置</span>
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              aiConfigured ? 'bg-[#2E9E5B]' : 'bg-[#D97706]'
-            }`}
-          />
-        </button>
+        <ToolbarDivider className="mx-0.5" />
 
         {onOpenPpt && (
           <button
@@ -859,67 +799,28 @@ export function TopToolbar({
             disabled={!activePaperId}
             title="基于当前论文生成汇报 PPT，并管理自进化规则库"
             aria-label="PPT 工作室"
-            className="ios-press h-8 w-8 2xl:w-auto 2xl:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] disabled:opacity-50 disabled:cursor-not-allowed text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
+            className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7 xl:w-auto xl:px-2 text-[12px] font-medium gap-1 shrink-0`}
           >
-            <Presentation className="w-3.5 h-3.5 text-[#D97706]" />
-            <span className="hidden 2xl:inline">PPT</span>
-          </button>
-        )}
-
-        {onOpenGuide && (
-          <button
-            type="button"
-            onClick={onOpenGuide}
-            title="查看使用文档与用户反馈 QQ 群"
-            aria-label="使用文档"
-            className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
-          >
-            <BookOpenText className="w-3.5 h-3.5 text-[#D97706]" />
-            <span className="hidden min-[1720px]:inline">文档</span>
+            <Presentation className="w-[15px] h-[15px] text-[var(--amber-accent)]" />
+            <span className="hidden xl:inline">PPT</span>
           </button>
         )}
 
         <button
           type="button"
-          onClick={onOpenUsage}
-          title="查看个人 AI 用量与 KV-Cache 命中率统计"
-          aria-label="AI 用量统计"
-          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
+          onClick={onCycleTheme}
+          title={themeMeta.nextHint}
+          aria-label={`切换阅读主题，当前${themeMeta.label}`}
+          className={`${GHOST_BTN_BASE} ${GHOST_BTN_IDLE} w-7 xl:w-auto xl:px-2 text-[12px] font-medium gap-1.5 shrink-0`}
         >
-          <BarChart3 className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="hidden min-[1720px]:inline">用量</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenSecurity}
-          title="修改密码与退出全部设备"
-          aria-label="账号安全"
-          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
-        >
-          <Shield className="w-3.5 h-3.5 text-[#D97706]" />
-          <span className="hidden min-[1720px]:inline">安全</span>
-        </button>
-
-        {user?.username && (
-          <div className="hidden min-[1880px]:inline-flex h-8 pl-1 pr-2.5 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] items-center gap-1.5 max-w-[115px] shrink-0">
-            <span className="w-5.5 h-5.5 rounded-full bg-[#D97706] text-white text-[10.5px] font-semibold flex items-center justify-center shrink-0">
-              {userInitial}
-            </span>
-            <span className="text-[12px] text-[#1F2328] truncate">{user.username}</span>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={onLogout}
-          disabled={loggingOut}
-          title="退出登录"
-          aria-label="退出登录"
-          className="ios-press h-8 w-8 min-[1720px]:w-auto min-[1720px]:px-2.5 rounded-xl border border-[#E6E4DD] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] disabled:opacity-50 text-[12px] text-[#57606A] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span className="hidden min-[1720px]:inline">{loggingOut ? '退出中' : '退出'}</span>
+          {theme === 'paper' ? (
+            <Sun className="w-[15px] h-[15px] text-[#D97706]" />
+          ) : theme === 'sepia' ? (
+            <SunMedium className="w-[15px] h-[15px] text-[#B45309]" />
+          ) : (
+            <Moon className="w-[15px] h-[15px] text-[#FBBF24]" />
+          )}
+          <span className="hidden xl:inline">{themeMeta.label}</span>
         </button>
       </div>
     </header>

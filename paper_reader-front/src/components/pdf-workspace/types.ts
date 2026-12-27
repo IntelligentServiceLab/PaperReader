@@ -26,6 +26,7 @@ export interface PdfWorkspaceHandle {
   clearHighlightInteraction: () => void;
   clearTextBoxInteraction: () => void;
   clearAnnotationInteraction: () => void;
+  clearAllInteraction: () => void;
 }
 
 export interface PdfWorkspaceProps {
@@ -42,6 +43,7 @@ export interface PdfWorkspaceProps {
   layoutTransitionKey?: string;
   expectedPdfWidth?: number;
   onAutoFitScale?: (nextScale: number) => void;
+  panMode: boolean;
   selectMode: boolean;
   textBoxMode: boolean;
   annotationVisibility: AnnotationLayerVisibility;
@@ -98,6 +100,7 @@ export interface PdfWorkspaceProps {
   ) => Promise<void>;
   onDeleteHighlight: (id: number) => Promise<void>;
   onAskHighlight: (highlight: PdfHighlightItem) => void;
+  onExitPanMode: () => void;
   onExitSelectMode: () => void;
   onExitTextBoxMode: () => void;
   onZoomIn: () => void;

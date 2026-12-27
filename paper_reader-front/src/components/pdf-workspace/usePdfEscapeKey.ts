@@ -19,16 +19,18 @@ interface UsePdfEscapeKeyOptions {
   onClearActiveAnnotation?: () => void;
   textSelection: TextSelectionState | null;
   setTextSelection: (value: TextSelectionState | null) => void;
+  panMode: boolean;
   selectMode: boolean;
   textBoxMode: boolean;
   activeCitationId: string | null;
   activeHighlightsLength: number;
   onClearCitation?: () => void;
+  onExitPanMode: () => void;
   onExitSelectMode: () => void;
   onExitTextBoxMode: () => void;
 }
 
-/** 按 Esc 时逐层退出当前浮层/模式：草稿文字框 → 编辑文字框 → 选区 → 高亮编辑 → 框选/文字框模式 → 引用定位。 */
+/** 按 Esc 时逐层退出当前浮层/模式：草稿文字框 → 编辑文字框 → 选区 → 高亮编辑 → 抓手/框选/文字框模式 → 引用定位。 */
 export function usePdfEscapeKey({
   hasOpenModal,
   searchOpen,
@@ -46,11 +48,13 @@ export function usePdfEscapeKey({
   onClearActiveAnnotation,
   textSelection,
   setTextSelection,
+  panMode,
   selectMode,
   textBoxMode,
   activeCitationId,
   activeHighlightsLength,
   onClearCitation,
+  onExitPanMode,
   onExitSelectMode,
   onExitTextBoxMode,
 }: UsePdfEscapeKeyOptions) {
@@ -74,6 +78,8 @@ export function usePdfEscapeKey({
         } else if (textSelection) {
           setTextSelection(null);
           window.getSelection()?.removeAllRanges();
+        } else if (panMode) {
+          onExitPanMode();
         } else if (selectMode) {
           onExitSelectMode();
         } else if (textBoxMode) {
@@ -88,6 +94,7 @@ export function usePdfEscapeKey({
   }, [
     hasOpenModal,
     searchOpen,
+    panMode,
     selectMode,
     textBoxMode,
     textSelection,
@@ -99,6 +106,7 @@ export function usePdfEscapeKey({
     selectedTextBoxId,
     activeCitationId,
     activeHighlightsLength,
+    onExitPanMode,
     onExitSelectMode,
     onExitTextBoxMode,
     onClearCitation,
