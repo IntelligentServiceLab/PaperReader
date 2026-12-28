@@ -218,7 +218,7 @@ export function AnnotationsToolbar({
                     </span>
                   </span>
                   <span className="block text-[10.5px] text-[#8C959F]">
-                    含带评论高亮、文字框与带备注标签
+                    含带评论高亮、文字框与带笔记标签
                   </span>
                 </span>
               </label>

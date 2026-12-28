@@ -202,7 +202,7 @@ function SaveToNoteButton({
           ? '该回复已存入当前选区标签笔记'
           : limitHit
             ? '已超过 10,000 字上限，请精简后再保存或先复制'
-            : '安全追加至当前选区标签的笔记备注'
+            : '安全追加至当前选区标签的笔记'
       }
       className={`h-6 px-1.5 rounded border text-[11px] inline-flex items-center gap-1 transition-colors ${
         isSaved

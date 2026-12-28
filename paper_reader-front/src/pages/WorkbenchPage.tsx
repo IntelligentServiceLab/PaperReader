@@ -440,10 +440,10 @@ export function WorkbenchPage() {
                 );
                 void conversation.handleOpenAnnotation(id);
               }}
-              onUpdateAnnotationNote={notes.handleUpdateAnnotationNote}
+              onUpdateAnnotation={notes.handleUpdateAnnotation}
               onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)}
-              onUpdateHighlightComment={(id, comment) =>
-                notes.handleUpdateHighlight(id, { comment })
+              onUpdateHighlightContent={(id, patch) =>
+                notes.handleUpdateHighlight(id, patch)
               }
               onChangeHighlightColor={(id, color) => notes.handleUpdateHighlight(id, { color })}
               onDeleteHighlight={notes.handleDeleteHighlight}

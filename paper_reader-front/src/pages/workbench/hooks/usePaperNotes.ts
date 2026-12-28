@@ -107,17 +107,24 @@ export function usePaperNotes({
     setHighlights([]);
   }, [clearCitationHighlight]);
 
-  const handleUpdateAnnotationNote = async (annotationId: string, note: string) => {
+  const handleUpdateAnnotation = async (
+    annotationId: string,
+    patch: { title?: string; note?: string }
+  ) => {
     setBannerError(null);
     try {
-      await updateAnnotationApi(annotationId, { note });
+      await updateAnnotationApi(annotationId, patch);
       setAnnotations((prev) =>
-        prev.map((a) => (a.annotation_id === annotationId ? { ...a, note } : a))
+        prev.map((a) => (a.annotation_id === annotationId ? { ...a, ...patch } : a))
       );
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '保存标签备注失败');
+      setBannerError(err instanceof Error ? err.message : '保存标签笔记失败');
       throw err;
     }
+  };
+
+  const handleUpdateAnnotationNote = async (annotationId: string, note: string) => {
+    await handleUpdateAnnotation(annotationId, { note });
   };
 
   /**
@@ -335,6 +342,7 @@ export function usePaperNotes({
     clearCitationHighlight,
     loadPaperNotes,
     resetPaperNotes,
+    handleUpdateAnnotation,
     handleUpdateAnnotationNote,
     handleAppendAnnotationNote,
     deleteAnnotation,

@@ -47,9 +47,15 @@ export interface LeftSidebarProps {
   onJumpToTocItem: (item: TocItem) => void;
   onJumpToHighlightRect: (pdfPage: number, bbox: BBox, highlightId: number) => void;
   onOpenAnnotation: (annotationId: string) => void;
-  onUpdateAnnotationNote: (annotationId: string, note: string) => Promise<void>;
+  onUpdateAnnotation: (
+    annotationId: string,
+    patch: { title?: string; note?: string }
+  ) => Promise<void>;
   onDeleteAnnotation: (annotationId: string) => void;
-  onUpdateHighlightComment: (id: number, comment: string) => Promise<void>;
+  onUpdateHighlightContent: (
+    id: number,
+    patch: { selected_text?: string; comment?: string }
+  ) => Promise<void>;
   onChangeHighlightColor: (id: number, color: HighlightColor) => Promise<void>;
   onDeleteHighlight: (id: number) => Promise<void>;
   onOpenThread: (threadId: string) => void;

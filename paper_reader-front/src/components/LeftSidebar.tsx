@@ -72,9 +72,9 @@ export function LeftSidebar({
   onJumpToTocItem,
   onJumpToHighlightRect,
   onOpenAnnotation,
-  onUpdateAnnotationNote,
+  onUpdateAnnotation,
   onDeleteAnnotation,
-  onUpdateHighlightComment,
+  onUpdateHighlightContent,
   onChangeHighlightColor,
   onDeleteHighlight,
   onOpenThread,
@@ -316,9 +316,9 @@ export function LeftSidebar({
             filterText={filterText}
             onJumpToHighlightRect={onJumpToHighlightRect}
             onOpenAnnotation={onOpenAnnotation}
-            onUpdateAnnotationNote={onUpdateAnnotationNote}
+            onUpdateAnnotation={onUpdateAnnotation}
             onDeleteAnnotation={onDeleteAnnotation}
-            onUpdateHighlightComment={onUpdateHighlightComment}
+            onUpdateHighlightContent={onUpdateHighlightContent}
             onChangeHighlightColor={onChangeHighlightColor}
             onDeleteHighlight={onDeleteHighlight}
           />
