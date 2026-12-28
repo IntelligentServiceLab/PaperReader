@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from openai import OpenAI
 
+from ...llm_errors import log_llm_error
 from ...mineru import MinerUDocument
 from ...object_enrich import (
     _resolve_vlm_config,
@@ -238,17 +239,45 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             return None
 
     def _format_ingest_error(exc: Exception) -> str:
-        """将主链路致命异常转为脱敏中文错误说明，避免暴露密钥、URL 或内部堆栈。"""
+        """将主链路致命异常转为直观、脱敏的中文错误说明，避免暴露密钥、URL 或内部堆栈。"""
+        log_llm_error(exc, stage="ingest")
         if isinstance(exc, FileNotFoundError):
-            return "未找到待解析的 PDF 文件或 MinerU 解析目录。"
+            return "未找到待解析的 PDF 文件或 MinerU 解析目录，请重新上传。"
         if isinstance(exc, TimeoutError):
             return "PDF 解析或向量入库超时，请稍后重试。"
+
+        status_code = getattr(exc, "status_code", None)
+        if status_code is None:
+            resp = getattr(exc, "response", None)
+            status_code = getattr(resp, "status_code", None)
+        if isinstance(status_code, int):
+            if status_code in (401, 403):
+                return f"MinerU API Token 无效或无权限（HTTP {status_code}），请在「AI 配置」中核对。"
+            if status_code == 402:
+                return "MinerU 账户额度或余额不足（HTTP 402），请检查额度或更换 Token。"
+            if status_code == 429:
+                return "MinerU 解析接口触发限流（HTTP 429），请稍后重试。"
+            if 500 <= status_code < 600:
+                return f"MinerU 云端解析服务暂时波动（HTTP {status_code}），请稍后重试。"
+
+        err_name = type(exc).__name__
+        err_lower = f"{err_name} {exc}".lower()
+        if any(kw in err_lower for kw in ("zilliz", "milvus", "pymilvus")):
+            return "向量知识库服务暂时不可达或写入失败，请稍后重试。"
+        if any(kw in err_lower for kw in ("encrypted", "password protected", "corrupt pdf", "invalid pdf")):
+            return "PDF 文件可能已加密或损坏，请解密或更换文件后重新上传。"
+        if "content_list_v2" in err_lower:
+            return "解析产物缺失或格式异常，请重试解析或重新上传 PDF。"
+        if isinstance(exc, ConnectionError) or any(
+            kw in err_lower for kw in ("connection refused", "connecttimeout", "readtimeout", "networkerror", "connection reset")
+        ):
+            return "解析或知识库网络连接失败，请检查网络及服务状态后重试。"
         if isinstance(exc, ValueError):
             raw = str(exc).strip()
             if raw and "http://" not in raw.lower() and "https://" not in raw.lower() and "sk-" not in raw.lower():
                 return raw[:200]
             return "解析参数或文件格式无效，请检查后重试。"
-        return f"PDF 解析或入库失败（{type(exc).__name__}），请稍后重试。"
+        return f"PDF 解析或入库失败（{err_name}），请稍后重试。"
 
     def _default_enrich_paper(
         document: MinerUDocument,

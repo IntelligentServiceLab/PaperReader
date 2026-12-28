@@ -3,6 +3,7 @@ package com.workbench.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.common.UpstreamErrorFormatter;
 import com.workbench.dto.AskRequest;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.InterruptRequest;
@@ -55,6 +56,8 @@ public class PythonAiClient {
     public static final String HEADER_USER_LLM_API_KEY = "X-User-LLM-Api-Key";
     public static final String HEADER_USER_LLM_BASE_URL = "X-User-LLM-Base-Url";
     public static final String HEADER_USER_LLM_MODEL = "X-User-LLM-Model";
+    public static final String HEADER_USER_LLM_CONTEXT_WINDOW = "X-User-LLM-Context-Window";
+    public static final String HEADER_USER_LLM_CONTEXT_SOURCE = "X-User-LLM-Context-Source";
     public static final String HEADER_USER_MINERU_TOKEN = "X-User-Mineru-Token";
 
     private final WebClient pythonWebClient;
@@ -275,9 +278,10 @@ public class PythonAiClient {
                 .bodyValue(body)
                 .exchangeToFlux(resp -> {
                     if (resp.statusCode().isError()) {
+                        HttpHeaders respHeaders = resp.headers().asHttpHeaders();
                         return resp.bodyToMono(String.class)
                                 .defaultIfEmpty("")
-                                .flatMapMany(raw -> Flux.error(toBizException(resp.statusCode(), raw)));
+                                .flatMapMany(raw -> Flux.error(toBizException(resp.statusCode(), raw, respHeaders)));
                     }
                     return resp.bodyToFlux(SSE_TYPE);
                 });
@@ -295,6 +299,12 @@ public class PythonAiClient {
         }
         if (StringUtils.hasText(config.getModelName())) {
             headers.set(HEADER_USER_LLM_MODEL, config.getModelName().trim());
+        }
+        if (config.getContextWindowTokens() != null && config.getContextWindowTokens() > 0) {
+            headers.set(HEADER_USER_LLM_CONTEXT_WINDOW, String.valueOf(config.getContextWindowTokens()));
+        }
+        if (StringUtils.hasText(config.getContextWindowSource())) {
+            headers.set(HEADER_USER_LLM_CONTEXT_SOURCE, config.getContextWindowSource().trim());
         }
         if (includeMineruToken && StringUtils.hasText(config.getMineruToken())) {
             headers.set(HEADER_USER_MINERU_TOKEN, config.getMineruToken().trim());
@@ -316,9 +326,10 @@ public class PythonAiClient {
         try {
             requestSpec.exchangeToMono(clientResponse -> {
                 if (clientResponse.statusCode().isError()) {
+                    HttpHeaders respHeaders = clientResponse.headers().asHttpHeaders();
                     return clientResponse.bodyToMono(String.class)
                             .defaultIfEmpty("")
-                            .flatMap(body -> Mono.error(toBizException(clientResponse.statusCode(), body)));
+                            .flatMap(body -> Mono.error(toBizException(clientResponse.statusCode(), body, respHeaders)));
                 }
                 copyStreamHeaders(clientResponse, servletResponse, fallbackContentType);
                 try {
@@ -364,36 +375,52 @@ public class PythonAiClient {
 
     private <T> Mono<T> handleJsonResponse(ClientResponse resp, Class<T> clazz) {
         if (resp.statusCode().isError()) {
+            HttpHeaders respHeaders = resp.headers().asHttpHeaders();
             return resp.bodyToMono(String.class)
                     .defaultIfEmpty("")
-                    .flatMap(body -> Mono.error(toBizException(resp.statusCode(), body)));
+                    .flatMap(body -> Mono.error(toBizException(resp.statusCode(), body, respHeaders)));
         }
         return resp.bodyToMono(clazz);
     }
 
     private <T> Mono<T> handleJsonResponse(ClientResponse resp, ParameterizedTypeReference<T> typeRef) {
         if (resp.statusCode().isError()) {
+            HttpHeaders respHeaders = resp.headers().asHttpHeaders();
             return resp.bodyToMono(String.class)
                     .defaultIfEmpty("")
-                    .flatMap(body -> Mono.error(toBizException(resp.statusCode(), body)));
+                    .flatMap(body -> Mono.error(toBizException(resp.statusCode(), body, respHeaders)));
         }
         return resp.bodyToMono(typeRef);
     }
 
-    private BizException toBizException(HttpStatus status, String rawBody) {
-        String message = "下游 AI 服务返回错误 (" + status.value() + ")";
+    private BizException toBizException(HttpStatus status, String rawBody, HttpHeaders headers) {
+        String message = "下游 AI 服务返回错误（HTTP " + status.value() + "）";
+        String errorCode = UpstreamErrorFormatter.classifyHttpCode(status.value(), rawBody);
         if (StringUtils.hasText(rawBody)) {
             try {
                 JsonNode node = objectMapper.readTree(rawBody);
+                if (node.hasNonNull("error_code")) {
+                    errorCode = node.get("error_code").asText(errorCode);
+                }
                 if (node.hasNonNull("detail")) {
                     message = node.get("detail").asText();
                 } else if (node.hasNonNull("message")) {
                     message = node.get("message").asText();
                 }
             } catch (Exception ignored) {
-                message = rawBody;
+                message = UpstreamErrorFormatter.cleanRawBody(rawBody, status.value());
             }
         }
+        log.warn(
+                "upstream_error stage=python_proxy http_status={} error_code={} retry_after={} request_id={} body={}",
+                status.value(),
+                errorCode,
+                headers != null && StringUtils.hasText(headers.getFirst(HttpHeaders.RETRY_AFTER))
+                        ? headers.getFirst(HttpHeaders.RETRY_AFTER)
+                        : "-",
+                UpstreamErrorFormatter.extractRequestId(headers),
+                UpstreamErrorFormatter.formatBodyForLog(rawBody, null, null)
+        );
         return new BizException(status, message);
     }
 }

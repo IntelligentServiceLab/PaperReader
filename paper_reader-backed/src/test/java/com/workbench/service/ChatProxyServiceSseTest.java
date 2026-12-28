@@ -385,4 +385,172 @@ class ChatProxyServiceSseTest {
                 (java.util.List<java.util.Map<String, Object>>) msgs.get(0).get("user_images");
         assertEquals("/api/v1/papers/paper-img/crop?path=images/user_uploads/abc.webp", imgs.get(0).get("url"));
     }
+
+    @Test
+    void askStreamAllowsThreadIdWithRegionAndDoesNotOverwriteExistingAclCoordinates() throws Exception {
+        AuthUserPrincipal principal = new AuthUserPrincipal(12L, "alice", "USER");
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, Collections.emptyList())
+        );
+
+        PaperDoc readyDoc = new PaperDoc();
+        readyDoc.setPaperId("paper-1");
+        readyDoc.setParseStatus("READY");
+
+        UserAnnotationAcl existingAcl = new UserAnnotationAcl();
+        existingAcl.setId(5L);
+        existingAcl.setUserId(12L);
+        existingAcl.setPaperId("paper-1");
+        existingAcl.setThreadId("thr_existing");
+        existingAcl.setAnnotationId("ann_existing");
+        existingAcl.setPdfPage(1);
+        existingAcl.setBboxJson("[100.0,200.0,500.0,400.0]");
+        existingAcl.setTitle("原始标签标题");
+
+        DecryptedLlmConfig llmConfig = DecryptedLlmConfig.builder()
+                .baseUrl("https://api.openai.com/v1")
+                .modelName("gpt-4o-mini")
+                .apiKey("sk-user-secret")
+                .build();
+
+        when(userAiConfigService.requireDecryptedLlmConfig(12L)).thenReturn(llmConfig);
+        when(paperService.assertUserHasPaperDoc(12L, "paper-1")).thenReturn(readyDoc);
+        when(annotationService.requireOwnedThread(12L, "thr_existing")).thenReturn(existingAcl);
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(existingAcl);
+        when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
+
+        ServerSentEvent<String> doneEv = ServerSentEvent.<String>builder()
+                .data("{\"type\":\"done\",\"result\":{\"thread_id\":\"thr_existing\",\"annotation_id\":\"ann_existing\",\"run_id\":\"run_ovr_1\",\"route\":\"paper_qa\",\"stop_reason\":\"completed\",\"sent_images\":[],\"usage\":{\"duration_ms\":300,\"llm_calls\":2,\"prompt_tokens\":150,\"completion_tokens\":50,\"total_tokens\":200,\"cached_tokens\":0}}}")
+                .build();
+        when(pythonAiClient.streamAsk(eq("paper-1"), any(AskRequest.class), eq(llmConfig)))
+                .thenReturn(Flux.just(doneEv));
+
+        String reqJson = "{"
+                + "\"question\":\"结合这段第 2 页内容解释\","
+                + "\"thread_id\":\"thr_existing\","
+                + "\"region\":{\"pdf_page\":2,\"bbox\":[10,20,800,600]},"
+                + "\"selected_text\":\"Table 1 准确率\""
+                + "}";
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/v1/papers/paper-1/ask/stream")
+                        .contentType("application/json")
+                        .content(reqJson))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk());
+
+        // 1) 校验 thread_id 与临时 region/selected_text 原样共存透传给 Python
+        ArgumentCaptor<AskRequest> reqCaptor = ArgumentCaptor.forClass(AskRequest.class);
+        verify(pythonAiClient).streamAsk(eq("paper-1"), reqCaptor.capture(), eq(llmConfig));
+        AskRequest forwarded = reqCaptor.getValue();
+        assertEquals("thr_existing", forwarded.getThreadId());
+        assertEquals(2, forwarded.getRegion().getPdfPage());
+        assertEquals(Arrays.asList(10.0, 20.0, 800.0, 600.0), forwarded.getRegion().getBbox());
+        assertEquals("Table 1 准确率", forwarded.getSelectedText());
+
+        // 2) 校验已有 ACL 记录绝不被临时续聊 region 覆写坐标与元数据
+        ArgumentCaptor<UserAnnotationAcl> aclCaptor = ArgumentCaptor.forClass(UserAnnotationAcl.class);
+        verify(userAnnotationAclMapper).updateById(aclCaptor.capture());
+        verify(userAnnotationAclMapper, never()).insert(any(UserAnnotationAcl.class));
+        UserAnnotationAcl updated = aclCaptor.getValue();
+        assertEquals("ann_existing", updated.getAnnotationId());
+        assertEquals(1, updated.getPdfPage());
+        assertEquals("[100.0,200.0,500.0,400.0]", updated.getBboxJson());
+        assertEquals("原始标签标题", updated.getTitle());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void regionCropsIsOrthogonalToUserImagesValidatedAndUrlRewritten() throws Exception {
+        PaperDoc readyDoc = new PaperDoc();
+        readyDoc.setPaperId("paper-crop");
+        readyDoc.setParseStatus("READY");
+        when(paperService.assertUserHasPaperDoc(12L, "paper-crop")).thenReturn(readyDoc);
+
+        AskRequest.UserImageDto validImg = new AskRequest.UserImageDto();
+        validImg.setDataUrl("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        validImg.setName("shot.png");
+
+        // 1) 3 张外部贴图 + 1 张独立 region_crops.focus 应放行（不占 3 张配额）
+        AskRequest req = new AskRequest();
+        req.setQuestion("解释局部模块");
+        req.setImages(Arrays.asList(validImg, validImg, validImg));
+        AskRequest.RegionCropsDto crops = new AskRequest.RegionCropsDto();
+        crops.setFocus(validImg);
+        req.setRegionCrops(crops);
+        chatProxyService.validateAskPermissions(12L, "paper-crop", req);
+
+        // 2) 非法 MIME 的 region_crops.focus 应返回 400
+        AskRequest.UserImageDto badImg = new AskRequest.UserImageDto();
+        badImg.setDataUrl("data:image/svg+xml;base64,PHN2Zz4=");
+        AskRequest.RegionCropsDto badCrops = new AskRequest.RegionCropsDto();
+        badCrops.setFocus(badImg);
+        AskRequest badReq = new AskRequest();
+        badReq.setQuestion("test");
+        badReq.setRegionCrops(badCrops);
+        BizException badEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-crop", badReq));
+        assertEquals(400, badEx.getCode());
+
+        // 3) SSE done 事件中 result.region_crops.focus.url 应改写为网关前缀
+        String doneJson = "{"
+                + "\"type\":\"done\","
+                + "\"result\":{"
+                + "  \"paper_id\":\"paper-crop\","
+                + "  \"thread_id\":\"thr_crop1\","
+                + "  \"run_id\":\"run_crop1\","
+                + "  \"route\":\"paper_qa\","
+                + "  \"stop_reason\":\"completed\","
+                + "  \"answer\":\"局部解析\","
+                + "  \"sent_images\":[],"
+                + "  \"region_crops\":{\"focus\":{\"path\":\"images/user_uploads/thr_crop1/region_focus_abc.png\",\"name\":\"region-p5-focus.png\",\"url\":\"/api/papers/paper-crop/crop?path=images/user_uploads/thr_crop1/region_focus_abc.png\"}},"
+                + "  \"usage\":{\"duration_ms\":200,\"llm_calls\":2,\"prompt_tokens\":100,\"completion_tokens\":40,\"total_tokens\":140,\"cached_tokens\":0}"
+                + "}"
+                + "}";
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(null);
+        when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
+        String rewritten = chatProxyService.processSsePayload(12L, "paper-crop", req, doneJson);
+        JsonNode root = objectMapper.readTree(rewritten);
+        assertEquals(
+                "/api/v1/papers/paper-crop/crop?path=images/user_uploads/thr_crop1/region_focus_abc.png",
+                root.path("result").path("region_crops").path("focus").path("url").asText()
+        );
+
+        // 4) openThread 应同步改写历史 messages[].region_crops.focus.url
+        UserAnnotationAcl acl = new UserAnnotationAcl();
+        acl.setUserId(12L);
+        acl.setPaperId("paper-crop");
+        acl.setThreadId("thr_crop1");
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(acl);
+        when(paperService.assertUserHasPaper(12L, "paper-crop")).thenReturn(null);
+
+        java.util.Map<String, Object> focusMap = new java.util.HashMap<>();
+        focusMap.put("path", "images/user_uploads/thr_crop1/region_focus_abc.png");
+        focusMap.put("url", "/api/papers/paper-crop/crop?path=images/user_uploads/thr_crop1/region_focus_abc.png");
+        java.util.Map<String, Object> cropMap = new java.util.HashMap<>();
+        cropMap.put("focus", focusMap);
+        java.util.Map<String, Object> msg = new java.util.HashMap<>();
+        msg.put("role", "user");
+        msg.put("content", "解释局部模块");
+        msg.put("region_crops", cropMap);
+        java.util.Map<String, Object> pythonResp = new java.util.HashMap<>();
+        pythonResp.put("messages", Collections.singletonList(msg));
+        when(pythonAiClient.openThread("thr_crop1")).thenReturn(pythonResp);
+
+        AnnotationService realAnnService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient);
+        java.util.Map<String, Object> opened = realAnnService.openThread(12L, "thr_crop1");
+        java.util.List<java.util.Map<String, Object>> msgs =
+                (java.util.List<java.util.Map<String, Object>>) opened.get("messages");
+        java.util.Map<String, Object> openedCrops =
+                (java.util.Map<String, Object>) msgs.get(0).get("region_crops");
+        java.util.Map<String, Object> openedFocus =
+                (java.util.Map<String, Object>) openedCrops.get("focus");
+        assertEquals(
+                "/api/v1/papers/paper-crop/crop?path=images/user_uploads/thr_crop1/region_focus_abc.png",
+                openedFocus.get("url")
+        );
+    }
 }

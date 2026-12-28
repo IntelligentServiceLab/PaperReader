@@ -657,6 +657,97 @@ class VisualQaStoreAndWebApiTest(unittest.TestCase):
                 store.close()
                 kb.close()
 
+    def test_existing_thread_failed_image_rollback_and_visual_direct_self_healing(self) -> None:
+        """验证：1) 已有会话续聊传图失败仅删本次新文件、保留历史图片；2) visual_direct 计入纪元且支持超窗自愈。"""
+        with TempDir() as td:
+            root = Path(td)
+            mineru_dir = _create_sample_mineru_dir(root / "demo")
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                collection_name="test_visual_qa_rollback",
+                meta_db_path=root / "kb_meta.sqlite3",
+            )
+            store = AgentStore(root / "agent.sqlite3")
+            state_box = {"fail_next": False, "overflow_once": False, "answer_calls": 0}
+
+            def answerer(messages: list[dict[str, Any]]) -> str:
+                joined = str(messages)
+                if "待压缩的历史对话" in joined:
+                    return "核心结论：已压缩图片对话。"
+                state_box["answer_calls"] += 1
+                if state_box["fail_next"]:
+                    state_box["fail_next"] = False
+                    raise RuntimeError("模拟模型不支持视觉报错")
+                if state_box["overflow_once"]:
+                    state_box["overflow_once"] = False
+                    raise RuntimeError(
+                        "Error code: 400 - context_length_exceeded: maximum context length is 65536 tokens."
+                    )
+                return "解析完成。"
+
+            try:
+                kb.ingest_paper("paper-demo", mineru_dir, embeddings=_FakeEmbeddings())
+                app = create_app(
+                    kb=kb,
+                    store=store,
+                    embeddings=_FakeEmbeddings(),
+                    planner=lambda _p: {"route": "visual_direct", "complexity": "simple"},
+                    reflector=lambda _p: {"sufficient": True},
+                    answerer=answerer,
+                    ingest_output_dir=root / "ingest",
+                    ppt_output_dir=root / "ppt",
+                )
+                client = TestClient(app)
+
+                # 第 1 轮：成功上传 1 张图片，确认 epoch_state.image_count == 1
+                r1 = client.post(
+                    "/api/papers/paper-demo/ask",
+                    json={"question": "看看图1", "images": [{"data_url": _PNG_DATA_URL, "name": "t1.png"}]},
+                )
+                self.assertEqual(r1.status_code, 200, r1.text)
+                b1 = r1.json()
+                thr_id = b1["thread_id"]
+                thr_dir = mineru_dir / "images" / "user_uploads" / thr_id
+                first_file = mineru_dir / b1["user_images"][0]["path"]
+                self.assertTrue(first_file.is_file())
+                ep1 = store.get_thread_epoch(thr_id)
+                assert ep1 is not None
+                self.assertEqual(ep1["image_count"], 1)
+
+                # 第 2 轮：已有会话续聊传图但 answerer 报错 → 仅回滚本次新文件，保留第 1 轮图片
+                state_box["fail_next"] = True
+                r2 = client.post(
+                    "/api/papers/paper-demo/ask",
+                    json={
+                        "thread_id": thr_id,
+                        "question": "看看图2",
+                        "images": [{"data_url": _PNG_DATA_URL, "name": "t2.png"}],
+                    },
+                )
+                self.assertGreaterEqual(r2.status_code, 400)
+                self.assertTrue(first_file.is_file())
+                self.assertEqual(len(list(thr_dir.glob("*"))), 1)
+
+                # 第 3 轮：visual_direct 触发 context_length_exceeded → 自动提取 65536 上限、压缩并重试成功
+                state_box["overflow_once"] = True
+                r3 = client.post(
+                    "/api/papers/paper-demo/ask",
+                    json={
+                        "thread_id": thr_id,
+                        "question": "看看图3",
+                        "images": [{"data_url": _PNG_DATA_URL, "name": "t3.png"}],
+                    },
+                )
+                self.assertEqual(r3.status_code, 200, r3.text)
+                b3 = r3.json()
+                self.assertTrue(b3["context_status"]["compacted_this_turn"])
+                self.assertEqual(b3["context_status"]["context_window_tokens"], 65_536)
+                self.assertEqual(b3["context_status"]["context_window_source"], "error")
+                self.assertEqual(len(list(thr_dir.glob("*"))), 2)
+            finally:
+                store.close()
+                kb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

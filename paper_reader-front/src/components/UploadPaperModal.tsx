@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { formatClientError } from '../api/client';
 import { uploadPaperApi } from '../api/papers';
 
 const MAX_BATCH_FILES = 20;
@@ -337,7 +338,7 @@ export function UploadPaperModal({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : '上传失败，请稍后重试');
+      setError(formatClientError(err, '上传失败，请稍后重试'));
       setProgress(0);
     } finally {
       if (mountedRef.current) {

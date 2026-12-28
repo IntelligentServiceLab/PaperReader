@@ -8,6 +8,21 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from ..agent.model_limits import normalize_context_window
+
+
+def extract_user_llm_context_window(request: Request) -> tuple[int | None, str | None]:
+    """从请求头读取可选的模型上下文窗口上限与来源标识（不破坏既有 BYOK 三元组契约）。
+
+    读取 `X-User-LLM-Context-Window`（正整数，8192~2000000）与 `X-User-LLM-Context-Source`
+    （`user` / `api` / `registry` / `default` / `error`）。
+    """
+    raw_window = (request.headers.get("X-User-LLM-Context-Window") or "").strip()
+    raw_source = (request.headers.get("X-User-LLM-Context-Source") or "").strip().lower()
+    window = normalize_context_window(raw_window) if raw_window else None
+    source = raw_source if raw_source in ("user", "api", "registry", "default", "error") else None
+    return window, source
+
 
 def extract_user_llm_config(request: Request) -> tuple[str, str, str] | None:
     """从请求头读取用户自带的 LLM 配置（BYOK），三者齐全时返回三元组，均未传时返回 None。

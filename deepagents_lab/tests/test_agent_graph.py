@@ -668,24 +668,194 @@ class AgentGraphTests(unittest.TestCase):
                 self.assertIn("E1", t2["citation_targets"])
                 self.assertGreaterEqual(len(t2["citation_targets"]), 2)
 
-                # 模拟触及自动纪元压缩水位线（last_prompt_tokens >= 18000）
+                # 验证默认 128k 窗口（85% 软水位 = 111,411）：65,000 token 不应过早触发压缩重置前缀缓存
                 ep = store.get_thread_epoch(tid)
                 assert ep is not None
-                ep["last_prompt_tokens"] = 20000
+                ep["last_prompt_tokens"] = 65_000
                 store.save_thread_epoch(tid, ep)
+                t2_still_ep1 = service.ask_in_thread(tid, "继续补充说明一下 Fig. 1？")
+                self.assertTrue(t2_still_ep1["citations"]["ok"])
+                ep_mid = store.get_thread_epoch(tid)
+                assert ep_mid is not None
+                self.assertEqual(ep_mid["epoch_index"], 1)
 
-                # 第 3 轮：触发 Auto-Compact 开启第 2 纪元
+                # 模拟触及 128k 窗口 85% 软水位（115,000 >= 111,411）
+                ep_mid["last_prompt_tokens"] = 115_000
+                store.save_thread_epoch(tid, ep_mid)
+
+                # 第 4 轮：触发 Auto-Compact 开启第 2 纪元
                 t3 = service.ask_in_thread(tid, "再总结一下 Fig. 1？")
                 self.assertTrue(t3["citations"]["ok"])
+                self.assertTrue(t3["context_status"]["compacted_this_turn"])
+                self.assertTrue(t3["context_status"]["is_compacted"])
                 ep_after = store.get_thread_epoch(tid)
                 assert ep_after is not None
                 self.assertEqual(ep_after["epoch_index"], 2)
                 self.assertIn("核心结论", ep_after["summary"])
 
-                # 手动触发 compact_thread 进入第 3 纪元
+                # 手动触发 compact_thread 进入第 3 纪元，并返回 usage 与 context_status
                 compacted = service.compact_thread(tid)
                 self.assertTrue(compacted["compacted"])
                 self.assertEqual(compacted["epoch_index"], 3)
+                self.assertIn("usage", compacted)
+                self.assertTrue(compacted["context_status"]["is_compacted"])
+                self.assertEqual(compacted["context_status"]["epoch_index"], 3)
+
+    def test_model_limits_no_turn_compact_and_overflow_self_healing(self) -> None:
+        """验证删除按轮次压缩、4 层目录兜底 128k 以及运行期 context_length_exceeded 自动压缩重试。"""
+        from deepagents_lab.agent.context_manager import _should_compact_epoch
+        from deepagents_lab.agent.model_limits import (
+            DEFAULT_CONTEXT_WINDOW_TOKENS,
+            compute_compact_threshold,
+            extract_context_limit_from_error,
+            resolve_context_window_from_registry,
+        )
+        from deepagents_lab.agent.runner import PaperAgentService
+        from deepagents_lab.agent.store import AgentStore
+
+        # 1. 目录与未知模型 128k 兜底
+        self.assertEqual(resolve_context_window_from_registry("gpt-4o"), (128_000, "registry"))
+        self.assertEqual(resolve_context_window_from_registry("openai/gpt-4.1"), (1_047_576, "registry"))
+        self.assertEqual(
+            resolve_context_window_from_registry("my-private-custom-model"),
+            (DEFAULT_CONTEXT_WINDOW_TOKENS, "default"),
+        )
+        self.assertEqual(DEFAULT_CONTEXT_WINDOW_TOKENS, 131_072)
+        self.assertEqual(compute_compact_threshold(131_072), 111_411)
+
+        # 2. 已移除按轮次强制压缩（50 轮低 Token 不触发压缩）
+        self.assertFalse(
+            _should_compact_epoch({"turns": 50, "last_prompt_tokens": 12_000, "image_count": 0})
+        )
+        # 图片安全上限仍保留（超过 12 张触发压缩）
+        self.assertTrue(
+            _should_compact_epoch(
+                {"turns": 3, "last_prompt_tokens": 12_000, "image_count": 11},
+                incoming_new_images=2,
+            )
+        )
+
+        # 3. 报错文本窗口上限提取
+        err = RuntimeError("This model's maximum context length is 65536 tokens.")
+        self.assertEqual(extract_context_limit_from_error(err), 65_536)
+
+        # 4. 运行期 context_length_exceeded 自愈：自动压缩并重试成功，记录探测到的真实上限
+        with TempDir(prefix="agent-graph-heal-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            calls = {"n": 0}
+
+            def fake_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                return {
+                    "route": "paper_qa",
+                    "complexity": "simple",
+                    "resolved_question": payload["question"],
+                    "sub_queries": [{"query": "accuracy benchmark Table 1", "bm25_query": "accuracy"}],
+                    "need_visual_ids": [],
+                    "need_parent_ids": [],
+                    "calculations": [],
+                }
+
+            def fake_reflector(_payload: dict[str, Any]) -> dict[str, Any]:
+                return {"sufficient": True, "reason": "ok"}
+
+            def flaky_answerer(messages: list[dict[str, Any]]) -> str:
+                joined = str(messages)
+                if "待压缩的历史对话" in joined:
+                    return "核心结论：已压缩旧讨论。"
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError(
+                        "Error code: 400 - context_length_exceeded: maximum context length is 65536 tokens."
+                    )
+                return "重试成功 [E1]。"
+
+            with AgentStore(root / "agent.sqlite3") as store:
+                service = PaperAgentService(
+                    document=doc,
+                    paper_id="demo-paper",
+                    visual_index=index,
+                    store=store,
+                    planner=fake_planner,
+                    reflector=fake_reflector,
+                    answerer=flaky_answerer,
+                )
+                res = service.ask_new_thread(
+                    "延迟是多少？",
+                    context_window_tokens=524_288,
+                    context_window_source="user",
+                )
+                self.assertEqual(calls["n"], 2)
+                self.assertIn("重试成功", res["answer"])
+                self.assertTrue(res["context_status"]["compacted_this_turn"])
+                self.assertEqual(res["context_status"]["context_window_tokens"], 65_536)
+                self.assertEqual(res["context_status"]["context_window_source"], "error")
+
+    def test_origin_anchor_prevents_clarify_and_reattaches_seen_visual_on_override(self) -> None:
+        """验证有选区锚点时禁用 clarify 误判、保底补齐命中图表，且 override_region 续聊可重看已见图并保留前缀。"""
+        from deepagents_lab.agent.runner import PaperAgentService
+        from deepagents_lab.agent.store import AgentStore
+
+        with TempDir(prefix="agent-graph-guard-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            captured_calls: list[list[dict[str, Any]]] = []
+            turn = {"n": 0}
+
+            def fake_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                turn["n"] += 1
+                if turn["n"] == 1:
+                    # 第 1 轮自由对话：主动查看 Fig. 1，使其进入 seen_image_ids
+                    return {
+                        "route": "paper_qa",
+                        "resolved_question": payload["question"],
+                        "sub_queries": ["Fig. 1 dual-stream"],
+                        "need_visual_ids": ["demo-paper:figure:p1-b2"],
+                    }
+                # 第 2 轮用户已框选 Fig. 1 并问“解释这部分内容”，模拟规划器误判 clarify
+                return {
+                    "route": "clarify",
+                    "resolved_question": "解释这部分内容",
+                    "clarify_message": "请问您想让我解释哪一部分？",
+                    "sub_queries": [],
+                    "need_visual_ids": [],
+                }
+
+            def fake_reflector(_payload: dict[str, Any]) -> dict[str, Any]:
+                return {"sufficient": True, "reason": "ok"}
+
+            def fake_answerer(messages: list[dict[str, Any]]) -> str:
+                captured_calls.append(messages)
+                return "Fig. 1 展示了双流融合架构 [E1]。"
+
+            with AgentStore(root / "agent.sqlite3") as store:
+                service = PaperAgentService(
+                    doc,
+                    index,
+                    store,
+                    planner=fake_planner,
+                    reflector=fake_reflector,
+                    answerer=fake_answerer,
+                )
+                first = service.ask_new_thread("总结一下本文 Fig. 1")
+                self.assertEqual(len(first["sent_images"]), 1)
+
+                # 第 2 轮携带 override_region 追问 Fig. 1：不得误判 clarify，必须重看 Fig. 1 且保留第 1 轮前缀
+                second = service.ask_in_thread(
+                    first["thread_id"],
+                    "解释这部分内容",
+                    override_region=Region(pdf_page=1, bbox=(120, 280, 880, 560)),
+                )
+                self.assertEqual(second["route"], "paper_qa")
+                self.assertNotEqual(second["stop_reason"], "clarify")
+                self.assertEqual(
+                    [img["object_id"] for img in second["sent_images"]],
+                    ["demo-paper:figure:p1-b2"],
+                )
+                # Append-Only：第 2 轮前 2 条消息与第 1 轮逐字完全一致，前缀缓存零破坏
+                self.assertEqual(len(captured_calls[1]), 4)
+                self.assertEqual(captured_calls[1][0], captured_calls[0][0])
+                self.assertEqual(captured_calls[1][1], captured_calls[0][1])
 
     def test_vlm_callers_fallback_when_temperature_and_thinking_unsupported(self) -> None:
         """验证 planner/reflector/answerer/summarizer 在上游不支持 temperature 或 enable_thinking 时自动降级并记忆。"""
@@ -755,7 +925,7 @@ class AgentGraphTests(unittest.TestCase):
         self.assertEqual(len(recorded_kwargs), 3)
         self.assertNotIn("temperature", recorded_kwargs[-1])
 
-        # 3) summarizer 在拒绝 temperature 时自动降级并记忆
+        # 3) summarizer 在拒绝 extra_body 与 temperature 时自动逐项降级并记忆
         recorded_kwargs.clear()
         summarizer = make_vlm_summarizer(fake_client, "gpt-6.2-sol")  # type: ignore[arg-type]
         summary = summarizer(
@@ -764,9 +934,13 @@ class AgentGraphTests(unittest.TestCase):
             {"section": "Intro", "before": [], "after": []},
         )
         self.assertEqual(summary, "回答正文 [E1]。")
-        self.assertEqual(len(recorded_kwargs), 2)
+        self.assertEqual(len(recorded_kwargs), 3)
+        self.assertIn("extra_body", recorded_kwargs[0])
         self.assertIn("temperature", recorded_kwargs[0])
-        self.assertNotIn("temperature", recorded_kwargs[1])
+        self.assertNotIn("extra_body", recorded_kwargs[1])
+        self.assertIn("temperature", recorded_kwargs[1])
+        self.assertNotIn("extra_body", recorded_kwargs[2])
+        self.assertNotIn("temperature", recorded_kwargs[2])
 
         recorded_kwargs.clear()
         summarizer(
@@ -775,11 +949,16 @@ class AgentGraphTests(unittest.TestCase):
             {"section": "Method", "before": [], "after": []},
         )
         self.assertEqual(len(recorded_kwargs), 1)
+        self.assertNotIn("extra_body", recorded_kwargs[0])
         self.assertNotIn("temperature", recorded_kwargs[0])
 
-        # 4) 非参数类的 400 错误仍然正常抛出，不静默吞掉
+        # 4) 非参数类的 400 错误立即正常抛出，不静默吞掉也不多余重试
+        bad_calls = 0
+
         class _BadModelCompletions:
             def create(self, **kwargs: Any) -> Any:
+                nonlocal bad_calls
+                bad_calls += 1
                 raise _bad_request("The model 'missing-model' does not exist")
 
         bad_client = SimpleNamespace(chat=SimpleNamespace(completions=_BadModelCompletions()))
@@ -790,6 +969,7 @@ class AgentGraphTests(unittest.TestCase):
                 None,
                 {"section": "Intro", "before": [], "after": []},
             )
+        self.assertEqual(bad_calls, 1)
 
     def test_cross_lingual_bm25_query_decoupling_and_stage_usage_accounting(self) -> None:
         """路径 11：验证中文语义 query 与英文 bm25_query 解耦命中英文正文，以及按阶段记账与 last_prompt_tokens 修复。"""

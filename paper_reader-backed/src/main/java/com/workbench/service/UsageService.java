@@ -1,10 +1,14 @@
 package com.workbench.service;
 
 import com.workbench.dto.UsageAggregateRow;
+import com.workbench.dto.UsageRouteRow;
 import com.workbench.dto.UsageSummaryResp;
 import com.workbench.mapper.AiUsageLedgerMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.Collections;
+import java.util.List;
 
 /**
  * AI 用量与缓存命中率统计服务。
@@ -17,6 +21,10 @@ public class UsageService {
 
     public UsageSummaryResp getUserUsageSummary(Long userId) {
         UsageAggregateRow row = aiUsageLedgerMapper.selectUsageAggregateByUserId(userId);
+        List<UsageRouteRow> byRoute = aiUsageLedgerMapper.selectUsageByRouteByUserId(userId);
+        if (byRoute == null) {
+            byRoute = Collections.emptyList();
+        }
         if (row == null) {
             return UsageSummaryResp.builder()
                     .totalCalls(0L)
@@ -25,8 +33,10 @@ public class UsageService {
                     .totalCompletionTokens(0L)
                     .totalTokens(0L)
                     .totalCachedTokens(0L)
+                    .totalSentImages(0L)
                     .avgCacheHitRate(0.0)
                     .avgDurationMs(0.0)
+                    .byRoute(byRoute)
                     .build();
         }
 
@@ -36,6 +46,7 @@ public class UsageService {
         long totalCompletionTokens = safeLong(row.getTotalCompletionTokens());
         long totalTokens = safeLong(row.getTotalTokens());
         long totalCachedTokens = safeLong(row.getTotalCachedTokens());
+        long totalSentImages = safeLong(row.getTotalSentImages());
         double rawAvgDuration = row.getAvgDurationMs() != null ? row.getAvgDurationMs() : 0.0;
 
         double avgCacheHitRate = totalPromptTokens > 0
@@ -50,8 +61,10 @@ public class UsageService {
                 .totalCompletionTokens(totalCompletionTokens)
                 .totalTokens(totalTokens)
                 .totalCachedTokens(totalCachedTokens)
+                .totalSentImages(totalSentImages)
                 .avgCacheHitRate(avgCacheHitRate)
                 .avgDurationMs(avgDurationMs)
+                .byRoute(byRoute)
                 .build();
     }
 

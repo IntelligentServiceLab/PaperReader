@@ -194,6 +194,79 @@ class AgentRunnerTests(unittest.TestCase):
             self.assertEqual(cli_trace["status"], "completed")
             self.assertTrue(cli_trace["trace"])
 
+    def test_ask_in_thread_override_region_preserves_history_and_original_annotation(self) -> None:
+        """验证续聊传 override_region 时仅临时覆盖本轮锚点，不篡改原持久化标签且保留会话历史。"""
+        with TempDir(prefix="agent-runner-override-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            db_path = root / "workbench.sqlite3"
+            planner, reflector, answerer, planner_inputs = _make_offline_callers()
+
+            orig_region = Region(pdf_page=1, bbox=(120, 280, 880, 560))
+            override_region = Region(pdf_page=2, bbox=(100, 120, 900, 650))
+
+            with AgentStore(db_path) as store:
+                service = PaperAgentService(
+                    doc,
+                    index,
+                    store,
+                    planner=planner,
+                    reflector=reflector,
+                    answerer=answerer,
+                    budget=RunBudget(max_steps=2, max_images=2, max_tool_calls=6),
+                )
+                first = service.ask_with_selection(
+                    "这张图讲的是什么？",
+                    orig_region,
+                    selected_text="Fig. 1",
+                    note="原始标签备注",
+                )
+                ann_id = first["annotation_id"]
+                thread_id = first["thread_id"]
+
+                # 同标签会话续聊并临时附带第 2 页选区
+                second = service.ask_in_thread(
+                    thread_id,
+                    "结合这个第 2 页 Table 1 区域分析准确率",
+                    override_region=override_region,
+                    override_selected_text="Table 1",
+                )
+                self.assertEqual(second["thread_id"], thread_id)
+                self.assertEqual(second["annotation_id"], ann_id)
+                self.assertEqual(second["origin_anchor"]["region"]["pdf_page"], 2)
+                self.assertEqual(second["origin_anchor"]["selected_text"], "Table 1")
+                self.assertEqual(len(planner_inputs[-1]["history"]), 2)
+                self.assertEqual(planner_inputs[-1]["origin_anchor"]["region"]["pdf_page"], 2)
+                self.assertEqual(planner_inputs[-1]["origin_anchor"]["selected_text"], "Table 1")
+
+                # 原持久化标签的坐标、文本、备注绝不被篡改
+                opened = service.open_annotation(ann_id)
+                orig_ann = opened["annotation"]
+                self.assertEqual(orig_ann["pdf_page"], 1)
+                self.assertEqual(tuple(orig_ann["bbox"]), orig_region.bbox)
+                self.assertEqual(orig_ann["selected_text"], "Fig. 1")
+                self.assertEqual(orig_ann["note"], "原始标签备注")
+                self.assertEqual(len(opened["messages"]), 4)
+
+                # 未传 override_region 的后续轮次仍恢复原第 1 页标签锚点
+                third = service.ask_in_thread(thread_id, "回到第 1 页再总结一下这张图")
+                self.assertEqual(third["origin_anchor"]["region"]["pdf_page"], 1)
+                self.assertEqual(planner_inputs[-1]["origin_anchor"]["region"]["pdf_page"], 1)
+                self.assertEqual(planner_inputs[-1]["origin_anchor"]["selected_text"], "Fig. 1")
+
+                # 自由全篇会话同样支持临时挂载 override_region，且不生成绑定标签
+                free_first = service.ask_new_thread("本文提出了什么双流网络？")
+                free_second = service.ask_in_thread(
+                    free_first["thread_id"],
+                    "帮我核对第 2 页 Table 1 准确率",
+                    override_region=override_region,
+                    override_selected_text="Table 1",
+                )
+                self.assertIsNone(free_second["annotation_id"])
+                self.assertEqual(free_second["thread_id"], free_first["thread_id"])
+                self.assertEqual(free_second["origin_anchor"]["region"]["pdf_page"], 2)
+                self.assertEqual(len(service.list_annotations()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

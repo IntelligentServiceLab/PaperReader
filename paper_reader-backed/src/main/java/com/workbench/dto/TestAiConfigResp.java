@@ -25,4 +25,10 @@ public class TestAiConfigResp {
     private String message;
 
     private String model;
+
+    @JsonProperty("context_window_tokens")
+    private Integer contextWindowTokens;
+
+    @JsonProperty("context_window_source")
+    private String contextWindowSource;
 }

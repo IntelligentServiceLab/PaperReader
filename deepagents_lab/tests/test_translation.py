@@ -402,13 +402,15 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(text, '{"b1": "译文"}')
         self.assertEqual(usage["total_tokens"], 28)
 
+        from deepagents_lab.llm_errors import LlmInvalidResponseError
+
         def always_empty(**_kwargs: object) -> SimpleNamespace:
             return SimpleNamespace(choices=[], usage=None)
 
         empty_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=always_empty)))
         empty_fn = make_compat_translation_llm(empty_client, "test-model")  # type: ignore[arg-type]
-        empty_text, _empty_usage = empty_fn([{"role": "user", "content": "hi"}])
-        self.assertEqual(empty_text, "")
+        with self.assertRaises(LlmInvalidResponseError):
+            empty_fn([{"role": "user", "content": "hi"}])
 
     def test_author_and_metadata_blocks_passthrough_and_heal_failed_cache(self) -> None:
         """验证作者名单/纯 URL/邮箱块自动豁免漏译校验、初始化跳过且能自愈旧缓存中的 failed 状态。"""
@@ -1427,6 +1429,223 @@ class TranslationTests(unittest.TestCase):
                 self.assertIn("图 1：记忆示例。", updated["translated_text"])
                 self.assertGreater(usage["total_tokens"], 0)
                 self.assertIn('kind == "code"', prompts[0])
+
+    def test_a31_429_quota_exhausted_no_retry_and_coordinator_early_stop(self) -> None:
+        """验证 429 quota_exhausted 在 LLM 层 0 重试且全篇翻译立即早停不撞剩余页，并落盘中文原因。"""
+        from unittest.mock import patch
+        import httpx
+        from openai import RateLimitError
+
+        def _make_quota_err() -> RateLimitError:
+            req = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+            resp = httpx.Response(429, request=req)
+            return RateLimitError(
+                "insufficient_quota: balance exhausted",
+                response=resp,
+                body={"error": {"code": "insufficient_quota", "message": "余额不足"}},
+            )
+
+        with TempDir(prefix="translation-quota-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            doc = _create_translation_sample_paper(paper_dir)
+            calls = {"n": 0}
+
+            def always_quota(**_kwargs: object):
+                calls["n"] += 1
+                raise _make_quota_err()
+
+            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=always_quota)))
+            llm_fn = make_compat_translation_llm(fake_client, "demo-model")  # type: ignore[arg-type]
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                coord = TranslationCoordinator(store, doc, "zh-CN", max_workers=2)
+                try:
+                    with patch("deepagents_lab.translation.time.sleep") as mock_sleep:
+                        events = list(coord.run_pages_events([1, 2], llm_fn, priority=1))
+                finally:
+                    coord.close()
+                # ensure_glossary 触发不可重试配额耗尽 -> 仅 1 次请求，0 次 sleep，直接发终态 error
+                self.assertEqual(calls["n"], 1)
+                mock_sleep.assert_not_called()
+                self.assertEqual(events[-1]["type"], "error")
+                self.assertEqual(events[-1]["error_code"], "quota_exhausted")
+                self.assertIn("余额或配额已用尽", events[-1]["detail"])
+
+                # 若 glossary 已存在，则第 1 页撞 quota_exhausted 后立即早停，不继续撞第 2 页
+                store.save_glossary("zh-CN", {"Dual-Stream": "双流"})
+                calls["n"] = 0
+                coord2 = TranslationCoordinator(store, doc, "zh-CN", max_workers=1)
+                try:
+                    with patch("deepagents_lab.translation.time.sleep") as mock_sleep2:
+                        events2 = list(coord2.run_pages_events([1, 2], llm_fn, priority=1))
+                finally:
+                    coord2.close()
+                self.assertEqual(calls["n"], 1)
+                mock_sleep2.assert_not_called()
+                self.assertEqual(events2[-1]["type"], "error")
+                self.assertEqual(events2[-1]["error_code"], "quota_exhausted")
+                page_errors = [e for e in events2 if e["type"] == "page_error"]
+                self.assertEqual(len(page_errors), 1)
+                self.assertEqual(page_errors[0]["pdf_page"], 1)
+                snap = store.get_snapshot("zh-CN")
+                self.assertIn("余额或配额已用尽", snap["pages"][0]["error"] or "")
+
+    def test_a31_rate_limit_backoff_retry_after_and_concurrency_recovery(self) -> None:
+        """验证 429 限流遵循 Retry-After / >60s 早停 / x-should-retry:false，触发降并发与 SSE 事件并在连续 3 页无 429 后恢复。"""
+        from unittest.mock import patch
+        import httpx
+        from openai import RateLimitError
+
+        def _make_rl_err(headers: dict[str, str] | None = None) -> RateLimitError:
+            req = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+            resp = httpx.Response(429, request=req, headers=headers or {})
+            return RateLimitError("rate limit exceeded", response=resp, body=None)
+
+        # 1) Retry-After > 60s 直接早停不睡
+        over_calls = {"n": 0}
+        def over_limit(**_kwargs: object):
+            over_calls["n"] += 1
+            raise _make_rl_err({"Retry-After": "120"})
+        over_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=over_limit)))
+        over_llm = make_compat_translation_llm(over_client, "m")  # type: ignore[arg-type]
+        with patch("deepagents_lab.translation.time.sleep") as mock_sleep:
+            with self.assertRaises(RateLimitError):
+                over_llm([{"role": "user", "content": "hi"}])
+        self.assertEqual(over_calls["n"], 1)
+        mock_sleep.assert_not_called()
+
+        # 2) x-should-retry: false 禁重试
+        nr_calls = {"n": 0}
+        def no_retry(**_kwargs: object):
+            nr_calls["n"] += 1
+            raise _make_rl_err({"x-should-retry": "false"})
+        nr_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=no_retry)))
+        nr_llm = make_compat_translation_llm(nr_client, "m")  # type: ignore[arg-type]
+        with patch("deepagents_lab.translation.time.sleep") as mock_sleep:
+            with self.assertRaises(RateLimitError):
+                nr_llm([{"role": "user", "content": "hi"}])
+        self.assertEqual(nr_calls["n"], 1)
+        mock_sleep.assert_not_called()
+
+        # 3) 带 Retry-After 的 429 触发共享冷却、降并发为 1、发出 rate_limit_wait SSE 事件，并在 3 个干净页后自动恢复并发为 2
+        with TempDir(prefix="translation-rl-recover-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            doc = _create_translation_sample_paper(paper_dir)
+            seq_calls = {"n": 0}
+            sleeps: list[float] = []
+
+            def flaky_rl(**kwargs: object):
+                seq_calls["n"] += 1
+                if seq_calls["n"] == 1:
+                    raise _make_rl_err({"Retry-After": "3"})
+                user_msg = kwargs["messages"][-1]["content"]  # type: ignore[index]
+                payload = json.loads(user_msg)
+                out = {
+                    item["id"]: f"中文翻译：{item['text']}"
+                    for item in payload["blocks"]
+                }
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(out, ensure_ascii=False)))],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                )
+
+            fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=flaky_rl)))
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                store.save_glossary("zh-CN", {"Dual-Stream": "双流"})
+                coord = TranslationCoordinator(store, doc, "zh-CN", max_workers=2)
+                try:
+                    llm_fn = make_compat_translation_llm(
+                        fake_client,  # type: ignore[arg-type]
+                        "demo",
+                        rate_limiter=coord.rate_limiter,
+                        cancel_event=coord.cancel_event,
+                    )
+                    with patch("deepagents_lab.translation.time.sleep", side_effect=sleeps.append):
+                        events = list(coord.run_pages_events([1, 2], llm_fn, priority=1))
+                finally:
+                    coord.close()
+                self.assertTrue(any(e["type"] == "rate_limit_wait" for e in events))
+                self.assertEqual(coord.effective_workers, 1)
+                self.assertGreaterEqual(sum(sleeps), 3.0)
+
+                # 连续 3 个干净页后自动恢复并发为 2
+                coord.rate_limiter.on_page_clean()
+                coord.rate_limiter.on_page_clean()
+                self.assertEqual(coord.effective_workers, 1)
+                coord.rate_limiter.on_page_clean()
+                self.assertEqual(coord.effective_workers, 2)
+
+                # 新开全篇任务重置并发度
+                coord.rate_limiter.on_rate_limited(1.0)
+                self.assertEqual(coord.effective_workers, 1)
+                coord.rate_limiter.reset_for_new_full_run()
+                self.assertEqual(coord.effective_workers, 2)
+
+    def test_a31_retry_single_block_returns_error_message_and_force_metadata(self) -> None:
+        """验证单块重译在跳过/未译出中文时均附带可读 error_message，force=True 可放行元数据块。"""
+        author_line = (
+            "Lixiang Xu a,b, Hongxiang Cui a, Shengbing Chen a,*, Yan Chen a, "
+            "Enhong Chen c, Bin Luo d,*, Philip S. Yu e"
+        )
+        with TempDir(prefix="translation-retry-msg-") as tmp:
+            paper_dir = Path(tmp) / "paper"
+            paper_dir.mkdir(parents=True, exist_ok=True)
+            pages = [
+                [
+                    {
+                        "type": "paragraph",
+                        "bbox": [100, 100, 900, 150],
+                        "content": {"paragraph_content": [{"type": "text", "content": author_line}]},
+                    },
+                    {
+                        "type": "paragraph",
+                        "bbox": [100, 200, 900, 280],
+                        "content": {
+                            "paragraph_content": [
+                                {"type": "text", "content": "We propose a novel fusion network for time series forecasting."}
+                            ]
+                        },
+                    },
+                    {
+                        "type": "equation_interline",
+                        "bbox": [100, 300, 800, 360],
+                        "content": {"math_content": r"$$E = mc^2$$"},
+                    },
+                ]
+            ]
+            (paper_dir / "sample_content_list_v2.json").write_text(
+                json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+            )
+            doc = MinerUDocument(paper_dir)
+            with TranslationStore(paper_dir / "translation" / "cache.sqlite3") as store:
+                store.ensure_initialized(doc, "zh-CN")
+                blocks = store.get_page_blocks("zh-CN", 1)
+                meta_bid, para_bid, eq_bid = blocks[0]["block_id"], blocks[1]["block_id"], blocks[2]["block_id"]
+
+                # 1) 公式块默认跳过并附带 error_message
+                eq_res, _ = retry_single_block(store, eq_bid, "zh-CN", lambda _m: ("", {}))
+                self.assertEqual(eq_res["status"], "skipped")
+                self.assertTrue(bool(eq_res.get("error_message")))
+
+                # 2) 元数据块 force=False 返回 skipped + 可读 error_message；force=True 放行翻译
+                meta_skip, _ = retry_single_block(store, meta_bid, "zh-CN", lambda _m: ("", {}), force=False)
+                self.assertEqual(meta_skip["status"], "skipped")
+                self.assertIn("再次点击重译", meta_skip.get("error_message") or "")
+
+                meta_forced, _ = retry_single_block(
+                    store,
+                    meta_bid,
+                    "zh-CN",
+                    lambda _m: (json.dumps({"id": meta_bid, "text": "徐立祥等（作者）"}, ensure_ascii=False), {}),
+                    force=True,
+                )
+                self.assertEqual(meta_forced["status"], "done")
+                self.assertEqual(meta_forced["translated_text"], "徐立祥等（作者）")
+
+                # 3) 正文块模型返回空内容 -> failed + error_message
+                empty_res, _ = retry_single_block(store, para_bid, "zh-CN", lambda _m: ("", {}))
+                self.assertEqual(empty_res["status"], "failed")
+                self.assertIn("有效中文译文", empty_res.get("error_message") or "")
 
 
 if __name__ == "__main__":

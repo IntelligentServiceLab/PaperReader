@@ -20,6 +20,8 @@ public class DecryptedLlmConfig {
     private String apiKey;
     private String mineruToken;
     private Boolean autoEnrichOnShelf;
+    private Integer contextWindowTokens;
+    private String contextWindowSource;
 
     public boolean hasLlmKey() {
         return apiKey != null && !apiKey.trim().isEmpty();

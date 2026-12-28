@@ -66,6 +66,8 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    mineru_token_encrypted TEXT         DEFAULT NULL COMMENT 'MinerU Token AES-256-GCM 密文'," +
             "    mineru_token_masked    VARCHAR(64)  DEFAULT NULL COMMENT 'MinerU Token 脱敏掩码'," +
             "    auto_enrich_on_shelf   TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '在读书架自动预热图表增强开关(1开启/0仅打开阅读时按需增强)'," +
+            "    context_window_tokens  INT          DEFAULT NULL COMMENT '生效模型上下文窗口上限(tokens)'," +
+            "    context_window_source  VARCHAR(16)  DEFAULT NULL COMMENT '上下文上限来源: user/api/registry/default'," +
             "    last_verified_at       DATETIME     DEFAULT NULL COMMENT '最近 LLM 连通性验证时间'," +
             "    created_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "    updated_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
@@ -299,6 +301,18 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                     "user_ai_config",
                     "auto_enrich_on_shelf",
                     "ALTER TABLE user_ai_config ADD COLUMN auto_enrich_on_shelf TINYINT(1) NOT NULL DEFAULT 1 COMMENT '在读书架自动预热图表增强开关(1开启/0仅打开阅读时按需增强)'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_ai_config",
+                    "context_window_tokens",
+                    "ALTER TABLE user_ai_config ADD COLUMN context_window_tokens INT DEFAULT NULL COMMENT '生效模型上下文窗口上限(tokens)'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_ai_config",
+                    "context_window_source",
+                    "ALTER TABLE user_ai_config ADD COLUMN context_window_source VARCHAR(16) DEFAULT NULL COMMENT '上下文上限来源: user/api/registry/default'"
             );
         } catch (SQLException ex) {
             log.warn("Skipped MySQL schema auto-migration: {}", ex.getMessage());

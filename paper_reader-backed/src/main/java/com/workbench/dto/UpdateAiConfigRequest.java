@@ -37,6 +37,12 @@ public class UpdateAiConfigRequest {
     @JsonAlias("auto_enrich_on_shelf")
     private Boolean autoEnrichOnShelf;
 
+    @JsonAlias("context_window_tokens")
+    private Integer contextWindowTokens;
+
+    @JsonAlias("clear_context_window")
+    private Boolean clearContextWindow;
+
     @JsonAlias("active_paper_id")
     @Size(max = 128, message = "activePaperId 长度不能超过 128")
     private String activePaperId;

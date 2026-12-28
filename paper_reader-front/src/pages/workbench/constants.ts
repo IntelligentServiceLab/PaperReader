@@ -16,6 +16,13 @@ export const MAX_TRANS_FONT_SCALE = 1.6;
 export const TRANS_FONT_SCALE_STEPS = [
   0.85, 0.95, 1.0, 1.1, 1.2, 1.35, 1.5, 1.6,
 ] as const;
+export const CHAT_FONT_SCALE_KEY = 'pr_chat_font_scale';
+export const DEFAULT_CHAT_FONT_SCALE = 1.0;
+export const MIN_CHAT_FONT_SCALE = 0.85;
+export const MAX_CHAT_FONT_SCALE = 1.45;
+export const CHAT_FONT_SCALE_STEPS = [
+  0.85, 0.95, 1.0, 1.1, 1.2, 1.35, 1.45,
+] as const;
 // 鼠标靠近阅读区左右边缘该距离内时浮现折叠把手
 export const EDGE_HOVER_PX = 32;
 export const TRANSLATION_LANG = 'zh-CN';

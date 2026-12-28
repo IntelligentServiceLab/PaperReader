@@ -236,12 +236,25 @@ export async function interruptRunApi(runId: string, error?: string): Promise<vo
 
 export async function fetchUsageSummaryApi(): Promise<UsageSummary> {
   const raw = await apiJson<Record<string, unknown>>('/api/v1/usage/summary');
-  const num = (snake: string, camel: string, alt?: string): number => {
-    const val = raw[snake] ?? raw[camel] ?? (alt ? raw[alt] : undefined);
-    return typeof val === 'number' && Number.isFinite(val) ? val : Number(val ?? 0) || 0;
+  const num = (...keys: string[]): number => {
+    for (const k of keys) {
+      const val = raw[k];
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+      if (typeof val === 'string' && val.trim() !== '') {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+    return 0;
   };
-  const promptTokens = num('prompt_tokens', 'promptTokens');
-  const cachedTokens = num('cached_tokens', 'cachedTokens');
+  const promptTokens = num('total_prompt_tokens', 'totalPromptTokens', 'prompt_tokens', 'promptTokens');
+  const completionTokens = num(
+    'total_completion_tokens',
+    'totalCompletionTokens',
+    'completion_tokens',
+    'completionTokens'
+  );
+  const cachedTokens = num('total_cached_tokens', 'totalCachedTokens', 'cached_tokens', 'cachedTokens');
   const rawHitRate =
     raw.avg_cache_hit_rate ??
     raw.avgCacheHitRate ??
@@ -254,14 +267,39 @@ export async function fetchUsageSummaryApi(): Promise<UsageSummary> {
         ? Math.round((cachedTokens / promptTokens) * 1000) / 10
         : 0;
 
+  const rawRoutes = Array.isArray(raw.by_route ?? raw.byRoute)
+    ? ((raw.by_route ?? raw.byRoute) as Record<string, unknown>[])
+    : [];
+  const by_route = rawRoutes.map((item) => {
+    const rNum = (...keys: string[]): number => {
+      for (const k of keys) {
+        const v = item[k];
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+      }
+      return 0;
+    };
+    return {
+      route: String(item.route ?? 'other'),
+      calls: rNum('calls'),
+      llm_calls: rNum('llm_calls', 'llmCalls'),
+      prompt_tokens: rNum('prompt_tokens', 'promptTokens'),
+      completion_tokens: rNum('completion_tokens', 'completionTokens'),
+      total_tokens: rNum('total_tokens', 'totalTokens'),
+      cached_tokens: rNum('cached_tokens', 'cachedTokens'),
+      sent_images: rNum('sent_images', 'sentImages'),
+    };
+  });
+
   return {
     total_calls: num('total_calls', 'totalCalls', 'call_count'),
+    total_llm_calls: num('total_llm_calls', 'totalLlmCalls'),
     total_tokens: num('total_tokens', 'totalTokens'),
     prompt_tokens: promptTokens,
-    completion_tokens: num('completion_tokens', 'completionTokens'),
+    completion_tokens: completionTokens,
     cached_tokens: cachedTokens,
     avg_cache_hit_rate: computedRate,
     avg_duration_ms: num('avg_duration_ms', 'avgDurationMs'),
     total_sent_images: num('total_sent_images', 'totalSentImages'),
+    by_route,
   };
 }

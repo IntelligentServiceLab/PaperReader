@@ -30,7 +30,6 @@ from ..rag_answer import AnswerCaller, verify_citations
 from .context_manager import (
     _EPOCH_MAX_IMAGES,
     _EPOCH_MAX_PROMPT_TOKENS,
-    _EPOCH_MAX_TURNS,
     _build_incremental_context,
     _build_normalized_context,
     _build_paper_qa_messages,
@@ -72,8 +71,17 @@ from .llm_runtime import (
     _split_prefix_payload,
     create_callers_from_config,
     create_default_callers_from_env,
+    make_usage_accumulator,
     make_vlm_planner,
     make_vlm_reflector,
+)
+from .model_limits import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    build_context_status,
+    compute_compact_threshold,
+    extract_context_limit_from_error,
+    is_context_overflow_error,
+    resolve_effective_context_window,
 )
 from .prompts import (
     _CHITCHAT_SYSTEM_PROMPT,
@@ -110,10 +118,15 @@ class GraphState(AgentState, total=False):
     clarify_message: str
     sent_images: list[SentImage]
     user_images: list[dict[str, Any]]
+    region_crops: dict[str, Any]
+    force_reattach_visuals: bool
     allowed_citation_ids: list[str]
     normalized_context: AnswerContext
     epoch_state: dict[str, Any]
     epoch_citation_targets: dict[str, dict[str, Any]]
+    context_window_tokens: int
+    context_window_source: str
+    compacted_this_turn: bool
 
 
 @dataclass
@@ -159,6 +172,10 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     history = _compact_history(state.get("history") or [], max_messages=8)
     origin_anchor = state.get("origin_anchor")
     user_images = list(state.get("user_images") or [])
+    region_crops = state.get("region_crops") or {}
+    has_region_crops = isinstance(region_crops, dict) and bool(
+        region_crops.get("focus") or region_crops.get("context")
+    )
     planner_payload: dict[str, Any] = {
         "paper_id": state.get("paper_id", ""),
         "question": question,
@@ -167,8 +184,10 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         "paper_static_prefix": deps.get_paper_prefix(state),
     }
     if user_images:
-        # 仅在附带截图时透传 user_images，保证无图纯文本载荷 100% 零回归。
+        # 仅在附带外部截图时透传 user_images，保证无图与纯选区裁图载荷严格正交。
         planner_payload["user_images"] = user_images
+    if has_region_crops:
+        planner_payload["has_region_crops"] = True
     t_stage = _LLM_STAGE.set("planner")
     try:
         decision = _invoke_guarded_caller(deps.planner, planner_payload) or {}
@@ -179,9 +198,18 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     route = raw_route if raw_route in _VALID_ROUTES else "paper_qa"
     if not user_images and route == "visual_direct":
         route = "paper_qa"
-    elif user_images and route == "clarify":
+    elif has_region_crops and not user_images and route == "visual_direct":
+        # 独立 region_crops 代表当前论文选区裁图（非外部截图），严禁误走 visual_direct 丢失 [E*] 引用。
+        route = "paper_qa"
+    elif user_images and not has_region_crops and route == "clarify":
         # 用户已经粘贴截图，不再反问模糊指代，兜底直接看图作答。
         route = "visual_direct"
+    elif (origin_anchor or has_region_crops) and route == "clarify":
+        # 确定性防误判护栏：用户已明确框选 PDF/译文选区，禁止反问澄清，强制改走 paper_qa。
+        route = "paper_qa"
+    elif has_region_crops and route == "visual_direct":
+        # 同时带选区裁图和额外截图时仍优先走 paper_qa 以保留论文检索与引用溯源。
+        route = "paper_qa"
     raw_complexity = str(decision.get("complexity") or "complex").strip().lower()
     complexity = raw_complexity if raw_complexity in ("simple", "complex") else "complex"
     resolved_question = str(decision.get("resolved_question") or "").strip() or question
@@ -189,9 +217,22 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     need_visual_ids = _clean_str_list(decision.get("need_visual_ids"))
     need_parent_ids = _filter_parent_ids(decision.get("need_parent_ids"))
     calculations = _clean_str_list(decision.get("calculations"))
-    clarify_message = "" if (user_images and route == "visual_direct") else str(decision.get("clarify_message") or "").strip()
+    clarify_message = "" if ((user_images or origin_anchor or has_region_crops) and route != "clarify") else str(decision.get("clarify_message") or "").strip()
 
     if route == "paper_qa":
+        # 若用户已框选图表/公式对象且未附带前端局部裁图、规划器又漏填 need_visual_ids，则确定性补齐重叠度最高的对象。
+        if origin_anchor and not need_visual_ids and not user_images and not has_region_crops:
+            matched_objs = [
+                obj
+                for obj in (origin_anchor.get("matched_objects") or [])
+                if isinstance(obj, dict) and obj.get("object_id")
+            ]
+            if matched_objs:
+                best_obj = max(
+                    matched_objs,
+                    key=lambda item: float(item.get("overlap_ratio") or 0.0),
+                )
+                need_visual_ids = [str(best_obj["object_id"])]
         if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
             sub_queries = [SubQuery(query=resolved_question)]
     else:
@@ -540,6 +581,8 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     route = state.get("route", "paper_qa")
     question = (state.get("question") or "").strip()
     user_images_input = list(state.get("user_images") or [])
+    region_crops_input = dict(state.get("region_crops") or {})
+    has_region_crops = bool(region_crops_input.get("focus") or region_crops_input.get("context"))
     token_cb = _TOKEN_EMITTER.get()
 
     if route == "clarify":
@@ -571,31 +614,133 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         }
 
     if route == "visual_direct":
-        messages = [{"role": "system", "content": _VISUAL_DIRECT_SYSTEM_PROMPT}]
-        for item in _compact_history(state.get("history") or [], max_messages=6):
-            messages.append({"role": item["role"], "content": item["content"]})
-        user_content: list[dict[str, Any]] = [
-            {"type": "text", "text": question or _DEFAULT_VISUAL_QUESTION}
-        ]
+        paper_prefix = deps.get_paper_prefix(state)
+        thread_id = state.get("thread_id") or ""
+        epoch_state = _new_epoch_state(1)
+        if deps.store is not None and thread_id:
+            try:
+                loaded_epoch = deps.store.get_thread_epoch(thread_id)
+                if loaded_epoch is not None:
+                    epoch_state = loaded_epoch
+            except KeyError:
+                pass
+
+        effective_window, effective_source = resolve_effective_context_window(
+            explicit_tokens=state.get("context_window_tokens"),
+            explicit_source=state.get("context_window_source"),
+        )
+        detected_from_epoch = epoch_state.get("detected_context_window")
+        if isinstance(detected_from_epoch, int) and detected_from_epoch > 0:
+            effective_window = detected_from_epoch
+            effective_source = "error"
+        compact_threshold = compute_compact_threshold(effective_window)
+        compacted_this_turn = False
+
+        attached_imgs: list[dict[str, str]] = []
         for idx, img in enumerate(user_images_input, start=1):
             raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
-            if not raw_path:
-                continue
-            path = Path(raw_path)
-            if path.is_file():
-                user_content.append({"type": "text", "text": f"[用户上传图片 {idx}]"})
+            if raw_path and Path(raw_path).is_file():
+                attached_imgs.append({"label": f"[用户上传图片 {idx}]", "path": raw_path})
+
+        if _should_compact_epoch(
+            epoch_state,
+            incoming_new_images=len(attached_imgs),
+            max_prompt_tokens=compact_threshold,
+        ):
+            _emit_status("synthesize_answer", "正在压缩前序上下文并开启新纪元…")
+            epoch_state = compact_thread_epoch(
+                epoch_state,
+                answerer=deps.answerer,
+                paper_static_prefix=paper_prefix,
+            )
+            compacted_this_turn = True
+
+        def _build_visual_direct_messages(active_epoch: dict[str, Any]) -> list[dict[str, Any]]:
+            msgs: list[dict[str, Any]] = [{"role": "system", "content": _VISUAL_DIRECT_SYSTEM_PROMPT}]
+            summary = str(active_epoch.get("summary") or "").strip()
+            if summary:
+                msgs.append({"role": "user", "content": f"=== 前序工作记忆摘要 ===\n{summary}"})
+                msgs.append({"role": "assistant", "content": "已了解前序讨论要点，请继续提问。"})
+            else:
+                for item in _compact_history(state.get("history") or [], max_messages=6):
+                    msgs.append({"role": item["role"], "content": item["content"]})
+            user_content: list[dict[str, Any]] = [
+                {"type": "text", "text": question or _DEFAULT_VISUAL_QUESTION}
+            ]
+            for item in attached_imgs:
+                user_content.append({"type": "text", "text": item["label"]})
                 user_content.append(
-                    {"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}}
+                    {"type": "image_url", "image_url": {"url": _encode_image_data_url(Path(item["path"]))}}
                 )
-        messages.append({"role": "user", "content": user_content})
-        answer_text = _invoke_answerer_with_stream(
-            deps.answerer, messages, stage="answerer", thinking=False
+            msgs.append({"role": "user", "content": user_content})
+            return msgs
+
+        try:
+            answer_text = _invoke_answerer_with_stream(
+                deps.answerer,
+                _build_visual_direct_messages(epoch_state),
+                stage="answerer",
+                thinking=False,
+            )
+        except Exception as exc:
+            if not is_context_overflow_error(exc) or compacted_this_turn:
+                raise
+            # 与 paper_qa 一致的运行期自愈保险丝：提取真实窗口上限，压缩并重试一次。
+            extracted_limit = extract_context_limit_from_error(exc)
+            if extracted_limit is not None:
+                effective_window = extracted_limit
+                effective_source = "error"
+                detected_from_epoch = extracted_limit
+            _emit_status("synthesize_answer", "检测到模型上下文超限，正在自动压缩并重试…")
+            epoch_state = compact_thread_epoch(
+                epoch_state,
+                answerer=deps.answerer,
+                paper_static_prefix=paper_prefix,
+            )
+            if detected_from_epoch:
+                epoch_state["detected_context_window"] = detected_from_epoch
+            compacted_this_turn = True
+            answer_text = _invoke_answerer_with_stream(
+                deps.answerer,
+                _build_visual_direct_messages(epoch_state),
+                stage="answerer",
+                thinking=False,
+            )
+
+        next_epoch_messages = list(epoch_state.get("messages") or [])
+        next_epoch_messages.append(
+            {
+                "role": "user",
+                "text": f"用户问题：{question or _DEFAULT_VISUAL_QUESTION}",
+                "images": attached_imgs,
+            }
         )
+        next_epoch_messages.append({"role": "assistant", "text": answer_text, "images": []})
+        next_epoch_state = {
+            "epoch_index": int(epoch_state.get("epoch_index") or 1),
+            "turns": int(epoch_state.get("turns") or 0) + 1,
+            "image_count": int(epoch_state.get("image_count") or 0) + len(attached_imgs),
+            "last_prompt_tokens": int(epoch_state.get("last_prompt_tokens") or 0),
+            "next_e_index": int(epoch_state.get("next_e_index") or 1),
+            "next_r_index": int(epoch_state.get("next_r_index") or 1),
+            "summary": str(epoch_state.get("summary") or ""),
+            "seen_evidence": dict(epoch_state.get("seen_evidence") or {}),
+            "seen_related": dict(epoch_state.get("seen_related") or {}),
+            "seen_image_ids": list(epoch_state.get("seen_image_ids") or []),
+            "citation_targets": dict(epoch_state.get("citation_targets") or {}),
+            "messages": next_epoch_messages,
+        }
+        if detected_from_epoch:
+            next_epoch_state["detected_context_window"] = detected_from_epoch
         return {
             "answer": answer_text,
             "sent_images": [],
             "allowed_citation_ids": [],
             "normalized_context": AnswerContext(),
+            "epoch_state": next_epoch_state,
+            "compacted_this_turn": compacted_this_turn,
+            "context_window_tokens": effective_window,
+            "context_window_source": effective_source,
             "stop_reason": "visual_direct",
         }
 
@@ -611,6 +756,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         and not inspected_images
         and not has_ok_calc
         and not user_images_input
+        and not has_region_crops
     ):
         if token_cb is not None:
             token_cb(_EMPTY_EVIDENCE_MESSAGE)
@@ -633,48 +779,123 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         except KeyError:
             pass
 
+    force_image_ids: set[str] = set()
+    if state.get("force_reattach_visuals") and not user_images_input and not has_region_crops:
+        anchor_objs = (state.get("origin_anchor") or {}).get("matched_objects") or []
+        force_image_ids = {
+            str(obj["object_id"])
+            for obj in anchor_objs
+            if isinstance(obj, dict) and obj.get("object_id")
+        }
+
+    region_crop_count = sum(
+        1 for key in ("focus", "context") if isinstance(region_crops_input.get(key), dict)
+    )
     prior_seen_img_ids = set(epoch_state.get("seen_image_ids") or [])
-    incoming_new_images = sum(
-        1
-        for rec in inspected_images
-        if rec.object_id and rec.object_id not in prior_seen_img_ids and rec.image_path
-    ) + len(user_images_input)
-    if _should_compact_epoch(epoch_state, incoming_new_images=incoming_new_images):
+    incoming_new_images = (
+        sum(
+            1
+            for rec in inspected_images
+            if rec.object_id
+            and (rec.object_id not in prior_seen_img_ids or rec.object_id in force_image_ids)
+            and rec.image_path
+        )
+        + len(user_images_input)
+        + region_crop_count
+    )
+    effective_window, effective_source = resolve_effective_context_window(
+        explicit_tokens=state.get("context_window_tokens"),
+        explicit_source=state.get("context_window_source"),
+    )
+    detected_from_epoch = epoch_state.get("detected_context_window")
+    if isinstance(detected_from_epoch, int) and detected_from_epoch > 0:
+        effective_window = detected_from_epoch
+        effective_source = "error"
+    compact_threshold = compute_compact_threshold(effective_window)
+    compacted_this_turn = False
+
+    if _should_compact_epoch(
+        epoch_state,
+        incoming_new_images=incoming_new_images,
+        max_prompt_tokens=compact_threshold,
+    ):
         _emit_status("synthesize_answer", "正在压缩前序上下文并开启新纪元…")
         epoch_state = compact_thread_epoch(
             epoch_state,
             answerer=deps.answerer,
             paper_static_prefix=paper_prefix,
         )
+        compacted_this_turn = True
 
-    delta_context, reused_ids, updated_meta = _build_incremental_context(
-        evidence, parent_contexts, inspected_images, epoch_state
-    )
+    def _assemble_and_call(active_epoch: dict[str, Any]) -> tuple[str, AnswerContext, dict[str, Any], list[SentImage], list[dict[str, Any]]]:
+        delta_ctx, reused, meta = _build_incremental_context(
+            evidence,
+            parent_contexts,
+            inspected_images,
+            active_epoch,
+            force_image_ids=force_image_ids or None,
+        )
+        prior_msgs = list(active_epoch.get("messages") or [])
+        built_messages, _, raw_imgs = _build_paper_qa_messages(
+            question=question,
+            resolved_question=state.get("resolved_question") or question,
+            history=state.get("history") or [],
+            origin_anchor=state.get("origin_anchor"),
+            normalized_context=delta_ctx,
+            calculations=calculations,
+            paper_static_prefix=paper_prefix,
+            complexity=state.get("complexity", "complex"),
+            reused_citation_ids=reused,
+            include_history=not bool(prior_msgs),
+            prior_epoch_messages=prior_msgs,
+            user_images=user_images_input or None,
+            region_crops=region_crops_input or None,
+        )
+        want_thinking = state.get("complexity", "complex") == "complex"
+        reply = _invoke_answerer_with_stream(
+            deps.answerer, built_messages, stage="answerer", thinking=want_thinking
+        )
+        return reply, delta_ctx, meta, raw_imgs, built_messages
+
+    try:
+        answer_text, delta_context, updated_meta, raw_sent_images, messages = _assemble_and_call(epoch_state)
+    except Exception as exc:
+        if not is_context_overflow_error(exc) or compacted_this_turn:
+            raise
+        # 运行期自愈保险丝：捕获上游 context_length_exceeded，解析真实上限并压缩重试一次。
+        extracted_limit = extract_context_limit_from_error(exc)
+        if extracted_limit is not None:
+            effective_window = extracted_limit
+            effective_source = "error"
+            detected_from_epoch = extracted_limit
+        _emit_status("synthesize_answer", "检测到模型上下文超限，正在自动压缩并重试…")
+        epoch_state = compact_thread_epoch(
+            epoch_state,
+            answerer=deps.answerer,
+            paper_static_prefix=paper_prefix,
+        )
+        if detected_from_epoch:
+            epoch_state["detected_context_window"] = detected_from_epoch
+        compacted_this_turn = True
+        answer_text, delta_context, updated_meta, raw_sent_images, messages = _assemble_and_call(epoch_state)
+
     prior_epoch_messages = list(epoch_state.get("messages") or [])
-    messages, _, raw_sent_images = _build_paper_qa_messages(
-        question=question,
-        resolved_question=state.get("resolved_question") or question,
-        history=state.get("history") or [],
-        origin_anchor=state.get("origin_anchor"),
-        normalized_context=delta_context,
-        calculations=calculations,
-        paper_static_prefix=paper_prefix,
-        complexity=state.get("complexity", "complex"),
-        reused_citation_ids=reused_ids,
-        include_history=not bool(prior_epoch_messages),
-        prior_epoch_messages=prior_epoch_messages,
-        user_images=user_images_input or None,
-    )
     allowed_ids = list(updated_meta["allowed_ids"])
-    want_thinking = state.get("complexity", "complex") == "complex"
-    answer_text = _invoke_answerer_with_stream(
-        deps.answerer, messages, stage="answerer", thinking=want_thinking
-    )
 
     user_text = str(messages[-1]["content"][0]["text"])
     user_images = [
         {"label": img.label, "path": img.path} for img in raw_sent_images if img.path
     ]
+    for key, label in (
+        ("focus", "[当前论文选区高清局部裁图（Focus）]"),
+        ("context", "[当前论文选区在整图中的位置参考（Context）]"),
+    ):
+        slot = region_crops_input.get(key)
+        if not isinstance(slot, dict):
+            continue
+        raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+        if raw_path and Path(raw_path).is_file():
+            user_images.append({"label": label, "path": raw_path})
     for idx, img in enumerate(user_images_input, start=1):
         raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
         if raw_path and Path(raw_path).is_file():
@@ -700,6 +921,8 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         "citation_targets": updated_meta["citation_targets"],
         "messages": next_epoch_messages,
     }
+    if detected_from_epoch:
+        next_epoch_state["detected_context_window"] = detected_from_epoch
     return {
         "answer": answer_text,
         "sent_images": list(raw_sent_images),
@@ -707,6 +930,9 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         "normalized_context": delta_context,
         "epoch_state": next_epoch_state,
         "epoch_citation_targets": updated_meta["citation_targets"],
+        "compacted_this_turn": compacted_this_turn,
+        "context_window_tokens": effective_window,
+        "context_window_source": effective_source,
         "stop_reason": state.get("stop_reason") or "sufficient",
     }
 
@@ -760,9 +986,11 @@ def verify_and_persist_node(state: GraphState, deps: AgentDependencies) -> dict[
             sent_images=[img.to_dict(include_label=False) for img in sent_images],
             usage=usage_snapshot,
         )
-        if route == "paper_qa" and state.get("epoch_state"):
+        if route in ("paper_qa", "visual_direct") and state.get("epoch_state"):
             ep = dict(state["epoch_state"])
-            ep["last_prompt_tokens"] = int(usage_snapshot.get("answer_prompt_tokens") or 0)
+            ans_prompt = int(usage_snapshot.get("answer_prompt_tokens") or 0)
+            if ans_prompt > 0:
+                ep["last_prompt_tokens"] = ans_prompt
             deps.store.save_thread_epoch(thread_id, ep)
 
     return {
@@ -869,6 +1097,11 @@ def run_paper_agent(
     budget: RunBudget | None = None,
     run_id: str | None = None,
     user_images: list[dict[str, Any]] | None = None,
+    region_crops: dict[str, Any] | None = None,
+    force_reattach_visuals: bool = False,
+    context_window_tokens: int | None = None,
+    context_window_source: str | None = None,
+    error_usage_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行单轮科研阅读 Agent 状态机，并在异常时将运行状态可靠标为 failed。
 
@@ -900,8 +1133,17 @@ def run_paper_agent(
         for item in raw_user_images
         if isinstance(item, dict) and str(item.get("path") or "").strip()
     ]
+    raw_region_crops = dict(region_crops or {})
+    stored_region_crops: dict[str, dict[str, str]] = {}
+    for key in ("focus", "context"):
+        slot = raw_region_crops.get(key)
+        if isinstance(slot, dict) and str(slot.get("path") or "").strip():
+            stored_region_crops[key] = {
+                "path": str(slot.get("path") or ""),
+                "name": str(slot.get("name") or ""),
+            }
     cleaned_question = (question or "").strip()
-    if not cleaned_question and raw_user_images:
+    if not cleaned_question and (raw_user_images or stored_region_crops):
         cleaned_question = _DEFAULT_VISUAL_QUESTION
     if not cleaned_question:
         raise ValueError("问题不能为空。")
@@ -927,6 +1169,7 @@ def run_paper_agent(
             cleaned_question,
             run_id=active_run_id,
             user_images=stored_user_images,
+            region_crops=stored_region_crops,
         )
 
     graph = build_paper_agent_graph(
@@ -937,6 +1180,10 @@ def run_paper_agent(
         store=store,
     )
 
+    effective_window, effective_source = resolve_effective_context_window(
+        explicit_tokens=context_window_tokens,
+        explicit_source=context_window_source,
+    )
     initial_state: GraphState = {
         "paper_id": paper_id,
         "thread_id": thread_id,
@@ -964,26 +1211,29 @@ def run_paper_agent(
         "citation_targets": {},
         "sent_images": [],
         "user_images": raw_user_images,
+        "region_crops": raw_region_crops,
+        "force_reattach_visuals": bool(force_reattach_visuals),
         "allowed_citation_ids": [],
         "stop_reason": "",
+        "context_window_tokens": effective_window,
+        "context_window_source": effective_source,
+        "compacted_this_turn": False,
     }
 
-    usage_acc: dict[str, Any] = {
-        "_started_at": time.perf_counter(),
-        "llm_calls": 0,
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "cached_tokens": 0,
-        "answer_prompt_tokens": 0,
-        "calls": [],
-    }
+    usage_acc = make_usage_accumulator()
     usage_token = _USAGE_ACCUMULATOR.set(usage_acc)
     try:
         try:
             final_state = graph.invoke(initial_state)
         except Exception as exc:
             usage_snapshot = _snapshot_usage()
+            if error_usage_out is not None:
+                error_usage_out.clear()
+                error_usage_out.update(usage_snapshot)
+                if active_run_id:
+                    error_usage_out["run_id"] = active_run_id
+                if thread_id:
+                    error_usage_out["thread_id"] = thread_id
             if store is not None and active_run_id:
                 try:
                     current = store.get_run(active_run_id)
@@ -1001,6 +1251,26 @@ def run_paper_agent(
         usage_snapshot = _snapshot_usage()
     finally:
         _USAGE_ACCUMULATOR.reset(usage_token)
+
+    # 统一从存储读取最新纪元状态（含已回写的 last_prompt_tokens 与可能的报错探测上限），构建上下文仪表盘快照。
+    latest_epoch = final_state.get("epoch_state")
+    if not latest_epoch and store is not None and thread_id:
+        try:
+            latest_epoch = store.get_thread_epoch(thread_id)
+        except KeyError:
+            latest_epoch = None
+    if isinstance(latest_epoch, dict) and final_state.get("route", "paper_qa") in ("paper_qa", "visual_direct"):
+        latest_epoch = dict(latest_epoch)
+        ans_prompt_tok = int(usage_snapshot.get("answer_prompt_tokens") or 0)
+        if ans_prompt_tok > 0:
+            latest_epoch["last_prompt_tokens"] = ans_prompt_tok
+    context_status = build_context_status(
+        latest_epoch,
+        context_window_tokens=final_state.get("context_window_tokens") or effective_window,
+        context_window_source=final_state.get("context_window_source") or effective_source,
+        max_images=_EPOCH_MAX_IMAGES,
+        compacted_this_turn=bool(final_state.get("compacted_this_turn")),
+    )
 
     # 对外结果字典是 CLI 与 HTTP 的序列化边界，统一在此处把 dataclass 投影为纯字典。
     citations_result: CitationCheck = final_state.get("citations") or CitationCheck()
@@ -1020,11 +1290,13 @@ def run_paper_agent(
         "citation_targets": final_state.get("citation_targets", {}),
         "sent_images": [img.to_dict(include_label=False) for img in sent_images_result],
         "user_images": stored_user_images,
+        "region_crops": stored_region_crops,
         "tool_traces": [item.to_dict() for item in tool_traces_result],
         "step_count": final_state.get("step_count", 0),
         "stop_reason": final_state.get("stop_reason", ""),
         "budget": dict(final_state.get("budget") or effective_budget.to_dict()),
         "usage": usage_snapshot,
+        "context_status": context_status,
     }
 
 

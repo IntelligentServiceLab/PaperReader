@@ -6,8 +6,10 @@ import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
+import com.workbench.mapper.AiUsageLedgerMapper;
 import com.workbench.mapper.UserAnnotationAclMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -32,22 +34,32 @@ public class AnnotationService {
     private final PaperService paperService;
     private final PythonAiClient pythonAiClient;
     private final UserAiConfigService userAiConfigService;
+    private final AiUsageLedgerMapper aiUsageLedgerMapper;
 
     @Autowired
     public AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
                              PaperService paperService,
                              PythonAiClient pythonAiClient,
-                             UserAiConfigService userAiConfigService) {
+                             UserAiConfigService userAiConfigService,
+                             AiUsageLedgerMapper aiUsageLedgerMapper) {
         this.userAnnotationAclMapper = userAnnotationAclMapper;
         this.paperService = paperService;
         this.pythonAiClient = pythonAiClient;
         this.userAiConfigService = userAiConfigService;
+        this.aiUsageLedgerMapper = aiUsageLedgerMapper;
+    }
+
+    AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
+                      PaperService paperService,
+                      PythonAiClient pythonAiClient,
+                      UserAiConfigService userAiConfigService) {
+        this(userAnnotationAclMapper, paperService, pythonAiClient, userAiConfigService, null);
     }
 
     AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
                       PaperService paperService,
                       PythonAiClient pythonAiClient) {
-        this(userAnnotationAclMapper, paperService, pythonAiClient, null);
+        this(userAnnotationAclMapper, paperService, pythonAiClient, null, null);
     }
 
     public Map<String, Object> listPaperAnnotations(Long userId, String paperId) {
@@ -208,7 +220,68 @@ public class AnnotationService {
             throw BizException.forbidden("请先在「AI 配置」中填写你的 API Key 以解锁 AI 功能");
         }
         DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
-        return pythonAiClient.compactThread(threadId, llmConfig);
+        Map<String, Object> resp = pythonAiClient.compactThread(threadId, llmConfig);
+        recordCompactUsage(userId, acl.getPaperId(), threadId, resp);
+        return resp;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void recordCompactUsage(Long userId, String paperId, String threadId, Map<String, Object> resp) {
+        if (aiUsageLedgerMapper == null || resp == null) {
+            return;
+        }
+        Object usageObj = resp.get("usage");
+        if (!(usageObj instanceof Map)) {
+            return;
+        }
+        Map<String, Object> usage = (Map<String, Object>) usageObj;
+        int totalTokens = toInt(usage.get("total_tokens"));
+        int llmCalls = toInt(usage.get("llm_calls"));
+        if (totalTokens <= 0 && llmCalls <= 0) {
+            return;
+        }
+        int epochIndex = toInt(resp.get("epoch_index"));
+        String runId = "compact:" + threadId + ":e" + epochIndex;
+        if (runId.length() > 64) {
+            runId = runId.substring(0, 64);
+        }
+        AiUsageLedger existing = aiUsageLedgerMapper.selectOne(
+                Wrappers.<AiUsageLedger>lambdaQuery().eq(AiUsageLedger::getRunId, runId)
+        );
+        if (existing != null) {
+            return;
+        }
+        AiUsageLedger ledger = new AiUsageLedger();
+        ledger.setUserId(userId);
+        ledger.setPaperId(paperId);
+        ledger.setThreadId(threadId);
+        ledger.setRunId(runId);
+        ledger.setRoute("thread_compact");
+        ledger.setStopReason("compacted");
+        ledger.setDurationMs(toInt(usage.get("duration_ms")));
+        ledger.setLlmCalls(Math.max(1, llmCalls));
+        ledger.setPromptTokens(toInt(usage.get("prompt_tokens")));
+        ledger.setCompletionTokens(toInt(usage.get("completion_tokens")));
+        ledger.setTotalTokens(totalTokens);
+        ledger.setCachedTokens(toInt(usage.get("cached_tokens")));
+        ledger.setSentImageCount(0);
+        ledger.setStatus("completed");
+        ledger.setCreatedAt(LocalDateTime.now());
+        aiUsageLedgerMapper.insert(ledger);
+    }
+
+    private int toInt(Object val) {
+        if (val instanceof Number) {
+            return ((Number) val).intValue();
+        }
+        if (val == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(val.toString().trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     public UserAnnotationAcl requireOwnedAnnotation(Long userId, String annotationId) {

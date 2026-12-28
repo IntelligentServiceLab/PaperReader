@@ -200,6 +200,16 @@ export interface ChatUserImage {
   previewUrl?: string;
 }
 
+export interface RegionCropsMap {
+  focus?: ChatUserImage;
+  context?: ChatUserImage;
+}
+
+export interface RegionCropsPayload {
+  focus?: UserImagePayload;
+  context?: UserImagePayload;
+}
+
 export interface SentImage {
   citation_id?: string;
   kind?: string;
@@ -216,6 +226,25 @@ export interface RunUsage {
   total_tokens: number;
   cached_tokens: number;
   cache_hit_rate?: number;
+  answer_prompt_tokens?: number;
+  answer_cache_hit_rate?: number;
+  answer_ttft_ms?: number;
+  answer_gen_ms?: number;
+  output_tok_per_s?: number;
+}
+
+export interface ContextStatus {
+  context_tokens: number;
+  context_window_tokens: number;
+  context_window_source: 'user' | 'api' | 'registry' | 'default' | 'error' | string;
+  context_usage_ratio: number;
+  compact_threshold_tokens: number;
+  is_estimated: boolean;
+  epoch_index: number;
+  is_compacted: boolean;
+  compacted_this_turn?: boolean;
+  image_count: number;
+  max_images: number;
 }
 
 export interface ToolTraceItem {
@@ -240,9 +269,11 @@ export interface RunMeta {
   citation_targets?: Record<string, CitationTarget>;
   sent_images?: SentImage[];
   user_images?: ChatUserImage[];
+  region_crops?: RegionCropsMap;
   tool_traces?: ToolTraceItem[];
   trace?: ToolTraceItem[];
   usage?: RunUsage;
+  context_status?: ContextStatus;
 }
 
 export interface ChatMessage {
@@ -253,6 +284,9 @@ export interface ChatMessage {
   content: string;
   citation_targets?: Record<string, CitationTarget>;
   user_images?: ChatUserImage[];
+  region_crops?: RegionCropsMap;
+  /** 仅前端即时回显本轮随问发送的选区坐标，不改变后端消息结构。 */
+  region_badge?: { pdf_page: number; bbox: BBox };
   created_at?: string;
   runMeta?: RunMeta | null;
   _runMeta?: RunMeta | null;
@@ -267,12 +301,14 @@ export interface OpenAnnotationResponse {
   annotation: AnnotationItem;
   messages: ChatMessage[];
   latest_run: RunMeta | null;
+  context_status?: ContextStatus | null;
 }
 
 export interface OpenThreadResponse {
   thread: ThreadItem;
   messages: ChatMessage[];
   latest_run: RunMeta | null;
+  context_status?: ContextStatus | null;
 }
 
 export interface CompactThreadResponse {
@@ -280,6 +316,15 @@ export interface CompactThreadResponse {
   epoch_index?: number;
   summary?: string;
   compacted?: boolean;
+  usage?: RunUsage;
+  context_status?: ContextStatus | null;
+}
+
+export interface PendingRegionCrop {
+  id: string;
+  name: string;
+  dataUrl: string;
+  sizeBytes: number;
 }
 
 export interface PendingRegion {
@@ -287,6 +332,8 @@ export interface PendingRegion {
   bbox: BBox;
   selected_text?: string;
   rects?: BBox[];
+  /** 仅前端持有：通过 4 道门禁生成的高清局部裁图（发送时走独立 region_crops 字段，不混入 region）。 */
+  crop_focus?: PendingRegionCrop;
 }
 
 export interface PaperUploadResponse {
@@ -311,6 +358,8 @@ export interface AiConfigStatus {
   platform_mineru_used: number;
   platform_mineru_limit: number;
   auto_enrich_on_shelf?: boolean;
+  context_window_tokens?: number | null;
+  context_window_source?: string | null;
   last_verified_at?: string | null;
 }
 
@@ -322,6 +371,8 @@ export interface SaveAiConfigPayload {
   mineru_token?: string;
   clear_mineru_token?: boolean;
   auto_enrich_on_shelf?: boolean;
+  context_window_tokens?: number;
+  clear_context_window?: boolean;
   active_paper_id?: string;
 }
 
@@ -329,6 +380,8 @@ export interface TestAiConfigResponse {
   ok: boolean;
   latency_ms?: number;
   message: string;
+  context_window_tokens?: number | null;
+  context_window_source?: string | null;
 }
 
 export interface PaperStatusResponse {
@@ -349,7 +402,8 @@ export interface AskStreamRequest {
   images?: UserImagePayload[];
   thread_id?: string;
   annotation_id?: string;
-  region?: PendingRegion;
+  region?: Omit<PendingRegion, 'crop_focus'>;
+  region_crops?: RegionCropsPayload;
   selected_text?: string;
   note?: string;
 }
@@ -380,8 +434,20 @@ export type SseEvent =
       message?: string;
     };
 
+export interface UsageRouteBreakdown {
+  route: string;
+  calls: number;
+  llm_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+  sent_images: number;
+}
+
 export interface UsageSummary {
   total_calls: number;
+  total_llm_calls?: number;
   total_tokens: number;
   prompt_tokens: number;
   completion_tokens: number;
@@ -389,6 +455,7 @@ export interface UsageSummary {
   avg_cache_hit_rate: number;
   avg_duration_ms: number;
   total_sent_images?: number;
+  by_route?: UsageRouteBreakdown[];
 }
 
 export type GroupRole = 'LEADER' | 'MEMBER';
@@ -492,6 +559,7 @@ export interface TranslationBlock {
   img_url?: string | null;
   status?: TranslationBlockStatus;
   error?: string | null;
+  error_message?: string | null;
   order_idx?: number;
 }
 
@@ -536,6 +604,12 @@ export type TranslationSseEvent =
       type: 'page_error';
       pdf_page: number;
       message: string;
+    }
+  | {
+      type: 'rate_limit_wait';
+      wait_sec?: number;
+      attempt?: number;
+      detail?: string;
     }
   | {
       type: 'done';

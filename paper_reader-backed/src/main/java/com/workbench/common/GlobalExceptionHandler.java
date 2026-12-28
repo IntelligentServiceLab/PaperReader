@@ -48,9 +48,19 @@ public class GlobalExceptionHandler {
             HttpMessageNotReadableException.class
     })
     public ResponseEntity<ApiResult<Void>> handleBadRequest(Exception ex) {
+        String msg;
+        if (ex instanceof MissingServletRequestParameterException) {
+            MissingServletRequestParameterException missing = (MissingServletRequestParameterException) ex;
+            msg = "缺少必要的请求参数：" + missing.getParameterName();
+        } else if (ex instanceof HttpMessageNotReadableException) {
+            log.warn("Malformed request body: {}", ex.getMessage());
+            msg = "请求体格式不正确，请刷新页面后重试";
+        } else {
+            msg = "请求参数不合法，请检查输入后重试";
+        }
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
-                .body(ApiResult.error(HttpStatus.BAD_REQUEST.value(), "请求参数格式错误: " + ex.getMessage()));
+                .body(ApiResult.error(HttpStatus.BAD_REQUEST.value(), msg));
     }
 
     @ExceptionHandler(AccessDeniedException.class)

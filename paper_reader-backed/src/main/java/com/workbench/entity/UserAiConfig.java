@@ -36,6 +36,12 @@ public class UserAiConfig {
     /** 在读书架自动预热图表增强开关（默认 true 开启；false 时仅打开阅读按需增强）。 */
     private Boolean autoEnrichOnShelf;
 
+    /** 生效的模型上下文窗口上限（tokens）。 */
+    private Integer contextWindowTokens;
+
+    /** 上下文窗口上限来源：user / api / registry / default。 */
+    private String contextWindowSource;
+
     private LocalDateTime lastVerifiedAt;
 
     private LocalDateTime createdAt;

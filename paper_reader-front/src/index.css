@@ -52,7 +52,7 @@
     --ease-press: cubic-bezier(0.22, 1, 0.36, 1);
     --dur-fast: 150ms;
     --dur-base: 220ms;
-    --dur-panel: 360ms;
+    --dur-panel: 260ms;
   }
 
   :root[data-theme="sepia"] {
@@ -1848,6 +1848,33 @@
   font-size: calc(12.5px * var(--trans-font-scale, 1));
 }
 
+/* Independent AI chat typography scaling scoped strictly to right chat panel */
+#workbench-right-panel .chat-message-user,
+#workbench-right-panel .chat-composer-input {
+  font-size: calc(14px * var(--chat-font-scale, 1));
+  line-height: 1.66;
+}
+
+#workbench-right-panel .markdown-body:not(.markdown-body-system) {
+  font-size: calc(14.5px * var(--chat-font-scale, 1));
+  line-height: 1.72;
+}
+
+#workbench-right-panel .markdown-body:not(.markdown-body-system) h1,
+#workbench-right-panel .markdown-body:not(.markdown-body-system) h2,
+#workbench-right-panel .markdown-body:not(.markdown-body-system) h3,
+#workbench-right-panel .markdown-body:not(.markdown-body-system) h4 {
+  font-size: calc(15px * var(--chat-font-scale, 1));
+}
+
+#workbench-right-panel .markdown-body:not(.markdown-body-system) code {
+  font-size: calc(12.5px * var(--chat-font-scale, 1));
+}
+
+#workbench-right-panel .markdown-body:not(.markdown-body-system) table {
+  font-size: calc(12.5px * var(--chat-font-scale, 1));
+}
+
 /* High-DPI crispness & utility scrollbar hiding for narrow toolbars */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -1898,14 +1925,25 @@
   contain: layout style;
 }
 
+/* 动画进行期间暂停把手毛玻璃重采样与译文 max-width 过渡，消除起止爆帧与双重拉扯 */
+[data-layout-animating="true"] .edge-handle,
+[data-layout-animating="true"] .split-fold-handle {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+[data-layout-animating="true"] .translation-content-inner {
+  transition: none !important;
+}
+
 .split-pane-inner {
-  transition: opacity 240ms var(--ease-smooth) 35ms;
+  transition: opacity 200ms var(--ease-smooth) 20ms;
 }
 
 .split-pane-inner-collapsed {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease-out 0ms;
+  transition: opacity 120ms ease-out 0ms;
 }
 
 .split-resizer-shell {

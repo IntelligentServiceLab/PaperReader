@@ -12,14 +12,16 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAI
 
+from ...llm_errors import log_llm_error
 from ...mineru import MinerUDocument
 from ...object_enrich import _resolve_vlm_config
 from ...translation import (
     TranslationCoordinator,
     TranslationLLM,
+    TranslationRateLimiter,
     TranslationStore,
     make_compat_translation_llm,
     retry_single_block,
@@ -90,12 +92,17 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
     def _open_translation_llm(
         user_llm: tuple[str, str, str] | None,
         stack: ExitStack,
+        *,
+        rate_limiter: TranslationRateLimiter | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[TranslationLLM, str]:
         """构造当前请求使用的翻译模型回调（支持测试注入、BYOK 与 `.env` 回退）。
 
         参数：
             user_llm：可选请求级 BYOK 三元组 `(api_key, base_url, model)`。
             stack：用于管理 OpenAI 客户端生命周期的上下文栈。
+            rate_limiter：可选任务级共享限流状态控制器。
+            cancel_event：可选取消事件，支持退避/冷却等待期间秒级中断。
         """
         if ctx.translation_llm is not None:
             return ctx.translation_llm, "custom"
@@ -105,7 +112,15 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
         client = stack.enter_context(
             OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=0)
         )
-        return make_compat_translation_llm(client, model), model
+        return (
+            make_compat_translation_llm(
+                client,
+                model,
+                rate_limiter=rate_limiter,
+                cancel_event=cancel_event,
+            ),
+            model,
+        )
 
     def _stream_translation_pages(
         paper_id: str,
@@ -130,17 +145,37 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
         def _worker() -> None:
             with ExitStack() as req_stack:
                 try:
-                    llm_fn, model_name = _open_translation_llm(user_llm, req_stack)
+                    llm_fn, model_name = _open_translation_llm(
+                        user_llm,
+                        req_stack,
+                        rate_limiter=coord.rate_limiter,
+                        cancel_event=coord.cancel_event,
+                    )
                     for event in coord.run_pages_events(
                         target_pages,
                         llm_fn,
                         priority=priority,
                         model_name=model_name,
                         img_url_builder=img_builder,
+                        on_rate_limit=events_q.put,
                     ):
                         events_q.put(event)
                 except Exception as exc:
-                    events_q.put({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
+                    err = log_llm_error(
+                        exc,
+                        stage="translation",
+                        model=user_llm[2] if user_llm is not None else None,
+                        base_url=user_llm[1] if user_llm is not None else None,
+                    )
+                    events_q.put(
+                        {
+                            "type": "error",
+                            "detail": err.format_user_detail(),
+                            "message": err.user_message,
+                            "raw_detail": err.raw_detail,
+                            "error_code": err.code,
+                        }
+                    )
                 finally:
                     events_q.put(None)
 
@@ -224,16 +259,16 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
         block_id: str,
         req: TranslateLangRequest,
         request: Request,
-    ) -> dict[str, Any]:
-        """重新翻译单个结构化块并写回 SQLite 缓存。"""
+    ) -> Any:
+        """重新翻译单个结构化块并写回 SQLite 缓存；上游 LLM 异常归一化为准确 HTTP 状态码。"""
         user_llm = ctx.require_user_llm(request)
         cleaned_lang = (req.lang or "zh-CN").strip() or "zh-CN"
         mineru_dir, _doc, t_store, _coord = _get_translation_context(paper_id, cleaned_lang)
         img_builder = _make_translation_img_builder(paper_id, mineru_dir)
         meta = t_store.get_meta(cleaned_lang) or {}
         with ExitStack() as req_stack:
-            llm_fn, _model = _open_translation_llm(user_llm, req_stack)
             try:
+                llm_fn, _model = _open_translation_llm(user_llm, req_stack)
                 updated, usage = retry_single_block(
                     t_store,
                     block_id,
@@ -244,6 +279,24 @@ def build_translation_router(ctx: AppContext) -> APIRouter:
                 )
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=f"未找到块：{block_id}") from exc
+            except HTTPException:
+                raise
+            except Exception as exc:
+                err = log_llm_error(
+                    exc,
+                    stage="translation_retry",
+                    model=user_llm[2] if user_llm is not None else None,
+                    base_url=user_llm[1] if user_llm is not None else None,
+                )
+                return JSONResponse(
+                    status_code=err.http_status,
+                    content={
+                        "detail": err.format_user_detail(),
+                        "message": err.user_message,
+                        "raw_detail": err.raw_detail,
+                        "error_code": err.code,
+                    },
+                )
         raw_img = updated.pop("img_path", "")
         updated["img_url"] = img_builder(raw_img) if raw_img else None
         return {"ok": True, "block": updated, "usage": usage}

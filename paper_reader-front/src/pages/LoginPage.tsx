@@ -21,6 +21,7 @@ import {
   resetPasswordApi,
   sendForgotPasswordCodeApi,
 } from '../api/auth';
+import { formatClientError } from '../api/client';
 import { CaptchaField } from '../components/CaptchaField';
 import { PasswordStrengthMeter } from '../components/PasswordStrengthMeter';
 import { useAuth } from '../context/AuthContext';
@@ -62,7 +63,7 @@ export function LoginPage() {
       const next = await fetchCaptchaApi();
       setCaptcha(next);
     } catch (err) {
-      setCaptchaError(err instanceof Error ? err.message : '验证码加载失败，点击重试');
+      setCaptchaError(formatClientError(err, '验证码加载失败，点击重试'));
     } finally {
       setCaptchaLoading(false);
     }
@@ -176,7 +177,7 @@ export function LoginPage() {
         setNotice('密码已重置，请使用新密码登录。');
         void loadCaptcha();
       } catch (err) {
-        setError(err instanceof Error ? err.message : '重置密码失败，请稍后重试');
+        setError(formatClientError(err, '重置密码失败，请稍后重试'));
       } finally {
         setLoading(false);
       }
@@ -217,7 +218,7 @@ export function LoginPage() {
         setCaptchaCode('');
         setNotice(res.message || '如果该账号存在且已绑定邮箱，6 位验证码已发送至对应邮箱。');
       } catch (err) {
-        setError(err instanceof Error ? err.message : '发送验证码失败，请稍后重试');
+        setError(formatClientError(err, '发送验证码失败，请稍后重试'));
         setCaptchaCode('');
         void loadCaptcha();
       } finally {
@@ -248,7 +249,7 @@ export function LoginPage() {
         completeAuth(jwt, extractUser(res, trimmedId));
         navigate('/library', { replace: true });
       } catch (err) {
-        setError(err instanceof Error ? err.message : '登录失败，请稍后重试');
+        setError(formatClientError(err, '登录失败，请稍后重试'));
         setCaptchaCode('');
         void loadCaptcha();
       } finally {
@@ -300,7 +301,7 @@ export function LoginPage() {
         void loadCaptcha();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '注册失败，请稍后重试');
+      setError(formatClientError(err, '注册失败，请稍后重试'));
       setCaptchaCode('');
       void loadCaptcha();
     } finally {

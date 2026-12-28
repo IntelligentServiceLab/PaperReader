@@ -13,17 +13,11 @@ import re
 import time
 from typing import Any, TypeVar
 
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    InternalServerError,
-    OpenAI,
-    RateLimitError,
-)
+from openai import OpenAI
 
 from ..answer_schema import SubQuery
 from ..llm_compat import create_chat_completion_compat, is_vision_unsupported_error
+from ..llm_errors import classify_llm_error, extract_first_choice_content
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
 from ..rag_answer import AnswerCaller, make_vlm_answerer
 from .prompts import (
@@ -52,21 +46,6 @@ _LLM_STAGE: ContextVar[str] = ContextVar(
     "_LLM_STAGE", default="unknown"
 )
 
-_TRANSIENT_TRANSPORT_MODULES = {"httpx", "httpx2", "httpcore", "httpcore2"}
-_TRANSIENT_TRANSPORT_NAMES = {
-    "TimeoutException",
-    "ConnectTimeout",
-    "ReadTimeout",
-    "WriteTimeout",
-    "PoolTimeout",
-    "NetworkError",
-    "ConnectError",
-    "ReadError",
-    "WriteError",
-    "RemoteProtocolError",
-    "ProtocolError",
-    "ProxyError",
-}
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
@@ -83,23 +62,14 @@ def _emit_status(stage: str, message: str) -> None:
 
 
 def _is_transient_llm_error(exc: Exception) -> bool:
-    """判断异常是否为可重试的瞬态网络/限流/服务端错误，绝不重试 400/401/403/404 等客户端错误。
+    """判断异常是否为可重试的瞬态网络/限流/服务端错误，统一委托 `classify_llm_error`。
+
+    绝不重试 429 配额耗尽（quota_exhausted）、400/401/402/403/404 与非标准响应错误。
 
     参数：
         exc：捕获到的异常实例。
     """
-    if isinstance(exc, (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)):
-        return True
-    if isinstance(exc, APIStatusError):
-        status = getattr(exc, "status_code", None)
-        return status is not None and (status == 429 or 500 <= int(status) < 600)
-    # openai 3.x 底层使用 httpx2/httpcore2；部分传输异常未被 SDK 映射为 APIConnectionError，
-    # 需按异常类的模块与名称兜底识别，避免长评测因一次抖动整体中断。
-    for base in type(exc).__mro__:
-        module = str(getattr(base, "__module__", "")).split(".")[0]
-        if module in _TRANSIENT_TRANSPORT_MODULES and base.__name__ in _TRANSIENT_TRANSPORT_NAMES:
-            return True
-    return False
+    return classify_llm_error(exc).retryable
 
 
 def _call_with_retry(
@@ -127,6 +97,33 @@ def _call_with_retry(
                 raise
             time.sleep(base_delay * (2**attempt))
             attempt += 1
+
+
+def make_usage_accumulator() -> dict[str, Any]:
+    """构造单轮运行或手动压缩共用的 Token 与流式速度累加器字典。"""
+    return {
+        "_started_at": time.perf_counter(),
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "cached_tokens": 0,
+        "answer_prompt_tokens": 0,
+        "answer_completion_tokens": 0,
+        "answer_ttft_ms": 0,
+        "answer_gen_ms": 0,
+        "calls": [],
+    }
+
+
+def _record_stream_timing(ttft_ms: int, gen_ms: int) -> None:
+    """记录回答器或闲聊流式首字延迟（TTFT）与正文生成阶段耗时（ms），用于计算真实 tok/s。"""
+    acc = _USAGE_ACCUMULATOR.get()
+    if acc is None:
+        return
+    if _LLM_STAGE.get() in ("answerer", "chitchat"):
+        acc["answer_ttft_ms"] = max(0, int(ttft_ms))
+        acc["answer_gen_ms"] = max(0, int(gen_ms))
 
 
 def _record_openai_usage(response: Any) -> None:
@@ -167,9 +164,11 @@ def _record_openai_usage(response: Any) -> None:
         "cached_tokens": cached,
         "cache_hit_rate": call_hit_rate,
     })
-    if stage == "answerer":
-        # 仅记录回答器单次上下文长度（不累加多轮/多节点开销），供纪元压缩水位线判断。
-        acc["answer_prompt_tokens"] = p_tok
+    if stage in ("answerer", "chitchat"):
+        # answerer 写入单次上下文长度供压缩水位线判断；chitchat 同步记录输出 token 供 tok/s 计算。
+        if stage == "answerer":
+            acc["answer_prompt_tokens"] = p_tok
+        acc["answer_completion_tokens"] = c_tok
 
 
 def _invoke_guarded_caller(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
@@ -202,6 +201,9 @@ def _snapshot_usage() -> dict[str, Any]:
             "cache_hit_rate": 0.0,
             "answer_prompt_tokens": 0,
             "answer_cache_hit_rate": 0.0,
+            "answer_ttft_ms": 0,
+            "answer_gen_ms": 0,
+            "output_tok_per_s": 0.0,
             "calls": [],
         }
     started_at = acc.get("_started_at")
@@ -216,6 +218,14 @@ def _snapshot_usage() -> dict[str, Any]:
     calls = [dict(c) for c in (acc.get("calls") or [])]
     answer_calls = [c for c in calls if c.get("stage") == "answerer"]
     answer_prompt_tokens = int(acc.get("answer_prompt_tokens") or 0)
+    answer_completion_tokens = int(acc.get("answer_completion_tokens") or 0)
+    answer_ttft_ms = int(acc.get("answer_ttft_ms") or 0)
+    answer_gen_ms = int(acc.get("answer_gen_ms") or 0)
+    output_tok_per_s = (
+        round(answer_completion_tokens / (answer_gen_ms / 1000.0), 1)
+        if answer_completion_tokens > 0 and answer_gen_ms >= 50
+        else 0.0
+    )
     ans_sum_prompt = sum(int(c.get("prompt_tokens") or 0) for c in answer_calls)
     ans_sum_cached = sum(int(c.get("cached_tokens") or 0) for c in answer_calls)
     answer_hit_rate = (
@@ -231,6 +241,9 @@ def _snapshot_usage() -> dict[str, Any]:
         "cache_hit_rate": hit_rate,
         "answer_prompt_tokens": answer_prompt_tokens,
         "answer_cache_hit_rate": answer_hit_rate,
+        "answer_ttft_ms": answer_ttft_ms,
+        "answer_gen_ms": answer_gen_ms,
+        "output_tok_per_s": output_tok_per_s,
         "calls": calls,
     }
 
@@ -396,7 +409,7 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
                 raise ValueError(_VISION_UNSUPPORTED_MESSAGE) from exc
             raise
         _record_openai_usage(response)
-        content = (response.choices[0].message.content or "").strip()
+        content = extract_first_choice_content(response)
         try:
             return _parse_json_object(content)
         except (ValueError, json.JSONDecodeError):
@@ -447,7 +460,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
             )
         )
         _record_openai_usage(response)
-        content = (response.choices[0].message.content or "").strip()
+        content = extract_first_choice_content(response)
         try:
             return _parse_json_object(content)
         except (ValueError, json.JSONDecodeError):
@@ -489,6 +502,7 @@ def create_callers_from_config(
         on_usage=_record_openai_usage,
         on_token_getter=lambda: _TOKEN_EMITTER.get(),
         thinking_getter=lambda: _THINKING_MODE.get(),
+        on_stream_timing=_record_stream_timing,
     )
 
     def guarded_answerer(messages: list[dict[str, Any]]) -> str:

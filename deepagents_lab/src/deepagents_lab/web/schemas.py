@@ -19,6 +19,13 @@ class UserImagePayload(BaseModel):
     name: str = ""
 
 
+class RegionCropsPayload(BaseModel):
+    """前端按选区重渲染裁剪的独立图像载荷（与 user_images 正交，不占 3 张贴图配额）。"""
+
+    focus: UserImagePayload | None = None
+    context: UserImagePayload | None = None
+
+
 class AskRequest(BaseModel):
     """统一多模态科研问答请求体。"""
 
@@ -26,6 +33,7 @@ class AskRequest(BaseModel):
     # 最多 3 张；由路由层 validate_and_decode_user_images 统一返回 HTTP 400 中文提示。
     images: list[UserImagePayload] = Field(default_factory=list)
     region: RegionPayload | None = None
+    region_crops: RegionCropsPayload | None = None
     selected_text: str = ""
     note: str = ""
     annotation_id: str | None = None

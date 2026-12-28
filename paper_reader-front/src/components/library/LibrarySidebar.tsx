@@ -475,17 +475,17 @@ export function LibrarySidebar({
         }`}
       />
 
-      {/* 与主页同层的滑入侧栏：仅通过平滑位移覆盖左侧留白/边缘，绝不挤压 1280px 三列卡片 */}
+      {/* 桌面端 (lg+) 同层粘性推挤侧栏（平滑宽度过渡、零遮挡卡片）；窄屏 (<1024px) 自动切换为带遮罩抽屉 */}
       <aside
         aria-label="论文库导航栏"
         aria-hidden={!open}
-        className={`fixed left-0 top-14 bottom-0 z-20 w-[256px] max-w-[84vw] border-r library-sidebar-surface transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        className={`fixed left-0 top-14 bottom-0 z-20 w-[256px] max-w-[84vw] border-r library-sidebar-surface transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)] lg:bottom-auto lg:left-auto lg:z-10 lg:max-w-none lg:shrink-0 lg:overflow-hidden lg:translate-x-0 lg:shadow-none lg:transition-[width,opacity] lg:duration-300 lg:ease-[cubic-bezier(0.32,0.72,0,1)] ${
           open
-            ? 'translate-x-0 shadow-[4px_0_18px_rgba(28,25,23,0.06)]'
-            : '-translate-x-full pointer-events-none shadow-none'
+            ? 'translate-x-0 shadow-[4px_0_18px_rgba(28,25,23,0.06)] lg:w-[256px] lg:opacity-100'
+            : '-translate-x-full pointer-events-none shadow-none lg:w-0 lg:border-r-0 lg:opacity-0'
         }`}
       >
-        <div className="h-full flex flex-col gap-4 px-3 py-4 overflow-y-auto">
+        <div className="w-[256px] max-w-[84vw] lg:max-w-none h-full flex flex-col gap-4 px-3 py-4 overflow-y-auto">
           {/* Core Views */}
           <section className="space-y-1">
             <div className="px-2 pb-1 flex items-center justify-between">

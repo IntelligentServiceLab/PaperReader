@@ -47,6 +47,12 @@ public class AiConfigResp {
     @JsonProperty("auto_enrich_on_shelf")
     private boolean autoEnrichOnShelf;
 
+    @JsonProperty("context_window_tokens")
+    private Integer contextWindowTokens;
+
+    @JsonProperty("context_window_source")
+    private String contextWindowSource;
+
     @JsonProperty("last_verified_at")
     private LocalDateTime lastVerifiedAt;
 }

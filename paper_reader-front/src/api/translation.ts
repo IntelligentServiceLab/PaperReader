@@ -173,6 +173,7 @@ export function normalizeTranslationBlock(
     img_url: readStr(rec, 'img_url', 'imgUrl'),
     status: rec.status !== undefined ? normalizeBlockStatus(rec.status) : undefined,
     error: readStr(rec, 'error', 'errorMessage') ?? readStr(rec, 'message', 'detail'),
+    error_message: readStr(rec, 'error_message', 'errorMessage'),
     order_idx: readNum(rec, 'order_idx', 'orderIdx') ?? readNum(rec, 'block_index', 'blockIndex'),
   };
 }
@@ -274,7 +275,7 @@ function parseSseFrame(frame: string): TranslationSseEvent | null {
     }
     case 'page_error': {
       const msg =
-        readStr(parsed, 'message', 'detail') ??
+        readStr(parsed, 'detail', 'message') ??
         readStr(parsed, 'error', 'errorMessage') ??
         '本页翻译失败';
       return {
@@ -283,6 +284,15 @@ function parseSseFrame(frame: string): TranslationSseEvent | null {
         message: sanitizeErrorMessage(msg),
       };
     }
+    case 'rate_limit_wait':
+      return {
+        type: 'rate_limit_wait',
+        wait_sec: readNum(parsed, 'wait_sec', 'waitSec'),
+        attempt: readNum(parsed, 'attempt', 'attempt'),
+        detail:
+          readStr(parsed, 'detail', 'message') ??
+          '触发接口限流，正在退避重试中…',
+      };
     case 'done':
       return {
         type: 'done',

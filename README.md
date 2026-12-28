@@ -123,14 +123,16 @@ Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](de
 
 ## 最新进展
 
-> 截至 2026-12-25：体验问题 **A1–A18 全部完成**，产品演进 **B9 已完成**；完整清单与逐项说明见 [docs/PROGRESS.md](docs/PROGRESS.md)。
+> 截至 2026-12-25：体验与稳定性问题 **A1–A19 全部完成**，产品演进 **B1、B9 已完成**；完整清单与逐项说明见 [docs/PROGRESS.md](docs/PROGRESS.md) 与台账 `docs/ISSUE_RESOLUTION_LOG.md`。
 
 | 方向 | 近期已落地内容 |
 |---|---|
+| 论文库与书架 | 在读书架（9 篇上限 LRU）/ 论文库双层架构、合集（≤3 层）与标签归类、批量整理筛选（B1） |
 | 阅读交互 | 光标锚定 60fps PDF 缩放（A7/A8）、三态侧栏平滑开合与防卡顿动效（A18）、目录精准定位联动（A2）、无笔记纯净阅读（A6）、夜间模式与顶栏响应式修复（A1/A16/A17） |
 | 批注与标签 | 多行高亮防重叠、5 色高亮 / 下划线切换、公式自动跳过（A3）、AI 标签框事件穿透与二次划词 / 框选（A5） |
 | 全文翻译 | 跨栏跨页双框对齐（A12）、表格单元格保真（A13）、Algorithm 伪代码块翻译（A15）、译文划词问 AI / 复制（A14）、纯译文连续单卷排版（B9） |
 | 上传与提问 | 多篇 PDF 批量队列上传与失败重试（A10）、LLM Key 与 MinerU 额度拆分及模型拉取（A9）、AI 对话框粘贴 / 上传截图多模态提问（A11） |
+| 入库稳定性 | 主入库秒进 READY、视觉增强改为后台单线程无感渐进增强与 `enrich_status` 状态机、Thinking 模型温和提示与重启自愈（A19） |
 | 科研小组 | 支持多选与一键全选批量共享论文至小组库（A4） |
 
 ---
@@ -139,6 +141,7 @@ Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](de
 
 | 文档 | 说明 |
 |---|---|
+| [docs/tech/README.md](docs/tech/README.md) | **技术文档总入口**：总体架构、Java 后端、Python AI 引擎、前端、数据库、API、安全、部署运维、本地开发、设计决策（ADR） |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 完整功能使用指南、快捷键、常见问题与 QQ 反馈群 |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 用户反馈与优化进度总表 |
 | [deploy/DEPLOY.md](deploy/DEPLOY.md) | 单机 Docker 生产部署、升级与故障排查 |

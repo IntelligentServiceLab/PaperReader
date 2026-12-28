@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BookOpen, FileUp, Hand, SquareDashedMousePointer, Type, X } from 'lucide-react';
+import { BookOpen, FileUp, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
   DEFAULT_NEW_TEXTBOX_STYLE,
@@ -64,6 +64,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     highlights,
     equationBBoxesByPage,
     textBBoxesByPage,
+    visualBBoxesByPage,
     activeHighlightId = null,
     activeAnnotationId,
     pendingRegion,
@@ -406,54 +407,6 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       ref={containerRef}
       className="relative flex-1 min-w-0 bg-[#F3F1EC] flex flex-col overflow-hidden"
     >
-      {/* Floating Pan Mode Guide Pill */}
-      {panMode && !selectMode && !textBoxMode && paperId && !loading && !error && (
-        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
-          <Hand className="w-3.5 h-3.5 text-[#FBBF24]" />
-          <span>拖动模式：按住左键平移页面 · 按 P 或 Esc 退出</span>
-          <button
-            type="button"
-            onClick={onExitPanMode}
-            title="退出拖动模式"
-            className="p-0.5 rounded-full hover:bg-white/15 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating Box-Select Guide Pill */}
-      {selectMode && paperId && !loading && !error && (
-        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
-          <SquareDashedMousePointer className="w-3.5 h-3.5 text-[#FBBF24]" />
-          <span>按住左键拖拽框选图表、公式或段落 · 按 Esc 退出</span>
-          <button
-            type="button"
-            onClick={onExitSelectMode}
-            title="退出框选模式"
-            className="p-0.5 rounded-full hover:bg-white/15 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Floating Add-TextBox Guide Pill */}
-      {textBoxMode && !selectMode && paperId && !loading && !error && (
-        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-full bg-[#1F2328]/90 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs">
-          <Type className="w-3.5 h-3.5 text-[#FBBF24]" />
-          <span>点击放置或拖拽拉出自由文字框 · 按 Esc 退出</span>
-          <button
-            type="button"
-            onClick={onExitTextBoxMode}
-            title="退出添加文字模式"
-            className="p-0.5 rounded-full hover:bg-white/15 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Floating Citation Locator Pill */}
       {!panMode &&
         !selectMode &&
@@ -658,6 +611,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 focusedHighlightId={focusedHighlightId}
                 activeAnnotationId={activeAnnotationId}
                 pendingRegion={pendingRegion}
+                visualBBoxes={visualBBoxesByPage?.[pageNum]}
+                textBBoxes={textBBoxesByPage?.[pageNum]}
                 tocHighlight={
                   tocHighlight && tocHighlight.pdf_page === pageNum ? tocHighlight : null
                 }

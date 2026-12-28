@@ -65,6 +65,19 @@ export function sanitizeErrorMessage(raw: string, status?: number): string {
     return 'AI 分析服务暂未就绪，请稍后重试。';
   }
 
+  if (/<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]/i.test(text)) {
+    return status && status >= 500
+      ? '服务暂时不可用或网关异常，请稍后重试。'
+      : '接口返回了非预期的网页响应，请稍后重试或检查服务配置。';
+  }
+
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource)\.?$/i.test(text)) {
+    return '网络连接失败，请检查网络或确认服务是否已启动。';
+  }
+  if (/Unexpected token\s*['"]?<['"]?|is not valid JSON/i.test(text)) {
+    return '服务返回了非预期的数据格式，请稍后重试。';
+  }
+
   const hasStackOrCodeLeak =
     /Exception:|Throwable:|java\.|org\.springframework\.|at\s+[a-z0-9_$.]+\(/i.test(text);
   if (hasStackOrCodeLeak || (typeof status === 'number' && status >= 500)) {
@@ -72,6 +85,25 @@ export function sanitizeErrorMessage(raw: string, status?: number): string {
   }
 
   return text || '请求失败，请稍后重试。';
+}
+
+/** 将任意捕获的异常归一化为面向用户的直观中文提示（翻译网络/超时/中止/HTML 响应）。 */
+export function formatClientError(err: unknown, fallback = '操作失败，请稍后重试。'): string {
+  if (err instanceof ApiError) {
+    return sanitizeErrorMessage(err.message) || fallback;
+  }
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') {
+      return '请求已取消或超时，请稍后重试。';
+    }
+    const raw = (err.message || '').trim();
+    if (!raw) return fallback;
+    return sanitizeErrorMessage(raw);
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return sanitizeErrorMessage(err);
+  }
+  return fallback;
 }
 
 export function unwrapApiResult<T>(payload: unknown): T {
@@ -100,14 +132,18 @@ export async function extractErrorMessage(resp: Response): Promise<string> {
     try {
       const parsed: unknown = JSON.parse(text);
       if (isRecord(parsed)) {
+        // 携带 error_code 的响应来自 Python 统一错误归一化层，已脱敏且面向用户可读；
+        // 仅做内网/堆栈防护，不因 HTTP 502 把具体原因（如非标准响应）压扁为通用文案。
+        const isNormalized = typeof parsed.error_code === 'string' && parsed.error_code.trim().length > 0;
+        const sanitizeStatus = isNormalized ? undefined : resp.status;
         if (typeof parsed.message === 'string' && parsed.message.trim()) {
-          return sanitizeErrorMessage(parsed.message, resp.status);
+          return sanitizeErrorMessage(parsed.message, sanitizeStatus);
         }
         if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
-          return sanitizeErrorMessage(parsed.detail, resp.status);
+          return sanitizeErrorMessage(parsed.detail, sanitizeStatus);
         }
         if (typeof parsed.error === 'string' && parsed.error.trim()) {
-          return sanitizeErrorMessage(parsed.error, resp.status);
+          return sanitizeErrorMessage(parsed.error, sanitizeStatus);
         }
       }
     } catch {

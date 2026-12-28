@@ -15,6 +15,7 @@ import {
   HIGHLIGHT_GROUP_OPACITY,
 } from '../../utils/highlights';
 import { bindTextLayerSelection } from '../../utils/pdfTextSelection';
+import { cropPdfRegionWithGates } from '../../utils/pdfRegionCrop';
 import { PageTextBoxLayer } from '../PageTextBoxLayer';
 import { bboxToStyle, normalizeHighlightRectsForRender } from './geometry';
 import { pdfjsLib } from './pdfjs';
@@ -46,6 +47,8 @@ export const PdfPageView = memo(function PdfPageView({
   focusedHighlightId,
   activeAnnotationId,
   pendingRegion,
+  visualBBoxes,
+  textBBoxes,
   tocHighlight,
   activeHighlights,
   activeCitationId,
@@ -414,10 +417,28 @@ export const PdfPageView = memo(function PdfPageView({
       const y1 = Math.round((Math.max(startY, curY) / rect.height) * 10000) / 10;
 
       if (x1 - x0 < 5 || y1 - y0 < 5) return;
-      onRegionSelected({
-        pdf_page: pageNum,
-        bbox: [x0, y0, x1, y1],
-      });
+      const bbox: [number, number, number, number] = [x0, y0, x1, y1];
+      void (async () => {
+        try {
+          const { crop } = await cropPdfRegionWithGates(
+            pdfDoc,
+            pageNum,
+            bbox,
+            visualBBoxes,
+            textBBoxes
+          );
+          onRegionSelected({
+            pdf_page: pageNum,
+            bbox,
+            crop_focus: crop ?? undefined,
+          });
+        } catch {
+          onRegionSelected({
+            pdf_page: pageNum,
+            bbox,
+          });
+        }
+      })();
     };
 
     window.addEventListener('mousemove', onMove);

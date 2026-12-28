@@ -107,6 +107,9 @@ interface WorkbenchCenterPaneProps {
   translationLoadError: string | null;
   isFullTranslating: boolean;
   retryingBlockIds: Set<string>;
+  blockErrors: Record<string, string>;
+  rateLimitNotice: string | null;
+  onDismissBlockError: (blockId: string) => void;
   activeTransBlockId: string | null;
   syncScroll: boolean;
   onToggleSyncScroll: () => void;
@@ -217,6 +220,9 @@ export function WorkbenchCenterPane({
   translationLoadError,
   isFullTranslating,
   retryingBlockIds,
+  blockErrors,
+  rateLimitNotice,
+  onDismissBlockError,
   activeTransBlockId,
   syncScroll,
   onToggleSyncScroll,
@@ -243,20 +249,25 @@ export function WorkbenchCenterPane({
   onRightHandleMouseEnter,
   onRightHandleMouseLeave,
 }: WorkbenchCenterPaneProps) {
-  const { equationBBoxesByPage, textBBoxesByPage } = useMemo(() => {
+  const { equationBBoxesByPage, textBBoxesByPage, visualBBoxesByPage } = useMemo(() => {
     const eqMap: Record<number, BBox[]> = {};
     const txtMap: Record<number, BBox[]> = {};
+    const visMap: Record<number, BBox[]> = {};
     if (!translation?.pages?.length) {
-      return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap };
+      return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap, visualBBoxesByPage: visMap };
     }
     for (const page of translation.pages) {
       const eqBoxes: BBox[] = [];
       const txtBoxes: BBox[] = [];
+      const visBoxes: BBox[] = [];
       for (const block of page.blocks ?? []) {
         if (!Array.isArray(block.bbox) || block.bbox.length < 4) continue;
         const type = String(block.block_type ?? '').toLowerCase();
         if (type === 'equation' || type === 'formula' || type === 'interline_equation') {
           eqBoxes.push(block.bbox);
+          visBoxes.push(block.bbox);
+        } else if (type === 'image' || type === 'figure' || type === 'table' || type === 'algorithm') {
+          visBoxes.push(block.bbox);
         } else if (type === 'text' || type === 'title' || type === 'ref_text') {
           txtBoxes.push(block.bbox);
         }
@@ -267,33 +278,51 @@ export function WorkbenchCenterPane({
       if (txtBoxes.length > 0) {
         txtMap[page.pdf_page] = txtBoxes;
       }
+      if (visBoxes.length > 0) {
+        visMap[page.pdf_page] = visBoxes;
+      }
     }
-    return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap };
+    return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap, visualBBoxesByPage: visMap };
   }, [translation]);
 
+  const transSlotRef = useRef<HTMLDivElement | null>(null);
   const transInnerRef = useRef<HTMLDivElement | null>(null);
-  const prevTransModeRef = useRef<TranslationViewMode>(translationViewMode);
+  const prevLayoutKeyRef = useRef<string | undefined>(layoutTransitionKey);
   const transLockTimerRef = useRef<number | null>(null);
+  const transUnlockRafRef = useRef<number | null>(null);
   const lastTransWidthRef = useRef<number>(expectedTransWidth ?? 0);
 
-  // 视图切换（含首次 off → split）的 360ms 动画期间锁定译文内层宽度，消除逐帧重排与工具栏换行
+  // 单一译文内层宽锁：覆盖侧栏与视图全部切换，动画期暂标 data-layout-animating 并对齐 transitionend 错帧释放
   useLayoutEffect(() => {
-    const prevMode = prevTransModeRef.current;
-    prevTransModeRef.current = translationViewMode;
+    const prevKey = prevLayoutKeyRef.current;
+    prevLayoutKeyRef.current = layoutTransitionKey;
     const innerEl = transInnerRef.current;
+    const slotEl = transSlotRef.current;
+    const centerEl = centerSplitAreaRef.current;
     if (!innerEl) return;
 
-    if (isResizingLayout) {
+    const clearLockNow = () => {
       if (transLockTimerRef.current !== null) {
         window.clearTimeout(transLockTimerRef.current);
         transLockTimerRef.current = null;
       }
+      if (transUnlockRafRef.current !== null) {
+        window.cancelAnimationFrame(transUnlockRafRef.current);
+        transUnlockRafRef.current = null;
+      }
       innerEl.style.width = '';
       innerEl.style.minWidth = '';
+      if (centerEl) {
+        delete centerEl.dataset.layoutAnimating;
+      }
+    };
+
+    if (isResizingLayout) {
+      clearLockNow();
       return;
     }
 
-    if (prevMode === translationViewMode) {
+    if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
       if (expectedTransWidth && expectedTransWidth > 0 && translationViewMode !== 'off') {
         lastTransWidthRef.current = expectedTransWidth;
       }
@@ -304,15 +333,11 @@ export function WorkbenchCenterPane({
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (prefersReduced) {
-      innerEl.style.width = '';
-      innerEl.style.minWidth = '';
+      clearLockNow();
       return;
     }
 
-    if (transLockTimerRef.current !== null) {
-      window.clearTimeout(transLockTimerRef.current);
-      transLockTimerRef.current = null;
-    }
+    clearLockNow();
 
     const measuredW = innerEl.getBoundingClientRect().width;
     const lockW =
@@ -322,6 +347,9 @@ export function WorkbenchCenterPane({
           ? Math.max(measuredW, expectedTransWidth)
           : Math.max(measuredW, lastTransWidthRef.current);
 
+    if (centerEl) {
+      centerEl.dataset.layoutAnimating = 'true';
+    }
     if (lockW > 0) {
       const px = `${Math.round(lockW)}px`;
       innerEl.style.width = px;
@@ -331,19 +359,50 @@ export function WorkbenchCenterPane({
       }
     }
 
-    transLockTimerRef.current = window.setTimeout(() => {
-      transLockTimerRef.current = null;
-      innerEl.style.width = '';
-      innerEl.style.minWidth = '';
-    }, 380);
-
-    return () => {
+    let settled = false;
+    const releaseNextFrame = () => {
+      if (settled) return;
+      settled = true;
+      slotEl?.removeEventListener('transitionend', onTransitionEnd);
       if (transLockTimerRef.current !== null) {
         window.clearTimeout(transLockTimerRef.current);
         transLockTimerRef.current = null;
       }
+      // 延后 1 帧释放译文宽锁，避开 PDF transform → targetScale 原子提交帧
+      transUnlockRafRef.current = window.requestAnimationFrame(() => {
+        transUnlockRafRef.current = null;
+        innerEl.style.width = '';
+        innerEl.style.minWidth = '';
+        if (centerEl) {
+          delete centerEl.dataset.layoutAnimating;
+        }
+      });
     };
-  }, [translationViewMode, expectedTransWidth, isResizingLayout]);
+
+    const onTransitionEnd = (ev: TransitionEvent) => {
+      if (ev.target === slotEl && ev.propertyName === 'width') {
+        releaseNextFrame();
+      }
+    };
+    slotEl?.addEventListener('transitionend', onTransitionEnd);
+    transLockTimerRef.current = window.setTimeout(releaseNextFrame, 290);
+
+    return () => {
+      settled = true;
+      slotEl?.removeEventListener('transitionend', onTransitionEnd);
+      if (transLockTimerRef.current !== null) {
+        window.clearTimeout(transLockTimerRef.current);
+        transLockTimerRef.current = null;
+      }
+      if (transUnlockRafRef.current !== null) {
+        window.cancelAnimationFrame(transUnlockRafRef.current);
+        transUnlockRafRef.current = null;
+      }
+      if (centerEl) {
+        delete centerEl.dataset.layoutAnimating;
+      }
+    };
+  }, [layoutTransitionKey, translationViewMode, expectedTransWidth, isResizingLayout, centerSplitAreaRef]);
 
   const isSplit = translationViewMode === 'split';
   const isOnly = translationViewMode === 'only';
@@ -403,6 +462,7 @@ export function WorkbenchCenterPane({
             highlights={highlights}
             equationBBoxesByPage={equationBBoxesByPage}
             textBBoxesByPage={textBBoxesByPage}
+            visualBBoxesByPage={visualBBoxesByPage}
             activeHighlightId={activeHighlightId}
             activeAnnotationId={activeAnnotationId}
             pendingRegion={pendingRegion}
@@ -454,6 +514,7 @@ export function WorkbenchCenterPane({
       />
 
       <div
+        ref={transSlotRef}
         aria-hidden={isOff}
         inert={isOff}
         style={{ width: transSlotWidth }}
@@ -493,6 +554,9 @@ export function WorkbenchCenterPane({
               loadError={translationLoadError}
               isFullTranslating={isFullTranslating}
               retryingBlockIds={retryingBlockIds}
+              blockErrors={blockErrors}
+              rateLimitNotice={rateLimitNotice}
+              onDismissBlockError={onDismissBlockError}
               activeBlockId={activeTransBlockId}
               syncScroll={syncScroll}
               onToggleSyncScroll={onToggleSyncScroll}

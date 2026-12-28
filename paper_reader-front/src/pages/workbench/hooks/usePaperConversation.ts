@@ -6,6 +6,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
+import { formatClientError } from '../../../api/client';
 import {
   compactThreadApi,
   fetchAnnotationsApi,
@@ -20,6 +21,7 @@ import type {
   AnnotationItem,
   AskStreamRequest,
   ChatMessage,
+  ContextStatus,
   PaperItem,
   PdfHighlightItem,
   PendingRegion,
@@ -76,6 +78,7 @@ export function usePaperConversation({
 }: UsePaperConversationOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [latestRun, setLatestRun] = useState<RunMeta | null>(null);
+  const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [chatFocusTrigger, setChatFocusTrigger] = useState(0);
@@ -92,6 +95,7 @@ export function usePaperConversation({
   const resetConversation = useCallback(() => {
     setMessages([]);
     setLatestRun(null);
+    setContextStatus(null);
   }, []);
 
   const focusChatInput = useCallback(() => {
@@ -109,12 +113,13 @@ export function usePaperConversation({
       setPendingRegion(null);
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
+      setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
       clearCitationHighlight();
       if (data.annotation?.pdf_page) {
         pdfRef.current?.scrollToHighlight(data.annotation.pdf_page, data.annotation.bbox);
       }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '打开文档标签失败');
+      setBannerError(formatClientError(err, '打开文档标签失败'));
     }
   };
 
@@ -129,9 +134,10 @@ export function usePaperConversation({
       setPendingRegion(null);
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
+      setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
       clearCitationHighlight();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '打开全篇会话失败');
+      setBannerError(formatClientError(err, '打开全篇会话失败'));
     }
   };
 
@@ -142,6 +148,7 @@ export function usePaperConversation({
     setPendingRegion(null);
     setMessages([]);
     setLatestRun(null);
+    setContextStatus(null);
     clearCitationHighlight();
   };
 
@@ -151,6 +158,9 @@ export function usePaperConversation({
     setBannerError(null);
     try {
       const res = await compactThreadApi(activeThreadId);
+      if (res.context_status) {
+        setContextStatus(res.context_status);
+      }
       const epochLabel = res.epoch_index ? `（已进入第 ${res.epoch_index} 纪元）` : '';
       setMessages((prev) => [
         ...prev,
@@ -162,21 +172,47 @@ export function usePaperConversation({
         },
       ]);
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '压缩上下文失败');
+      setBannerError(formatClientError(err, '压缩上下文失败'));
     } finally {
       setCompacting(false);
     }
   };
 
   const handleRegionSelected = (region: PendingRegion) => {
-    if (busy) return;
+    if (busy) {
+      setBannerError('当前正在生成回答，请等待本轮结束或点击停止后再框选追问。');
+      return;
+    }
     if (!requireLlmKey('请先配置个人 LLM API Key，即可使用划词问 AI 与框选精读功能。')) {
       return;
     }
     updateRightCollapsed(false);
     setPendingRegion(region);
+    // 已有会话（自由会话或文档标签）时仅挂载临时选区并保留上下文，不清空会话 ID。
+    if (!activeThreadId && !activeAnnotationId) {
+      setActiveAnnotationId(null);
+      setActiveThreadId(null);
+    }
+    clearCitationHighlight();
+    setChatFocusTrigger((v) => v + 1);
+  };
+
+  /** 门禁 4：仅移除当前选区附带的局部裁图，保留 region 纯坐标与文本追问。 */
+  const handleClearPendingRegionCrop = () => {
+    setPendingRegion((prev) => {
+      if (!prev || !prev.crop_focus) return prev;
+      return { ...prev, crop_focus: undefined };
+    });
+  };
+
+  /** 将当前挂载的临时选区转为全新的独立 PDF 选区标签会话。 */
+  const handleConvertRegionToNewAnnotation = () => {
+    if (busy) return;
     setActiveAnnotationId(null);
     setActiveThreadId(null);
+    setMessages([]);
+    setLatestRun(null);
+    setContextStatus(null);
     clearCitationHighlight();
     setChatFocusTrigger((v) => v + 1);
   };
@@ -214,6 +250,8 @@ export function usePaperConversation({
     }
 
     const effectiveRegion = overrideRegion !== undefined ? overrideRegion : pendingRegion;
+    const focusCrop =
+      !overrideRegion && effectiveRegion?.crop_focus ? effectiveRegion.crop_focus : null;
 
     const payload: AskStreamRequest = { question: effectiveQuestion };
     if (hasImages && attachedImages) {
@@ -222,25 +260,48 @@ export function usePaperConversation({
         name: img.name,
       }));
     }
+    if (focusCrop) {
+      payload.region_crops = {
+        focus: {
+          data_url: focusCrop.dataUrl,
+          name: focusCrop.name,
+        },
+      };
+    }
     if (overrideRegion) {
       payload.region = { pdf_page: overrideRegion.pdf_page, bbox: overrideRegion.bbox };
       if (overrideRegion.selected_text) {
         payload.selected_text = overrideRegion.selected_text;
       }
-    } else if (activeThreadId) {
-      payload.thread_id = activeThreadId;
-    } else if (activeAnnotationId) {
-      payload.annotation_id = activeAnnotationId;
-    } else if (effectiveRegion) {
-      payload.region = { pdf_page: effectiveRegion.pdf_page, bbox: effectiveRegion.bbox };
-      if (effectiveRegion.selected_text) {
-        payload.selected_text = effectiveRegion.selected_text;
+    } else {
+      // 续聊与临时选区可同时携带，由后端仅在本轮临时覆盖锚点而不改动原标签。
+      if (activeThreadId) {
+        payload.thread_id = activeThreadId;
+      } else if (activeAnnotationId) {
+        payload.annotation_id = activeAnnotationId;
+      }
+      if (effectiveRegion) {
+        payload.region = { pdf_page: effectiveRegion.pdf_page, bbox: effectiveRegion.bbox };
+        if (effectiveRegion.selected_text) {
+          payload.selected_text = effectiveRegion.selected_text;
+        }
       }
     }
 
     const userMsg: ChatMessage = {
       role: 'user',
       content: effectiveQuestion,
+      region_badge: effectiveRegion
+        ? { pdf_page: effectiveRegion.pdf_page, bbox: effectiveRegion.bbox }
+        : undefined,
+      region_crops: focusCrop
+        ? {
+            focus: {
+              name: focusCrop.name,
+              previewUrl: focusCrop.dataUrl,
+            },
+          }
+        : undefined,
       user_images:
         hasImages && attachedImages
           ? attachedImages.map((img) => ({
@@ -326,21 +387,34 @@ export function usePaperConversation({
       }
       setPendingRegion(null);
       setLatestRun(finalResult);
+      if (finalResult.context_status) {
+        setContextStatus(finalResult.context_status);
+      }
 
       setMessages((prev) => {
         const next = [...prev];
         const lastIdx = next.length - 1;
-        // 收到 done 后用持久化的鉴权 crop URL 回填刚刚发送的用户消息图片，替代临时 base64 预览。
-        if (
-          finalResult.user_images &&
-          finalResult.user_images.length > 0 &&
-          lastIdx >= 1 &&
-          next[lastIdx - 1].role === 'user'
-        ) {
-          next[lastIdx - 1] = {
-            ...next[lastIdx - 1],
-            user_images: finalResult.user_images,
-          };
+        // 收到 done 后用持久化的鉴权 crop URL 回填刚刚发送的用户贴图与局部裁图，替代临时 base64 预览。
+        if (lastIdx >= 1 && next[lastIdx - 1].role === 'user') {
+          const prevUser = next[lastIdx - 1];
+          const hasPersistedUserImgs =
+            Boolean(finalResult.user_images && finalResult.user_images.length > 0);
+          const hasPersistedCrops =
+            Boolean(
+              finalResult.region_crops &&
+                (finalResult.region_crops.focus || finalResult.region_crops.context)
+            );
+          if (hasPersistedUserImgs || hasPersistedCrops) {
+            next[lastIdx - 1] = {
+              ...prevUser,
+              user_images: hasPersistedUserImgs
+                ? finalResult.user_images
+                : prevUser.user_images,
+              region_crops: hasPersistedCrops
+                ? finalResult.region_crops
+                : prevUser.region_crops,
+            };
+          }
         }
         if (lastIdx >= 0 && next[lastIdx].role === 'assistant') {
           next[lastIdx] = {
@@ -374,7 +448,7 @@ export function usePaperConversation({
       const aborted = abortController.signal.aborted;
       const errText = aborted
         ? accumulatedContent || '已停止本次生成。'
-        : `请求失败：${err instanceof Error ? err.message : '未知错误'}`;
+        : `请求失败：${formatClientError(err, '未知错误')}`;
 
       setMessages((prev) => {
         const next = [...prev];
@@ -419,6 +493,7 @@ export function usePaperConversation({
     setPendingRegion(region);
     setMessages([]);
     setLatestRun(null);
+    setContextStatus(null);
     clearCitationHighlight();
     void sendQuestionInternal(
       '请将我选中的这段内容准确翻译为中文，保留专业术语',
@@ -429,6 +504,7 @@ export function usePaperConversation({
   return {
     messages,
     latestRun,
+    contextStatus,
     busy,
     compacting,
     chatFocusTrigger,
@@ -440,6 +516,8 @@ export function usePaperConversation({
     handleNewThread,
     handleCompactThread,
     handleRegionSelected,
+    handleClearPendingRegionCrop,
+    handleConvertRegionToNewAnnotation,
     handleAskHighlight,
     sendQuestionInternal,
     handleStopStreaming,

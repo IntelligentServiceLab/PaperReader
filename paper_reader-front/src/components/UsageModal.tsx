@@ -48,6 +48,16 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
       ? Math.round((data.prompt_tokens / data.total_tokens) * 100)
       : 0;
   const cachePct = data ? Math.min(100, Math.max(0, data.avg_cache_hit_rate)) : 0;
+  const routeLabels: Record<string, string> = {
+    paper_qa: '论文问答',
+    paper_translate: '全文/划词翻译',
+    thread_compact: '上下文压缩',
+    visual_direct: '图片直答',
+    chitchat: '闲聊',
+    clarify: '澄清',
+    other: '其他',
+  };
+  const byRoute = data?.by_route ?? [];
 
   return (
     <div
@@ -55,7 +65,7 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
       onClick={onClose}
     >
       <div
-        className="ios-modal-enter w-full max-w-[460px] max-h-[calc(100dvh-2rem)] flex flex-col bg-white border border-black/10 rounded-[22px] shadow-2xl overflow-hidden"
+        className="ios-modal-enter w-full max-w-[490px] max-h-[calc(100dvh-2rem)] flex flex-col bg-white border border-black/10 rounded-[22px] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[#ECEAE4] flex items-center justify-between shrink-0">
@@ -103,21 +113,28 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
                 <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD]">
                   <div className="flex items-center gap-1.5 text-[11.5px] text-[#57606A]">
                     <Cpu className="w-3.5 h-3.5" />
-                    <span>总调用轮次</span>
+                    <span>总计账记录 / LLM 调用</span>
                   </div>
-                  <div className="mt-1.5 text-[22px] font-semibold font-mono tabular-nums text-[#1F2328]">
+                  <div className="mt-1.5 text-[20px] font-semibold font-mono tabular-nums text-[#1F2328]">
                     {data.total_calls.toLocaleString()}
+                    <span className="ml-1.5 text-[12px] font-normal text-[#8C959F]">
+                      / {(data.total_llm_calls ?? 0).toLocaleString()} 次
+                    </span>
                   </div>
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD]">
                   <div className="flex items-center gap-1.5 text-[11.5px] text-[#57606A]">
                     <Clock className="w-3.5 h-3.5" />
-                    <span>平均响应耗时</span>
+                    <span>平均耗时 · 多模态图片</span>
                   </div>
-                  <div className="mt-1.5 text-[22px] font-semibold font-mono tabular-nums text-[#1F2328]">
+                  <div className="mt-1.5 text-[20px] font-semibold font-mono tabular-nums text-[#1F2328]">
                     {Math.round(data.avg_duration_ms).toLocaleString()}
-                    <span className="ml-1 text-[12px] font-normal text-[#8C959F]">ms</span>
+                    <span className="ml-0.5 text-[11.5px] font-normal text-[#8C959F]">ms</span>
+                    <span className="mx-1.5 text-[12px] font-normal text-[#CBD5E1]">·</span>
+                    <span className="text-[15px] font-medium text-[#57606A]">
+                      {(data.total_sent_images ?? 0).toLocaleString()} 图
+                    </span>
                   </div>
                 </div>
               </div>
@@ -176,6 +193,43 @@ export function UsageModal({ open, onClose }: UsageModalProps) {
                   </span>
                 </div>
               </div>
+
+              {/* Per-route breakdown */}
+              {byRoute.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-[#FAF9F6] border border-[#E6E4DD] space-y-2">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <span className="text-[#57534E] font-medium">分场景用量明细</span>
+                    <span className="text-[11px] text-[#8C959F]">问答 · 翻译 · 压缩</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {byRoute.map((item) => {
+                      const share =
+                        data.total_tokens > 0
+                          ? Math.round((item.total_tokens / data.total_tokens) * 100)
+                          : 0;
+                      return (
+                        <div
+                          key={item.route}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-[#ECEAE4] text-[11.5px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[#1F2328]">
+                              {routeLabels[item.route] ?? item.route}
+                            </span>
+                            <span className="ml-1.5 text-[10.5px] font-mono text-[#8C959F]">
+                              {item.calls} 次
+                            </span>
+                          </div>
+                          <div className="font-mono tabular-nums text-[#57534E] shrink-0">
+                            {item.total_tokens.toLocaleString()}
+                            <span className="ml-1 text-[10.5px] text-[#8C959F]">({share}%)</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           ) : null}
         </div>

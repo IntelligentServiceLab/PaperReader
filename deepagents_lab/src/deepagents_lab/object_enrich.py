@@ -6,7 +6,6 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
-import mimetypes
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +16,7 @@ from dotenv import dotenv_values
 from openai import APIError, APIStatusError, OpenAI
 
 from .llm_compat import create_chat_completion_compat, is_vision_unsupported_error
+from .llm_errors import LlmFinishReasonError, extract_first_choice, log_llm_error
 from .mineru import MinerUDocument
 from .object_extract import VisualKind, iter_objects
 
@@ -89,15 +89,34 @@ def _collect_context_windows(document: MinerUDocument, window: int = 2) -> dict[
     return windows
 
 
+def detect_image_mime(raw: bytes) -> str:
+    """根据图片文件头魔数识别真实 MIME 类型（单一真相源，不依赖操作系统注册表或扩展名）。
+
+    参数：
+        raw：图片的原始二进制字节内容。
+
+    返回：
+        `"image/png"`、`"image/jpeg"` 或 `"image/webp"`；无法识别时抛出 `ValueError`。
+    """
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("不支持或已损坏的图片格式：无法从文件头魔数识别为 PNG/JPEG/WebP。")
+
+
 def _encode_image_data_url(image_path: Path) -> str:
-    """把本地裁图编码为 data URL，仅用于发给配置的视觉模型。
+    """把本地裁图按真实魔数 MIME 编码为 data URL，仅用于发给配置的视觉模型。
 
     参数：
         image_path：已确认存在的本地裁图文件路径。
     """
-    mime, _ = mimetypes.guess_type(image_path.name)
-    encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
-    return f"data:{mime or 'image/jpeg'};base64,{encoded}"
+    raw = image_path.read_bytes()
+    mime = detect_image_mime(raw)
+    encoded = base64.b64encode(raw).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
 
 
 def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
@@ -154,14 +173,14 @@ def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:
             thinking_supported=thinking_supported,
             max_tokens_supported=max_tokens_supported,
         )
-        choice = response.choices[0]
-        text = (choice.message.content or "").strip()
-        if choice.finish_reason == "length" and text:
+        raw_text, finish_reason = extract_first_choice(response)
+        text = raw_text.strip()
+        if finish_reason == "length" and text:
             return text
-        if choice.finish_reason != "stop":
-            raise RuntimeError(f"视觉增强未正常结束：{choice.finish_reason}")
+        if finish_reason != "stop":
+            raise LlmFinishReasonError(finish_reason)
         if not text:
-            raise RuntimeError("视觉增强返回了空描述。")
+            raise LlmFinishReasonError(empty=True)
         return text
 
     return summarize
@@ -460,6 +479,7 @@ def enrich_objects(
         with state_lock:
             skipped += 1
             if exc is not None:
+                log_llm_error(exc, stage="enrich")
                 is_fatal, reason_code = _classify_enrich_error(exc)
                 if is_fatal:
                     aborted = True

@@ -25,6 +25,10 @@ from .llm_runtime import (
     _TOKEN_EMITTER,
     _invoke_guarded_caller,
 )
+from .model_limits import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    compute_compact_threshold,
+)
 from .prompts import (
     _COMPACT_SYSTEM_PROMPT,
     _PAPER_QA_SYSTEM_PROMPT,
@@ -32,9 +36,10 @@ from .prompts import (
 )
 from .spatial import build_citation_targets
 
-_EPOCH_MAX_TURNS = 5
-_EPOCH_MAX_IMAGES = 4
-_EPOCH_MAX_PROMPT_TOKENS = 18_000
+# 取消按轮次强制压缩（避免短对话无谓失效 KV 前缀缓存）；
+# 改为仅按模型真实上下文窗口 85% 软水位线 + 多模态累计图片安全上限触发压缩。
+_EPOCH_MAX_IMAGES = 12
+_EPOCH_MAX_PROMPT_TOKENS = compute_compact_threshold(DEFAULT_CONTEXT_WINDOW_TOKENS)
 _PARENT_PLACEHOLDER_RE = re.compile(r"\[…已见\s*\[E\d+\]\s*原文…\]")
 
 
@@ -288,24 +293,22 @@ def _should_compact_epoch(
     epoch_state: dict[str, Any],
     *,
     incoming_new_images: int = 0,
-    max_turns: int = _EPOCH_MAX_TURNS,
     max_images: int = _EPOCH_MAX_IMAGES,
     max_prompt_tokens: int = _EPOCH_MAX_PROMPT_TOKENS,
 ) -> bool:
-    """判断当前会话纪元是否达到自动压缩水位线（轮数、累计图片数或上轮输入 Token 上限）。
+    """判断当前会话纪元是否达到自动压缩水位线（输入 Token 软水位或累计图片安全上限）。
+
+    说明：已移除按对话轮次强制压缩的限制，防止短对话频繁重置 KV 前缀缓存。
 
     参数：
         epoch_state：当前纪元状态字典。
-        incoming_new_images：本轮即将新增发送的官方裁图数量。
-        max_turns：单纪元最大连续追问轮数，默认 `_EPOCH_MAX_TURNS`。
-        max_images：单纪元累计最大裁图数，默认 `_EPOCH_MAX_IMAGES`。
-        max_prompt_tokens：单纪元上一轮最大 `prompt_tokens` 水位线，默认 `_EPOCH_MAX_PROMPT_TOKENS`。
+        incoming_new_images：本轮即将新增发送的裁图/贴图数量。
+        max_images：单纪元累计最大图片数，默认 `_EPOCH_MAX_IMAGES`。
+        max_prompt_tokens：单纪元上一轮最大 `prompt_tokens` 软水位线，默认按 128k 的 85% 计算。
     """
     turns = int(epoch_state.get("turns") or 0)
     if turns <= 0:
         return False
-    if turns >= max_turns:
-        return True
     if int(epoch_state.get("last_prompt_tokens") or 0) >= max_prompt_tokens:
         return True
     existing_images = int(epoch_state.get("image_count") or 0)
@@ -439,6 +442,8 @@ def _build_incremental_context(
     parent_contexts: list[ParentContext],
     inspected_images: list[ContextItem],
     epoch_state: dict[str, Any],
+    *,
+    force_image_ids: set[str] | None = None,
 ) -> tuple[AnswerContext, list[str], dict[str, Any]]:
     """基于当前纪元状态执行跨轮增量去重与单调引用编号，避免重复灌入已有正文与裁图。
 
@@ -447,6 +452,8 @@ def _build_incremental_context(
         parent_contexts：本轮累计去重后的父块上下文列表。
         inspected_images：本轮通过 `inspect_visual` 批准查看的对象记录列表。
         epoch_state：当前会话活跃的纪元状态字典（该字典会落盘为 JSON，故保持纯字典）。
+        force_image_ids：可选强制重发裁图的对象 ID 集合（如用户本轮携带新选区追问已看过的图表时，
+            仅在末尾追加新图以保留前序 KV 缓存，同时确保模型本轮能重新看到目标图像）。
 
     返回：
         三元组 `(delta_context, reused_citation_ids, updated_meta)`，其中 `delta_context`
@@ -455,6 +462,7 @@ def _build_incremental_context(
     seen_evidence: dict[str, str] = dict(epoch_state.get("seen_evidence") or {})
     seen_related: dict[str, str] = dict(epoch_state.get("seen_related") or {})
     seen_image_ids: set[str] = set(epoch_state.get("seen_image_ids") or [])
+    forced_ids: set[str] = set(force_image_ids or ())
     next_e = int(epoch_state.get("next_e_index") or 1)
     next_r = int(epoch_state.get("next_r_index") or 1)
 
@@ -480,9 +488,10 @@ def _build_incremental_context(
 
         if key in seen_evidence:
             existing_cid = seen_evidence[key]
-            # 若该视觉对象上轮仅以文本出现、本轮首次批准看图，则以原编号补充发送官方裁图。
+            # 若该视觉对象上轮仅以文本出现、本轮首次批准看图，或本轮被用户新选区强制要求重看，则以原编号补充发送裁图。
             approved = approved_by_id.get(oid) if (is_visual and oid) else None
-            if approved and approved.image_path and oid not in seen_image_ids:
+            should_reattach = bool(oid and oid in forced_ids)
+            if approved and approved.image_path and (oid not in seen_image_ids or should_reattach):
                 delta_evidence.append(
                     replace(item, citation_id=existing_cid, image=ImageRef(path=approved.image_path))
                 )
@@ -498,7 +507,8 @@ def _build_incremental_context(
         item = replace(item, citation_id=cid)
         if is_visual and oid:
             approved = approved_by_id.get(oid)
-            if approved and approved.image_path and oid not in seen_image_ids:
+            should_reattach = oid in forced_ids
+            if approved and approved.image_path and (oid not in seen_image_ids or should_reattach):
                 item = replace(item, image=ImageRef(path=approved.image_path))
         delta_evidence.append(item)
 
@@ -520,7 +530,8 @@ def _build_incremental_context(
             if oid and oid in seen_related:
                 existing_rcid = seen_related[oid]
                 approved = approved_by_id.get(oid)
-                if approved and approved.image_path and oid not in seen_image_ids:
+                should_reattach = oid in forced_ids
+                if approved and approved.image_path and (oid not in seen_image_ids or should_reattach):
                     rel_out.append(
                         replace(
                             obj,
@@ -540,7 +551,8 @@ def _build_incremental_context(
                 seen_related[oid] = rcid
                 present_object_ids.add(oid)
                 approved = approved_by_id.get(oid)
-                if approved and approved.image_path and oid not in seen_image_ids:
+                should_reattach = oid in forced_ids
+                if approved and approved.image_path and (oid not in seen_image_ids or should_reattach):
                     obj = replace(obj, image=ImageRef(path=approved.image_path))
             rel_out.append(obj)
         delta_parents.append(replace(raw_parent, related_objects=rel_out))
@@ -551,9 +563,10 @@ def _build_incremental_context(
             continue
         present_object_ids.add(oid)
         key = f"obj:{oid}"
+        should_reattach = oid in forced_ids
         if key in seen_evidence:
             existing_cid = seen_evidence[key]
-            if oid not in seen_image_ids and rec.image_path:
+            if (oid not in seen_image_ids or should_reattach) and rec.image_path:
                 delta_evidence.append(
                     replace(
                         rec,
@@ -570,7 +583,11 @@ def _build_incremental_context(
         cid = f"E{next_e}"
         next_e += 1
         seen_evidence[key] = cid
-        image = ImageRef(path=rec.image_path) if rec.image_path and oid not in seen_image_ids else None
+        image = (
+            ImageRef(path=rec.image_path)
+            if rec.image_path and (oid not in seen_image_ids or should_reattach)
+            else None
+        )
         delta_evidence.append(replace(rec, child_id=oid, citation_id=cid, image=image))
 
     delta_context = AnswerContext(evidence=delta_evidence, parent_contexts=delta_parents)
@@ -774,6 +791,7 @@ def _build_paper_qa_messages(
     include_history: bool = True,
     prior_epoch_messages: list[dict[str, Any]] | None = None,
     user_images: list[dict[str, Any]] | None = None,
+    region_crops: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[SentImage]]:
     """将多轮上下文、标准化证据、批准裁图和确定性计算结果拼装为前缀缓存友好的多模态消息。
 
@@ -954,6 +972,31 @@ def _build_paper_qa_messages(
         calc_lines = [f"- {item.expression} = {item.result:g}" for item in ok_calcs]
         text_sections.append("=== 确定性计算器复算结果 ===\n" + "\n".join(calc_lines))
 
+    valid_region_crops: list[tuple[str, Path]] = []
+    if isinstance(region_crops, dict):
+        crop_labels = (
+            ("focus", "[当前论文选区高清局部裁图（Focus）]"),
+            ("context", "[当前论文选区在整图中的位置参考（Context）]"),
+        )
+        for key, label in crop_labels:
+            slot = region_crops.get(key)
+            if not isinstance(slot, dict):
+                continue
+            raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+            if not raw_path:
+                continue
+            candidate = Path(raw_path)
+            if candidate.is_file():
+                valid_region_crops.append((label, candidate))
+
+    if valid_region_crops:
+        text_sections.append(
+            "=== 当前论文选区高清裁图 ===\n"
+            "用户本轮已直接在 PDF 中框选目标区域并附带高清局部裁图（见下方 [当前论文选区高清局部裁图（Focus）]）。"
+            "请优先紧扣裁图中的局部模块、文字、连线、公式或数值作答，并结合检索到的论文证据标注对应引用编号 [E*]/[R*]；"
+            "注意区分该选区裁图与用户额外上传的外部截图。"
+        )
+
     valid_user_images: list[tuple[str, Path]] = []
     for idx, item in enumerate(user_images or [], start=1):
         raw_path = ""
@@ -967,7 +1010,7 @@ def _build_paper_qa_messages(
         if candidate.is_file():
             valid_user_images.append((f"[用户上传图片 {idx}]", candidate))
 
-    if valid_user_images and not evidence_lines and not parent_lines and not ok_calcs:
+    if valid_user_images and not valid_region_crops and not evidence_lines and not parent_lines and not ok_calcs:
         text_sections.append(
             "=== 检索结果 ===\n"
             "未在当前论文中检出与本轮问题直接相关的原文片段，请基于用户上传图片客观作答，"
@@ -999,6 +1042,9 @@ def _build_paper_qa_messages(
     user_text = f"{_PAPER_QA_SYSTEM_PROMPT}\n\n" + "\n\n".join(text_sections)
     user_content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
     for label, path in image_parts:
+        user_content.append({"type": "text", "text": label})
+        user_content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}})
+    for label, path in valid_region_crops:
         user_content.append({"type": "text", "text": label})
         user_content.append({"type": "image_url", "image_url": {"url": _encode_image_data_url(path)}})
     for label, path in valid_user_images:

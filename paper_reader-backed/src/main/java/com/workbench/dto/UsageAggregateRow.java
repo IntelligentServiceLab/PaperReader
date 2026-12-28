@@ -14,5 +14,6 @@ public class UsageAggregateRow {
     private Long totalCompletionTokens;
     private Long totalTokens;
     private Long totalCachedTokens;
+    private Long totalSentImages;
     private Double avgDurationMs;
 }

@@ -49,7 +49,7 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
 }
 
 /**
- * 校验并压缩单张图片（长边 ≤ 1280px，WebP/JPEG 质量 0.82；若超 2MB 自动降质重试）。
+ * 校验并压缩单张图片（长边 ≤ 1280px，统一导出高质量 JPEG 以兼容所有 BYOK 视觉网关；超 2MB 自动降质重试）。
  */
 export async function compressImageFile(file: File, fallbackIndex = 1): Promise<PendingChatImage> {
   const mime = (file.type || '').toLowerCase();
@@ -91,10 +91,12 @@ export async function compressImageFile(file: File, fallbackIndex = 1): Promise<
     if (!ctx) {
       throw new Error('当前浏览器不支持图片压缩。');
     }
+    // 导出 JPEG 前先铺白底，防止带透明通道的 PNG 截图转为黑底。
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(drawSource, 0, 0, targetWidth, targetHeight);
 
-    const preferredMime = mime === 'image/png' ? 'image/webp' : mime;
-    let dataUrl = canvasToDataUrl(canvas, preferredMime, 0.82);
+    let dataUrl = canvasToDataUrl(canvas, 'image/jpeg', 0.88);
     let sizeBytes = estimateDataUrlBytes(dataUrl);
 
     if (sizeBytes > MAX_IMAGE_BYTES) {
@@ -105,9 +107,8 @@ export async function compressImageFile(file: File, fallbackIndex = 1): Promise<
       throw new Error('压缩后图片仍超过 2MB，请裁剪后再上传。');
     }
 
-    const ext = dataUrl.startsWith('data:image/webp;') ? 'webp' : 'jpg';
     const rawName = (file.name || '').trim();
-    const safeName = rawName || `screenshot-${fallbackIndex}.${ext}`;
+    const safeName = rawName || `screenshot-${fallbackIndex}.jpg`;
     const id = `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     return {

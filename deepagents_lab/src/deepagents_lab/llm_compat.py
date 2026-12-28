@@ -99,15 +99,12 @@ def create_chat_completion_compat(
             ):
                 think_flag["value"] = False
                 continue
-            # 未明确点名时按保守顺序逐轮关闭 1 项，最多重试 3 次避免死循环
+            # 明确的模型不存在等非参数类 400 直接抛出，避免多余重试
+            if any(kw in err_text for kw in ("does not exist", "model_not_found", "invalid model")):
+                raise
+            # 兼容上游未明确点名时对 extra_body 的拒收，仅保守剥离一次 extra_body
             if "extra_body" in call_kwargs:
                 think_flag["value"] = False
-                continue
-            if "max_tokens" in call_kwargs:
-                max_tokens_flag["value"] = False
-                continue
-            if "temperature" in call_kwargs:
-                temp_flag["value"] = False
                 continue
             raise
     raise RuntimeError("参数降级重试次数耗尽。")

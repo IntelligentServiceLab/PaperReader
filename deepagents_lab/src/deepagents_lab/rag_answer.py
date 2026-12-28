@@ -8,6 +8,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from .answer_schema import (
     SentImage,
 )
 from .llm_compat import create_chat_completion_compat
+from .llm_errors import LlmFinishReasonError, extract_first_choice, validate_stream_response
 from .mineru import MinerUDocument
 from .object_enrich import _encode_image_data_url, _resolve_vlm_config, load_enrichment_cache
 from .parent_chlid import build_parent_child
@@ -204,6 +206,7 @@ def make_vlm_answerer(
     on_usage: Callable[[Any], None] | None = None,
     on_token_getter: Callable[[], Callable[[str], None] | None] | None = None,
     thinking_getter: Callable[[], bool | None] | None = None,
+    on_stream_timing: Callable[[int, int], None] | None = None,
 ) -> AnswerCaller:
     """构造调用 OpenAI 兼容多模态聊天接口的回答器，支持按需流式输出 token 与按需思考模式。
 
@@ -244,15 +247,19 @@ def make_vlm_answerer(
         on_token = on_token_getter() if on_token_getter is not None else None
         enable_thinking = thinking_getter() if thinking_getter is not None else None
         if on_token is not None:
-            stream = _create_completion(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "temperature": 0.1,
-                    "stream": True,
-                    "stream_options": {"include_usage": True},
-                },
-                enable_thinking,
+            stream_started_at = time.perf_counter()
+            first_token_at: float | None = None
+            stream = validate_stream_response(
+                _create_completion(
+                    {
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.1,
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    },
+                    enable_thinking,
+                )
             )
             parts: list[str] = []
             finish_reason: str | None = None
@@ -265,15 +272,22 @@ def make_vlm_answerer(
                 delta = getattr(choices[0], "delta", None)
                 piece = getattr(delta, "content", None) if delta is not None else None
                 if piece:
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
                     parts.append(piece)
                     on_token(piece)
                 if getattr(choices[0], "finish_reason", None):
                     finish_reason = choices[0].finish_reason
+            if on_stream_timing is not None and first_token_at is not None:
+                stream_ended_at = time.perf_counter()
+                ttft_ms = int(round((first_token_at - stream_started_at) * 1000))
+                gen_ms = int(round((stream_ended_at - first_token_at) * 1000))
+                on_stream_timing(max(0, ttft_ms), max(0, gen_ms))
             if finish_reason not in (None, "stop"):
-                raise RuntimeError(f"模型回答未正常结束：{finish_reason}")
+                raise LlmFinishReasonError(finish_reason)
             text = "".join(parts).strip()
             if not text:
-                raise RuntimeError("模型返回了空回答。")
+                raise LlmFinishReasonError(empty=True)
             return text
 
         response = _create_completion(
@@ -286,12 +300,12 @@ def make_vlm_answerer(
         )
         if on_usage is not None:
             on_usage(response)
-        choice = response.choices[0]
-        if choice.finish_reason != "stop":
-            raise RuntimeError(f"模型回答未正常结束：{choice.finish_reason}")
-        text = (choice.message.content or "").strip()
+        raw_text, finish_reason = extract_first_choice(response)
+        if finish_reason != "stop":
+            raise LlmFinishReasonError(finish_reason)
+        text = raw_text.strip()
         if not text:
-            raise RuntimeError("模型返回了空回答。")
+            raise LlmFinishReasonError(empty=True)
         return text
 
     return call

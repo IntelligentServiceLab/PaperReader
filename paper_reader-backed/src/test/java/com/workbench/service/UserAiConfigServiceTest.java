@@ -71,6 +71,7 @@ class UserAiConfigServiceTest {
     private ObjectMapper objectMapper;
     private AtomicReference<ClientResponse> nextProbeResponse;
     private AtomicReference<ClientRequest> capturedProbeRequest;
+    private AtomicReference<ClientRequest> capturedModelsRequest;
     private List<String> capturedProbeBodies;
     private UserAiConfigService service;
 
@@ -85,12 +86,17 @@ class UserAiConfigServiceTest {
         objectMapper = new ObjectMapper();
         nextProbeResponse = new AtomicReference<>();
         capturedProbeRequest = new AtomicReference<>();
+        capturedModelsRequest = new AtomicReference<>();
         capturedProbeBodies = new ArrayList<>();
 
         ExchangeStrategies strategies = ExchangeStrategies.withDefaults();
         ExchangeFunction exchangeFunction = request -> {
-            capturedProbeRequest.set(request);
-            capturedProbeBodies.add(extractRequestBody(request, strategies));
+            if ("POST".equalsIgnoreCase(request.method().name())) {
+                capturedProbeRequest.set(request);
+                capturedProbeBodies.add(extractRequestBody(request, strategies));
+            } else {
+                capturedModelsRequest.set(request);
+            }
             return Mono.just(nextProbeResponse.get());
         };
         WebClient probeClient = WebClient.builder().exchangeFunction(exchangeFunction).build();
@@ -235,6 +241,8 @@ class UserAiConfigServiceTest {
         TestAiConfigResp okResp = service.testConfig(10L, new TestAiConfigRequest());
         assertTrue(okResp.isOk());
         assertEquals("gpt-4o-mini", okResp.getModel());
+        assertEquals(Integer.valueOf(128_000), okResp.getContextWindowTokens());
+        assertEquals("registry", okResp.getContextWindowSource());
         assertNotNull(capturedProbeRequest.get());
         assertEquals("https://api.openai.com/v1/chat/completions", capturedProbeRequest.get().url().toString());
         assertEquals("Bearer sk-live-test-1234",
@@ -281,12 +289,17 @@ class UserAiConfigServiceTest {
                         .body("{\"error\":{\"message\":\"max_tokens unsupported\"}}").build(),
                 ClientResponse.create(HttpStatus.OK)
                         .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                        .body("{\"id\":\"ok\"}").build()
+                        .body("{\"id\":\"ok\"}").build(),
+                ClientResponse.create(HttpStatus.OK)
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .body("{\"data\":[{\"id\":\"claude-sonnet-4\",\"context_length\":200000}]}").build()
         ));
         List<String> downgradeBodies = new ArrayList<>();
         ExchangeStrategies strategies = ExchangeStrategies.withDefaults();
         WebClient downgradeClient = WebClient.builder().exchangeFunction(req -> {
-            downgradeBodies.add(extractRequestBody(req, strategies));
+            if ("POST".equalsIgnoreCase(req.method().name())) {
+                downgradeBodies.add(extractRequestBody(req, strategies));
+            }
             return Mono.just(scripted.remove(0));
         }).build();
         UserAiConfigService downgradeService = new UserAiConfigService(
@@ -294,6 +307,8 @@ class UserAiConfigServiceTest {
 
         TestAiConfigResp resp = downgradeService.testConfig(10L, new TestAiConfigRequest());
         assertTrue(resp.isOk());
+        assertEquals(Integer.valueOf(200_000), resp.getContextWindowTokens());
+        assertEquals("api", resp.getContextWindowSource());
         assertEquals(3, downgradeBodies.size());
         JsonNode first = objectMapper.readTree(downgradeBodies.get(0));
         JsonNode second = objectMapper.readTree(downgradeBodies.get(1));
@@ -397,10 +412,10 @@ class UserAiConfigServiceTest {
                 .build());
 
         AiModelsResp resp = service.listModels(10L, null);
-        assertEquals(HttpMethod.GET, capturedProbeRequest.get().method());
-        assertEquals("https://api.example.com/v1/models", capturedProbeRequest.get().url().toString());
+        assertEquals(HttpMethod.GET, capturedModelsRequest.get().method());
+        assertEquals("https://api.example.com/v1/models", capturedModelsRequest.get().url().toString());
         assertEquals("Bearer sk-saved-models-8888",
-                capturedProbeRequest.get().headers().getFirst(HttpHeaders.AUTHORIZATION));
+                capturedModelsRequest.get().headers().getFirst(HttpHeaders.AUTHORIZATION));
         assertEquals(Arrays.asList(
                 "claude-vision-test",
                 "gemini-2.0-flash",
@@ -424,9 +439,9 @@ class UserAiConfigServiceTest {
         overrideReq.setBaseUrl("http://localhost:11434/v1/");
         overrideReq.setApiKey("sk-local-ollama");
         AiModelsResp fallbackResp = service.listModels(10L, overrideReq);
-        assertEquals("http://localhost:11434/v1/models", capturedProbeRequest.get().url().toString());
+        assertEquals("http://localhost:11434/v1/models", capturedModelsRequest.get().url().toString());
         assertEquals("Bearer sk-local-ollama",
-                capturedProbeRequest.get().headers().getFirst(HttpHeaders.AUTHORIZATION));
+                capturedModelsRequest.get().headers().getFirst(HttpHeaders.AUTHORIZATION));
         assertEquals(Arrays.asList("qwen2.5-vl-7b", "llama3.1"), fallbackResp.getModels());
         assertEquals(2, fallbackResp.getCount());
     }

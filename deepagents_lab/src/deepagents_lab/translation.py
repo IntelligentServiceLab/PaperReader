@@ -10,6 +10,8 @@ import heapq
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+import queue
+import random
 import re
 import sqlite3
 import threading
@@ -19,6 +21,7 @@ from typing import Any
 from openai import OpenAI
 
 from .llm_compat import create_chat_completion_compat
+from .llm_errors import NormalizedLlmError, classify_llm_error, extract_first_choice_content, log_llm_error
 from .mineru import MinerUDocument
 
 # ---------------------------------------------------------------------------
@@ -1402,19 +1405,124 @@ def _extract_usage_dict(response: Any) -> dict[str, int]:
     }
 
 
+def _sleep_interruptible(
+    seconds: float,
+    cancel_event: threading.Event | None = None,
+    *,
+    slice_sec: float = 0.2,
+) -> bool:
+    """按小时间片执行可中断等待；返回 False 表示等待途中收到取消信号。"""
+    remaining = max(0.0, float(seconds))
+    if remaining <= 0:
+        return not (cancel_event is not None and cancel_event.is_set())
+    if cancel_event is None:
+        time.sleep(remaining)
+        return True
+    while remaining > 0:
+        if cancel_event.is_set():
+            return False
+        step = min(slice_sec, remaining)
+        time.sleep(step)
+        remaining -= step
+    return not cancel_event.is_set()
+
+
+class TranslationRateLimiter:
+    """单篇论文翻译任务级共享限流状态控制器。
+
+    维护跨工作线程共享的 `cooldown_until`、自适应并发数 `effective_workers`
+    与页间节流间隔，遇 429 立即冷却降并发，连续 3 页无 429 或新开全篇任务时自动恢复。
+    """
+
+    def __init__(self, max_workers: int = _MAX_WORKERS) -> None:
+        self.max_workers = max(1, int(max_workers))
+        self._lock = threading.Lock()
+        self.cooldown_until: float = 0.0
+        self.effective_workers: int = self.max_workers
+        self.inter_page_delay_sec: float = 0.0
+        self.clean_pages_streak: int = 0
+        self._rate_limit_epoch: int = 0
+        self._backoff_listeners: list[Callable[[float, int, NormalizedLlmError], None]] = []
+
+    def reset_for_new_full_run(self) -> None:
+        """新发起全篇翻译（P1）时重置自适应并发数与页间节流，避免永久锁死在单并发。"""
+        with self._lock:
+            self.effective_workers = self.max_workers
+            self.inter_page_delay_sec = 0.0
+            self.clean_pages_streak = 0
+
+    def add_backoff_listener(
+        self,
+        listener: Callable[[float, int, NormalizedLlmError], None],
+    ) -> None:
+        """注册退避事件监听器，供调度器把退避等待实时推送到 SSE 流。"""
+        with self._lock:
+            self._backoff_listeners.append(listener)
+
+    def remove_backoff_listener(
+        self,
+        listener: Callable[[float, int, NormalizedLlmError], None],
+    ) -> None:
+        """注销退避事件监听器。"""
+        with self._lock:
+            self._backoff_listeners = [cb for cb in self._backoff_listeners if cb is not listener]
+
+    def get_rate_limit_epoch(self) -> int:
+        """返回累计触发 429 退避的次数，用于判定单页执行期是否出现限流。"""
+        with self._lock:
+            return self._rate_limit_epoch
+
+    def on_rate_limited(
+        self,
+        wait_sec: float,
+        attempt: int = 1,
+        err: NormalizedLlmError | None = None,
+    ) -> None:
+        """记录 429 限流事件：延长共享冷却、立即降为单并发并启用 1.0–1.5s 页间节流。"""
+        listeners: list[Callable[[float, int, NormalizedLlmError], None]] = []
+        with self._lock:
+            now_mono = time.monotonic()
+            self.cooldown_until = max(self.cooldown_until, now_mono + max(0.0, float(wait_sec)))
+            self.effective_workers = 1
+            self.inter_page_delay_sec = random.uniform(1.0, 1.5)
+            self.clean_pages_streak = 0
+            self._rate_limit_epoch += 1
+            listeners = list(self._backoff_listeners)
+        if err is not None:
+            for listener in listeners:
+                try:
+                    listener(wait_sec, attempt, err)
+                except Exception:
+                    pass
+
+    def on_page_clean(self) -> None:
+        """单页零 429 完成时推进健康计数；连续 3 页无 429 自动恢复 1 路并发。"""
+        with self._lock:
+            if self.effective_workers >= self.max_workers and self.inter_page_delay_sec <= 0.0:
+                return
+            self.clean_pages_streak += 1
+            if self.clean_pages_streak >= 3:
+                self.clean_pages_streak = 0
+                self.effective_workers = min(self.max_workers, self.effective_workers + 1)
+                if self.effective_workers >= self.max_workers:
+                    self.inter_page_delay_sec = 0.0
+
+    def remaining_cooldown(self) -> float:
+        """返回当前剩余的共享冷却秒数。"""
+        with self._lock:
+            return max(0.0, self.cooldown_until - time.monotonic())
+
+    def wait_cooldown(self, cancel_event: threading.Event | None = None) -> bool:
+        """等待共享冷却窗口结束（按 0.2s 切片，支持取消秒级退出）。"""
+        rem = self.remaining_cooldown()
+        if rem <= 0:
+            return not (cancel_event is not None and cancel_event.is_set())
+        return _sleep_interruptible(rem, cancel_event)
+
+
 def _is_retryable_llm_error(exc: Exception) -> bool:
     """判断翻译 LLM 调用异常是否属于可安全重试的瞬时网络/限流/服务端错误。"""
-    if isinstance(exc, (TimeoutError, ConnectionError)):
-        return True
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int):
-        return status_code in _RETRYABLE_HTTP_STATUS_CODES
-    return type(exc).__name__ in (
-        "APIConnectionError",
-        "APITimeoutError",
-        "RateLimitError",
-        "InternalServerError",
-    )
+    return classify_llm_error(exc).retryable
 
 
 def make_compat_translation_llm(
@@ -1423,21 +1531,37 @@ def make_compat_translation_llm(
     *,
     empty_retries: int = 1,
     network_retries: int = 2,
-    backoff_delays: tuple[float, ...] = (1.0, 3.0),
+    backoff_delays: tuple[float, ...] = (1.0, 2.5),
+    rate_limit_retries: int = 4,
+    rate_limit_delays: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0),
+    max_retry_after_sec: float = 60.0,
+    rate_limiter: TranslationRateLimiter | None = None,
+    on_backoff: Callable[[float, int, NormalizedLlmError], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> TranslationLLM:
     """构造基于 `create_chat_completion_compat` 的翻译专用 LLM 调用器（关闭 thinking）。
+
+    集成统一响应校验、不可重试错误 0 重试早停、429 差异化长退避（尊重 `Retry-After` 与 `>60s` 早停）
+    以及任务级共享冷却窗口。
 
     参数：
         client：OpenAI 兼容客户端实例。
         model：目标模型 ID。
-        empty_retries：模型返回空文本或空 choices 时的自动重试次数，默认 1。
-        network_retries：瞬时网络抖动（APIConnectionError/超时/429/5xx）的指数退避重试次数，默认 2。
-        backoff_delays：每次网络重试前的等待秒数序列，默认 `(1.0, 3.0)`。
+        empty_retries：模型返回合法空 content 时的自动重试次数，默认 1。
+        network_retries：5xx/超时/断连等瞬态错误的退避重试次数，默认 2。
+        backoff_delays：瞬态错误每次重试前的等待秒数序列，默认 `(1.0, 2.5)`。
+        rate_limit_retries：429 限流（非配额耗尽）的最大重试次数，默认 4。
+        rate_limit_delays：无 `Retry-After` 响应头时的指数退避基准秒数序列。
+        max_retry_after_sec：上游 `Retry-After` 超过该阈值时立即早停抛出，默认 `60.0`。
+        rate_limiter：可选任务级共享限流状态控制器。
+        on_backoff：可选 429 退避通知回调 `(wait_sec, attempt, normalized_err)`。
+        cancel_event：可选取消事件，退避或冷却等待期间可秒级响应中止。
     """
     temperature_supported = {"value": True}
     thinking_supported = {"value": True}
     max_empty_attempts = 1 + max(0, int(empty_retries))
     max_network_retries = max(0, int(network_retries))
+    max_rl_retries = max(0, int(rate_limit_retries))
 
     def call(messages: list[dict[str, str]]) -> tuple[str, dict[str, Any]]:
         """发起单次翻译或术语表提取请求并返回 `(text, usage)`。参数：messages 为消息列表。"""
@@ -1449,8 +1573,12 @@ def make_compat_translation_llm(
         }
         content = ""
         network_used = 0
+        rate_limit_used = 0
         empty_attempts = 0
         while empty_attempts < max_empty_attempts:
+            if rate_limiter is not None:
+                if not rate_limiter.wait_cooldown(cancel_event):
+                    raise InterruptedError("翻译任务已取消")
             try:
                 response = create_chat_completion_compat(
                     client,
@@ -1461,26 +1589,54 @@ def make_compat_translation_llm(
                     thinking_supported=thinking_supported,
                 )
             except Exception as exc:
-                if network_used < max_network_retries and _is_retryable_llm_error(exc):
+                err = classify_llm_error(exc)
+                if not err.retryable:
+                    raise
+
+                if err.code == "rate_limited":
+                    if (
+                        err.retry_after_sec is not None
+                        and err.retry_after_sec > max_retry_after_sec
+                    ):
+                        raise
+                    if rate_limit_used >= max_rl_retries:
+                        raise
+                    if err.retry_after_sec is not None:
+                        delay = float(err.retry_after_sec)
+                    elif rate_limit_delays:
+                        base = float(
+                            rate_limit_delays[min(rate_limit_used, len(rate_limit_delays) - 1)]
+                        )
+                        delay = base * random.uniform(0.8, 1.2)
+                    else:
+                        delay = 0.0
+                    rate_limit_used += 1
+                    if rate_limiter is not None:
+                        rate_limiter.on_rate_limited(delay, rate_limit_used, err)
+                    if on_backoff is not None:
+                        try:
+                            on_backoff(delay, rate_limit_used, err)
+                        except Exception:
+                            pass
+                    if delay > 0 and not _sleep_interruptible(delay, cancel_event):
+                        raise
+                    continue
+
+                if network_used < max_network_retries:
                     delay = (
                         float(backoff_delays[min(network_used, len(backoff_delays) - 1)])
                         if backoff_delays
                         else 0.0
                     )
                     network_used += 1
-                    if delay > 0:
-                        time.sleep(delay)
+                    if delay > 0 and not _sleep_interruptible(delay, cancel_event):
+                        raise
                     continue
                 raise
 
             empty_attempts += 1
             _merge_usage(usage_acc, _extract_usage_dict(response))
-            choices = getattr(response, "choices", None) or []
-            if choices:
-                msg = getattr(choices[0], "message", None)
-                content = (getattr(msg, "content", None) or "").strip()
-            else:
-                content = ""
+            content = extract_first_choice_content(response)
             if content:
                 return content, usage_acc
         return content, usage_acc
@@ -1789,7 +1945,9 @@ def translate_single_page(
                     )
                     _merge_usage(usage_total, plain_usage)
                     plain_restored = restore_placeholders(plain_reply, placeholders_by_id[bid])
-                except Exception:
+                except Exception as exc:
+                    if not classify_llm_error(exc).retryable:
+                        raise
                     plain_restored = ""
                 if not plain_restored or _is_untranslated_zh(
                     blk["source_text"], plain_restored, target_lang
@@ -1828,13 +1986,27 @@ def retry_single_block(
     blk = store.get_block(target_lang, block_id)
     source = (blk.get("source_text") or "").strip()
     if not source:
-        return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
+        return (
+            {**blk, "error_message": "该块内容为空，无需翻译"},
+            {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0},
+        )
     if blk["block_type"] in ("equation", "ref_text", "code") and not (
         force and blk["block_type"] == "code"
     ):
-        return blk, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
+        reason_msg = (
+            "代码块默认保持原文，请点击强制重译后再试"
+            if blk["block_type"] == "code"
+            else "公式或参考文献块默认保持原文，不进行翻译"
+        )
+        return (
+            {**blk, "error_message": reason_msg},
+            {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0},
+        )
     if blk["block_type"] == "text" and _is_passthrough_metadata(source) and not force:
         updated = store.save_single_block_translation(target_lang, block_id, source, status="skipped")
+        updated["error_message"] = (
+            "该块被识别为作者/机构/元信息，默认保持原文；再次点击重译可强制翻译"
+        )
         return updated, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
 
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
@@ -1901,6 +2073,7 @@ def retry_single_block(
         updated = store.save_single_block_translation(
             target_lang, block_id, "", status="failed"
         )
+        updated["error_message"] = "模型未返回有效中文译文，请重试或更换模型"
         return updated, usage_total
 
     updated = store.save_single_block_translation(target_lang, block_id, restored, status="done")
@@ -1935,6 +2108,7 @@ class TranslationCoordinator:
         self.document = document
         self.target_lang = target_lang
         self.max_workers = max(1, int(max_workers))
+        self.rate_limiter = TranslationRateLimiter(max_workers=self.max_workers)
         self._lock = threading.Lock()
         self._in_flight: dict[int, Future[tuple[list[dict[str, Any]], dict[str, int]]]] = {}
         self._cancel_event = threading.Event()
@@ -1942,6 +2116,16 @@ class TranslationCoordinator:
         self._pending_heap: list[tuple[int, int, int]] = []
         self._seq = 0
         self._active_runs = 0
+
+    @property
+    def cancel_event(self) -> threading.Event:
+        """返回调度器取消事件，供翻译调用器在退避/冷却等待中响应秒级中止。"""
+        return self._cancel_event
+
+    @property
+    def effective_workers(self) -> int:
+        """返回当前自适应并发度上限（遇 429 降为 1，恢复后回到 max_workers）。"""
+        return self.rate_limiter.effective_workers
 
     @property
     def is_running(self) -> bool:
@@ -1968,6 +2152,7 @@ class TranslationCoordinator:
         priority: int = 0,
         model_name: str = "",
         img_url_builder: Callable[[str], str | None] | None = None,
+        on_rate_limit: Callable[[dict[str, Any]], None] | None = None,
     ):
         """以指定优先级（P0=0 按需插队，P1=1 后台全篇）执行分页翻译并逐事件产出 SSE 字典。
 
@@ -1977,22 +2162,67 @@ class TranslationCoordinator:
             priority：调度优先级（0 为最高 P0，1 为 P1）。
             model_name：可选模型名称记录。
             img_url_builder：可选图片 URL 构造函数。
+            on_rate_limit：可选 429 退避等待实时推送回调（用于向 SSE 队列即时写入事件）。
         """
         self.store.ensure_initialized(self.document, self.target_lang)
         self.store.repair_untranslated_blocks(self.target_lang)
         if priority == 1:
             self._cancel_event.clear()
+            self.rate_limiter.reset_for_new_full_run()
 
+        backoff_events_q: queue.Queue[dict[str, Any]] = queue.Queue()
+
+        def _on_backoff(wait_sec: float, attempt: int, _err: NormalizedLlmError) -> None:
+            evt = {
+                "type": "rate_limit_wait",
+                "wait_sec": round(float(wait_sec), 1),
+                "attempt": int(attempt),
+                "detail": (
+                    f"触发接口限流，正在退避重试中（约 {max(1, int(round(wait_sec)))} 秒后继续）…"
+                    if wait_sec >= 0.5
+                    else "触发接口限流，正在准备重试…"
+                ),
+            }
+            if on_rate_limit is not None:
+                try:
+                    on_rate_limit(evt)
+                except Exception:
+                    pass
+            else:
+                backoff_events_q.put(evt)
+
+        def _drain_backoff_events():
+            while True:
+                try:
+                    yield backoff_events_q.get_nowait()
+                except queue.Empty:
+                    break
+
+        self.rate_limiter.add_backoff_listener(_on_backoff)
         with self._lock:
             self._active_runs += 1
         try:
-            glossary, _ = ensure_glossary(
-                self.store,
-                self.document,
-                self.target_lang,
-                llm_caller,
-                model_name=model_name,
-            )
+            try:
+                glossary, _ = ensure_glossary(
+                    self.store,
+                    self.document,
+                    self.target_lang,
+                    llm_caller,
+                    model_name=model_name,
+                )
+            except Exception as exc:
+                yield from _drain_backoff_events()
+                err = log_llm_error(exc, stage="translation_glossary", model=model_name or None)
+                yield {
+                    "type": "error",
+                    "detail": err.format_user_detail(),
+                    "message": err.user_message,
+                    "raw_detail": err.raw_detail,
+                    "error_code": err.code,
+                }
+                return
+
+            yield from _drain_backoff_events()
             yield {"type": "glossary", "glossary": glossary}
 
             target_pages: list[int] = []
@@ -2014,17 +2244,29 @@ class TranslationCoordinator:
 
             # 对当前请求的目标页按优先级逐批调度（支持 P0 在 P1 执行间隙优先被取出）。
             remaining = set(target_pages)
+            first_batch = True
             while remaining:
                 if priority > 0 and self._cancel_event.is_set():
                     break
 
+                if not first_batch and self.rate_limiter.inter_page_delay_sec > 0:
+                    if not _sleep_interruptible(
+                        self.rate_limiter.inter_page_delay_sec,
+                        self._cancel_event if priority > 0 else None,
+                    ):
+                        break
+                first_batch = False
+
+                epoch_before_batch = self.rate_limiter.get_rate_limit_epoch()
+                current_workers = max(1, self.rate_limiter.effective_workers)
+
                 # 若当前有 P0 页待做，优先处理 remaining 里的页；若本批有在途页直接复用 future。
                 batch_futures: list[tuple[int, Future[tuple[list[dict[str, Any]], dict[str, int]]]]] = []
                 with self._lock:
-                    # 优先挑选队列里高优先级且在 remaining 中的页，最多凑满 max_workers。
+                    # 优先挑选队列里高优先级且在 remaining 中的页，最多凑满 current_workers。
                     picked: list[int] = []
                     requeue: list[tuple[int, int, int]] = []
-                    while self._pending_heap and len(picked) < self.max_workers:
+                    while self._pending_heap and len(picked) < current_workers:
                         prio, seq_id, pnum = heapq.heappop(self._pending_heap)
                         if pnum in remaining and pnum not in picked:
                             picked.append(pnum)
@@ -2034,7 +2276,7 @@ class TranslationCoordinator:
                         heapq.heappush(self._pending_heap, item)
 
                     if not picked:
-                        picked = sorted(remaining)[: self.max_workers]
+                        picked = sorted(remaining)[:current_workers]
 
                     for pnum in picked:
                         if pnum in self._in_flight:
@@ -2058,11 +2300,14 @@ class TranslationCoordinator:
                 if not batch_futures:
                     break
 
+                batch_saw_fatal = False
                 for pnum, fut in batch_futures:
                     remaining.discard(pnum)
+                    yield from _drain_backoff_events()
                     yield {"type": "page_start", "pdf_page": pnum}
                     try:
                         blocks, page_usage = fut.result()
+                        yield from _drain_backoff_events()
                         for blk in blocks:
                             blk_out = dict(blk)
                             raw_img = blk_out.pop("img_path", "")
@@ -2088,19 +2333,43 @@ class TranslationCoordinator:
                                 "status": snap["status"],
                                 "usage": page_usage,
                             }
+                        if self.rate_limiter.get_rate_limit_epoch() == epoch_before_batch:
+                            self.rate_limiter.on_page_clean()
                     except Exception as exc:
+                        yield from _drain_backoff_events()
+                        err = log_llm_error(exc, stage="translation", model=model_name or None)
                         self.store.set_page_status(
-                            self.target_lang, pnum, "failed", error=type(exc).__name__
+                            self.target_lang, pnum, "failed", error=err.format_user_detail()
                         )
                         yield {
                             "type": "page_error",
                             "pdf_page": pnum,
-                            "detail": f"{type(exc).__name__}: {exc}",
+                            "detail": err.format_user_detail(),
+                            "message": err.user_message,
+                            "raw_detail": err.raw_detail,
+                            "error_code": err.code,
                         }
+                        if not err.retryable:
+                            batch_saw_fatal = True
+                            with self._lock:
+                                self._pending_heap.clear()
+                            remaining.clear()
+                            yield {
+                                "type": "error",
+                                "detail": err.format_user_detail(),
+                                "message": err.user_message,
+                                "raw_detail": err.raw_detail,
+                                "error_code": err.code,
+                            }
+                            break
                     finally:
                         with self._lock:
                             self._in_flight.pop(pnum, None)
 
+                if batch_saw_fatal:
+                    return
+
+            yield from _drain_backoff_events()
             final_snap = self.store.get_snapshot(self.target_lang, running=False)
             yield {
                 "type": "done",
@@ -2109,5 +2378,6 @@ class TranslationCoordinator:
                 "status": final_snap["status"],
             }
         finally:
+            self.rate_limiter.remove_backoff_listener(_on_backoff)
             with self._lock:
                 self._active_runs = max(0, self._active_runs - 1)

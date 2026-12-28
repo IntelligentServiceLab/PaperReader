@@ -11,9 +11,11 @@ import com.workbench.config.AiProperties;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.TranslateLangRequest;
 import com.workbench.dto.TranslatePagesRequest;
+import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.GroupMember;
 import com.workbench.entity.GroupPaper;
 import com.workbench.entity.PaperDoc;
+import com.workbench.mapper.AiUsageLedgerMapper;
 import com.workbench.mapper.GroupMemberMapper;
 import com.workbench.mapper.GroupPaperMapper;
 import com.workbench.mapper.PaperDocMapper;
@@ -32,9 +34,11 @@ import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -55,6 +59,7 @@ public class TranslationProxyService {
     private final GroupMemberMapper groupMemberMapper;
     private final GroupPaperMapper groupPaperMapper;
     private final PaperDocMapper paperDocMapper;
+    private final AiUsageLedgerMapper aiUsageLedgerMapper;
     private final ObjectMapper objectMapper;
     private final AiProperties aiProperties;
 
@@ -65,6 +70,7 @@ public class TranslationProxyService {
                                    GroupMemberMapper groupMemberMapper,
                                    GroupPaperMapper groupPaperMapper,
                                    PaperDocMapper paperDocMapper,
+                                   AiUsageLedgerMapper aiUsageLedgerMapper,
                                    ObjectMapper objectMapper,
                                    AiProperties aiProperties) {
         this.paperService = paperService;
@@ -73,8 +79,21 @@ public class TranslationProxyService {
         this.groupMemberMapper = groupMemberMapper;
         this.groupPaperMapper = groupPaperMapper;
         this.paperDocMapper = paperDocMapper;
+        this.aiUsageLedgerMapper = aiUsageLedgerMapper;
         this.objectMapper = objectMapper;
         this.aiProperties = aiProperties != null ? aiProperties : new AiProperties();
+    }
+
+    TranslationProxyService(PaperService paperService,
+                            UserAiConfigService userAiConfigService,
+                            PythonAiClient pythonAiClient,
+                            GroupMemberMapper groupMemberMapper,
+                            GroupPaperMapper groupPaperMapper,
+                            PaperDocMapper paperDocMapper,
+                            ObjectMapper objectMapper,
+                            AiProperties aiProperties) {
+        this(paperService, userAiConfigService, pythonAiClient,
+                groupMemberMapper, groupPaperMapper, paperDocMapper, null, objectMapper, aiProperties);
     }
 
     TranslationProxyService(PaperService paperService,
@@ -83,7 +102,7 @@ public class TranslationProxyService {
                             ObjectMapper objectMapper,
                             AiProperties aiProperties) {
         this(paperService, userAiConfigService, pythonAiClient,
-                null, null, null, objectMapper, aiProperties);
+                null, null, null, null, objectMapper, aiProperties);
     }
 
     public Map<String, Object> getTranslation(Long userId, String paperId, String lang) {
@@ -103,14 +122,22 @@ public class TranslationProxyService {
         TranslatePagesRequest normalized = new TranslatePagesRequest();
         normalized.setPages(request.getPages());
         normalized.setLang(normalizeLang(request.getLang()));
-        return forwardTranslationSse(pythonAiClient.streamTranslatePages(paperId, normalized, llmConfig));
+        return forwardTranslationSse(
+                userId,
+                paperId,
+                normalized.getLang(),
+                pythonAiClient.streamTranslatePages(paperId, normalized, llmConfig));
     }
 
     public SseEmitter streamFullTranslation(Long userId, String paperId, TranslateLangRequest request) {
         DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
         assertReadyPaperDoc(userId, paperId);
+        TranslateLangRequest normalized = normalizeLangRequest(request);
         return forwardTranslationSse(
-                pythonAiClient.streamTranslateFull(paperId, normalizeLangRequest(request), llmConfig));
+                userId,
+                paperId,
+                normalized.getLang(),
+                pythonAiClient.streamTranslateFull(paperId, normalized, llmConfig));
     }
 
     public Map<String, Object> cancelTranslation(Long userId, String paperId, TranslateLangRequest request) {
@@ -131,6 +158,7 @@ public class TranslationProxyService {
         Map<String, Object> resp = pythonAiClient.retryTranslationBlock(
                 paperId, blockId.trim(), normalizeLangRequest(request), llmConfig);
         CropUrlRewriter.rewriteTranslationInMap(resp);
+        recordRetryBlockUsage(userId, paperId, blockId.trim(), resp);
         return resp;
     }
 
@@ -211,7 +239,10 @@ public class TranslationProxyService {
         }
     }
 
-    private SseEmitter forwardTranslationSse(Flux<ServerSentEvent<String>> upstreamFlux) {
+    private SseEmitter forwardTranslationSse(Long userId,
+                                             String paperId,
+                                             String lang,
+                                             Flux<ServerSentEvent<String>> upstreamFlux) {
         SseEmitter emitter = new SseEmitter(aiProperties.getSseTimeoutMs()) {
             @Override
             protected void extendResponse(ServerHttpResponse outputMessage) {
@@ -227,7 +258,7 @@ public class TranslationProxyService {
         AtomicReference<Disposable> subscriptionRef = new AtomicReference<>();
 
         Disposable subscription = upstreamFlux.subscribe(
-                sse -> onUpstreamSseEvent(sse, emitter, completed, subscriptionRef),
+                sse -> onUpstreamSseEvent(userId, paperId, lang, sse, emitter, completed, subscriptionRef),
                 err -> onUpstreamError(err, emitter, completed),
                 () -> completeEmitter(emitter, completed)
         );
@@ -253,7 +284,10 @@ public class TranslationProxyService {
         return emitter;
     }
 
-    private void onUpstreamSseEvent(ServerSentEvent<String> sse,
+    private void onUpstreamSseEvent(Long userId,
+                                    String paperId,
+                                    String lang,
+                                    ServerSentEvent<String> sse,
                                     SseEmitter emitter,
                                     AtomicBoolean completed,
                                     AtomicReference<Disposable> subscriptionRef) {
@@ -266,6 +300,9 @@ public class TranslationProxyService {
         }
         String processed = processSsePayload(rawData);
         String eventType = resolveEventType(processed, sse.event());
+        if ("page_done".equals(eventType)) {
+            recordPageDoneUsage(userId, paperId, lang, processed);
+        }
         try {
             SseEmitter.SseEventBuilder builder = SseEmitter.event()
                     .data(" " + processed, UTF8_TEXT_PLAIN);
@@ -278,6 +315,102 @@ public class TranslationProxyService {
             completed.set(true);
             disposeQuietly(subscriptionRef.get());
             emitter.complete();
+        }
+    }
+
+    private void recordPageDoneUsage(Long userId, String paperId, String lang, String processedJson) {
+        if (aiUsageLedgerMapper == null || userId == null || !StringUtils.hasText(processedJson)) {
+            return;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(processedJson);
+            JsonNode usage = root.path("usage");
+            int totalTokens = usage.path("total_tokens").asInt(0);
+            int promptTokens = usage.path("prompt_tokens").asInt(0);
+            int completionTokens = usage.path("completion_tokens").asInt(0);
+            if (totalTokens <= 0 && promptTokens <= 0 && completionTokens <= 0) {
+                return;
+            }
+            int pdfPage = root.path("pdf_page").asInt(0);
+            String runId = buildShortRunId("tr", paperId + ":p" + pdfPage);
+            AiUsageLedger ledger = new AiUsageLedger();
+            ledger.setUserId(userId);
+            ledger.setPaperId(paperId);
+            ledger.setThreadId(lang != null ? lang : DEFAULT_LANG);
+            ledger.setRunId(runId);
+            ledger.setRoute("paper_translate");
+            ledger.setStopReason("page_done");
+            ledger.setDurationMs(0);
+            ledger.setLlmCalls(1);
+            ledger.setPromptTokens(promptTokens);
+            ledger.setCompletionTokens(completionTokens);
+            ledger.setTotalTokens(totalTokens > 0 ? totalTokens : promptTokens + completionTokens);
+            ledger.setCachedTokens(usage.path("cached_tokens").asInt(0));
+            ledger.setSentImageCount(0);
+            ledger.setStatus("completed");
+            ledger.setCreatedAt(LocalDateTime.now());
+            aiUsageLedgerMapper.insert(ledger);
+        } catch (Exception ex) {
+            log.warn("Failed to persist translation page_done usage: {}", ex.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void recordRetryBlockUsage(Long userId, String paperId, String blockId, Map<String, Object> resp) {
+        if (aiUsageLedgerMapper == null || userId == null || resp == null) {
+            return;
+        }
+        Object usageObj = resp.get("usage");
+        if (!(usageObj instanceof Map)) {
+            return;
+        }
+        try {
+            Map<String, Object> usage = (Map<String, Object>) usageObj;
+            int promptTokens = toSafeInt(usage.get("prompt_tokens"));
+            int completionTokens = toSafeInt(usage.get("completion_tokens"));
+            int totalTokens = toSafeInt(usage.get("total_tokens"));
+            if (totalTokens <= 0 && promptTokens <= 0 && completionTokens <= 0) {
+                return;
+            }
+            AiUsageLedger ledger = new AiUsageLedger();
+            ledger.setUserId(userId);
+            ledger.setPaperId(paperId);
+            ledger.setThreadId(blockId != null && blockId.length() > 64 ? blockId.substring(0, 64) : (blockId != null ? blockId : ""));
+            ledger.setRunId(buildShortRunId("trb", paperId));
+            ledger.setRoute("paper_translate");
+            ledger.setStopReason("retry_block");
+            ledger.setDurationMs(0);
+            ledger.setLlmCalls(1);
+            ledger.setPromptTokens(promptTokens);
+            ledger.setCompletionTokens(completionTokens);
+            ledger.setTotalTokens(totalTokens > 0 ? totalTokens : promptTokens + completionTokens);
+            ledger.setCachedTokens(toSafeInt(usage.get("cached_tokens")));
+            ledger.setSentImageCount(0);
+            ledger.setStatus("completed");
+            ledger.setCreatedAt(LocalDateTime.now());
+            aiUsageLedgerMapper.insert(ledger);
+        } catch (Exception ex) {
+            log.warn("Failed to persist translation retry_block usage: {}", ex.getMessage());
+        }
+    }
+
+    private String buildShortRunId(String prefix, String seed) {
+        String uuidPart = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String raw = prefix + ":" + (seed != null ? seed : "") + ":" + uuidPart;
+        return raw.length() > 64 ? raw.substring(0, 64) : raw;
+    }
+
+    private int toSafeInt(Object val) {
+        if (val instanceof Number) {
+            return ((Number) val).intValue();
+        }
+        if (val == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(val.toString().trim());
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 

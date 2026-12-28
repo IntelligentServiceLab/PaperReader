@@ -36,6 +36,11 @@ export function normalizeAiConfigStatus(raw: Record<string, unknown> | AiConfigS
     platform_mineru_used: num('platform_mineru_used', 'platformMineruUsed', 0),
     platform_mineru_limit: Math.max(1, num('platform_mineru_limit', 'platformMineruLimit', 3)),
     auto_enrich_on_shelf: boolDefaultTrue('auto_enrich_on_shelf', 'autoEnrichOnShelf'),
+    context_window_tokens: (() => {
+      const v = rec.context_window_tokens ?? rec.contextWindowTokens;
+      return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+    })(),
+    context_window_source: strOrNull('context_window_source', 'contextWindowSource'),
     last_verified_at: strOrNull('last_verified_at', 'lastVerifiedAt'),
   };
 }
@@ -70,7 +75,15 @@ export async function testAiConfigApi(
       : ok
         ? '连接测试成功'
         : '连接测试失败';
-  return { ok, latency_ms, message };
+  const rawCtxWin = res.context_window_tokens ?? res.contextWindowTokens;
+  const context_window_tokens =
+    typeof rawCtxWin === 'number' && Number.isFinite(rawCtxWin) && rawCtxWin > 0
+      ? rawCtxWin
+      : null;
+  const rawCtxSrc = res.context_window_source ?? res.contextWindowSource;
+  const context_window_source =
+    typeof rawCtxSrc === 'string' && rawCtxSrc.trim() ? rawCtxSrc : null;
+  return { ok, latency_ms, message, context_window_tokens, context_window_source };
 }
 
 export async function fetchProviderModelsApi(payload: {

@@ -3,6 +3,12 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TocItem, ViewportAnchor } from '../types/workbench';
+import {
+  isCommentedAnnotation,
+  isCommentedHighlight,
+  isPlainHighlight,
+  isTextBoxHighlight,
+} from '../utils/exportNotes';
 import { AnnotationsPanel } from './sidebar/AnnotationsPanel';
 import { AnnotationsToolbar } from './sidebar/AnnotationsToolbar';
 import { OutlinePanel } from './sidebar/OutlinePanel';
@@ -84,7 +90,7 @@ export function LeftSidebar({
     }
   };
 
-  const [annFilter, setAnnFilter] = useState<AnnotationFilter>('all');
+  const [annFilter, setAnnFilter] = useState<AnnotationFilter>('commented');
   const [filterText, setFilterText] = useState('');
 
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
@@ -95,6 +101,63 @@ export function LeftSidebar({
   );
 
   const totalNotesCount = highlights.length + annotations.length;
+
+  const { commentedCount, plainHighlightsCount, visibleNotesCount } = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    let commented = 0;
+    let plain = 0;
+    let visible = 0;
+
+    for (const hl of highlights) {
+      const isCommented = isCommentedHighlight(hl);
+      const isPlain = isPlainHighlight(hl);
+      if (isCommented) commented += 1;
+      if (isPlain) plain += 1;
+
+      if (annFilter === 'ai') continue;
+      if (annFilter === 'commented' && !isCommented) continue;
+      if (annFilter === 'highlight_only' && !isPlain) continue;
+      if (annFilter === 'textbox' && !isTextBoxHighlight(hl)) continue;
+      if (
+        annFilter !== 'all' &&
+        annFilter !== 'commented' &&
+        annFilter !== 'highlight_only' &&
+        annFilter !== 'textbox' &&
+        hl.color !== annFilter
+      ) {
+        continue;
+      }
+      if (q) {
+        const textMatch = (hl.selected_text ?? '').toLowerCase().includes(q);
+        const commentMatch = (hl.comment ?? '').toLowerCase().includes(q);
+        const pageMatch = `p.${hl.pdf_page} 第${hl.pdf_page}页`.toLowerCase().includes(q);
+        if (!textMatch && !commentMatch && !pageMatch) continue;
+      }
+      visible += 1;
+    }
+
+    for (const ann of annotations) {
+      const isCommented = isCommentedAnnotation(ann);
+      if (isCommented) commented += 1;
+
+      if (annFilter !== 'all' && annFilter !== 'ai' && annFilter !== 'commented') continue;
+      if (annFilter === 'commented' && !isCommented) continue;
+      if (q) {
+        const textMatch = (ann.selected_text ?? '').toLowerCase().includes(q);
+        const noteMatch = (ann.note ?? '').toLowerCase().includes(q);
+        const titleMatch = (ann.title ?? '').toLowerCase().includes(q);
+        const pageMatch = `p.${ann.pdf_page} 第${ann.pdf_page}页`.toLowerCase().includes(q);
+        if (!textMatch && !noteMatch && !titleMatch && !pageMatch) continue;
+      }
+      visible += 1;
+    }
+
+    return {
+      commentedCount: commented,
+      plainHighlightsCount: plain,
+      visibleNotesCount: visible,
+    };
+  }, [highlights, annotations, annFilter, filterText]);
 
   const [tocLock, setTocLock] = useState<TocLock | null>(null);
   const latestAnchorRef = useRef<ViewportAnchor | null>(null);
@@ -200,6 +263,12 @@ export function LeftSidebar({
           onFilterTextChange={setFilterText}
           annFilter={annFilter}
           onAnnFilterChange={setAnnFilter}
+          annotations={annotations}
+          highlights={highlights}
+          commentedCount={commentedCount}
+          plainHighlightsCount={plainHighlightsCount}
+          visibleCount={visibleNotesCount}
+          totalNotesCount={totalNotesCount}
           exportingNotes={exportingNotes}
           exportDisabled={(!annotations.length && !highlights.length) || exportingNotes}
           onExportNotes={onExportNotes}
@@ -238,10 +307,12 @@ export function LeftSidebar({
             annotations={annotations}
             highlights={highlights}
             totalNotesCount={totalNotesCount}
+            plainHighlightsCount={plainHighlightsCount}
             activeAnnotationId={activeAnnotationId}
             activeHighlightId={activeHighlightId}
             busy={busy}
             annFilter={annFilter}
+            onAnnFilterChange={setAnnFilter}
             filterText={filterText}
             onJumpToHighlightRect={onJumpToHighlightRect}
             onOpenAnnotation={onOpenAnnotation}

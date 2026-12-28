@@ -32,7 +32,19 @@ public class AskRequest {
         private String name;
     }
 
-    /** 提问文本；当附带 images 时允许为空（纯图提问）。 */
+    /** 前端按选区重渲染裁剪的独立图像载荷（与 images 正交，不占 3 张贴图配额）。 */
+    @Data
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class RegionCropsDto {
+
+        @Valid
+        private UserImageDto focus;
+
+        @Valid
+        private UserImageDto context;
+    }
+
+    /** 提问文本；当附带 images 或 region_crops 时允许为空。 */
     private String question;
 
     @Valid
@@ -41,6 +53,11 @@ public class AskRequest {
 
     @Valid
     private RegionPayloadDto region;
+
+    @Valid
+    @JsonProperty("region_crops")
+    @JsonAlias("regionCrops")
+    private RegionCropsDto regionCrops;
 
     @JsonProperty("selected_text")
     @JsonAlias("selectedText")

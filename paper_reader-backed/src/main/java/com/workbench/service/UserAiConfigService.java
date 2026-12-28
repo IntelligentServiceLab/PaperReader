@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.common.ModelContextWindowResolver;
+import com.workbench.common.UpstreamErrorFormatter;
 import com.workbench.config.AiProperties;
 import com.workbench.dto.AiConfigResp;
 import com.workbench.dto.AiModelsResp;
@@ -123,6 +125,14 @@ public class UserAiConfigService {
 
         boolean llmConfigured = isLlmConfigComplete(config);
         boolean mineruConfigured = config != null && StringUtils.hasText(config.getMineruTokenEncrypted());
+        Integer effWindow = config != null ? ModelContextWindowResolver.normalize(config.getContextWindowTokens()) : null;
+        String effSource = config != null ? config.getContextWindowSource() : null;
+        if (effWindow == null && config != null && StringUtils.hasText(config.getModelName())) {
+            ModelContextWindowResolver.ResolvedWindow resolved =
+                    ModelContextWindowResolver.resolveFromRegistry(config.getModelName());
+            effWindow = resolved.getTokens();
+            effSource = resolved.getSource();
+        }
 
         return AiConfigResp.builder()
                 .llmConfigured(llmConfigured)
@@ -136,6 +146,8 @@ public class UserAiConfigService {
                 .platformMineruUsed(used)
                 .platformMineruLimit(limit)
                 .autoEnrichOnShelf(config == null || !Boolean.FALSE.equals(config.getAutoEnrichOnShelf()))
+                .contextWindowTokens(effWindow)
+                .contextWindowSource(effSource)
                 .lastVerifiedAt(config != null ? config.getLastVerifiedAt() : null)
                 .build();
     }
@@ -218,6 +230,30 @@ public class UserAiConfigService {
                 ? null
                 : (existing != null ? existing.getLastVerifiedAt() : null);
 
+        Integer nextContextWindow = existing != null ? existing.getContextWindowTokens() : null;
+        String nextContextSource = existing != null ? existing.getContextWindowSource() : null;
+        Integer explicitReqWindow = ModelContextWindowResolver.normalize(request.getContextWindowTokens());
+        if (request.getContextWindowTokens() != null && explicitReqWindow == null) {
+            throw BizException.badRequest("上下文窗口上限需在 8192 ~ 2000000 tokens 之间");
+        }
+        if (explicitReqWindow != null) {
+            nextContextWindow = explicitReqWindow;
+            nextContextSource = "user";
+        } else if (Boolean.TRUE.equals(request.getClearContextWindow())
+                || llmCredentialChanged
+                || nextContextWindow == null) {
+            // 留空或模型切换时：自动走 /models 接口探测（无 Token 消耗）-> 内置目录 -> 128k 兜底。
+            ModelContextWindowResolver.ResolvedWindow resolved = resolveContextWindowAuto(
+                    nextBaseUrl,
+                    nextModelName,
+                    StringUtils.hasText(nextApiKeyEncrypted)
+                            ? aiKeyCryptoService.decrypt(nextApiKeyEncrypted)
+                            : null
+            );
+            nextContextWindow = resolved.getTokens();
+            nextContextSource = resolved.getSource();
+        }
+
         if (existing == null) {
             UserAiConfig entity = new UserAiConfig();
             entity.setUserId(userId);
@@ -229,6 +265,8 @@ public class UserAiConfigService {
             entity.setMineruTokenEncrypted(nextMineruEncrypted);
             entity.setMineruTokenMasked(nextMineruMasked);
             entity.setAutoEnrichOnShelf(nextAutoEnrichOnShelf);
+            entity.setContextWindowTokens(nextContextWindow);
+            entity.setContextWindowSource(nextContextSource);
             entity.setLastVerifiedAt(nextVerifiedAt);
             entity.setCreatedAt(now);
             entity.setUpdatedAt(now);
@@ -244,6 +282,8 @@ public class UserAiConfigService {
                     .set(UserAiConfig::getMineruTokenEncrypted, nextMineruEncrypted)
                     .set(UserAiConfig::getMineruTokenMasked, nextMineruMasked)
                     .set(UserAiConfig::getAutoEnrichOnShelf, nextAutoEnrichOnShelf)
+                    .set(UserAiConfig::getContextWindowTokens, nextContextWindow)
+                    .set(UserAiConfig::getContextWindowSource, nextContextSource)
                     .set(UserAiConfig::getLastVerifiedAt, nextVerifiedAt)
                     .set(UserAiConfig::getUpdatedAt, now);
             userAiConfigMapper.update(null, wrapper);
@@ -336,6 +376,12 @@ public class UserAiConfigService {
 
             long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
             if (outcome != null && outcome.success) {
+                ModelContextWindowResolver.ResolvedWindow detected =
+                        (existing != null && "user".equals(existing.getContextWindowSource())
+                                && ModelContextWindowResolver.normalize(existing.getContextWindowTokens()) != null)
+                                ? new ModelContextWindowResolver.ResolvedWindow(
+                                        existing.getContextWindowTokens(), "user")
+                                : resolveContextWindowAuto(normalizedBaseUrl, modelName, apiKey);
                 if (existing != null) {
                     LocalDateTime now = LocalDateTime.now();
                     userAiConfigMapper.update(
@@ -343,6 +389,8 @@ public class UserAiConfigService {
                             Wrappers.<UserAiConfig>lambdaUpdate()
                                     .eq(UserAiConfig::getId, existing.getId())
                                     .set(UserAiConfig::getLastVerifiedAt, now)
+                                    .set(UserAiConfig::getContextWindowTokens, detected.getTokens())
+                                    .set(UserAiConfig::getContextWindowSource, detected.getSource())
                                     .set(UserAiConfig::getUpdatedAt, now)
                     );
                 }
@@ -350,12 +398,25 @@ public class UserAiConfigService {
                         .ok(true)
                         .latencyMs(latencyMs)
                         .model(modelName)
+                        .contextWindowTokens(detected.getTokens())
+                        .contextWindowSource(detected.getSource())
                         .message("连通性测试成功")
                         .build();
             }
 
             int statusCode = outcome != null ? outcome.statusCode : 0;
-            String errMsg = extractUpstreamErrorMessage(statusCode, outcome != null ? outcome.body : "");
+            String rawOutcomeBody = outcome != null ? outcome.body : "";
+            log.warn(
+                    "upstream_error stage=ai_config_probe http_status={} error_code={} retry_after={} request_id={} model={} host={} body={}",
+                    statusCode,
+                    UpstreamErrorFormatter.classifyHttpCode(statusCode, rawOutcomeBody),
+                    outcome != null && StringUtils.hasText(outcome.retryAfter) ? outcome.retryAfter : "-",
+                    outcome != null && StringUtils.hasText(outcome.requestId) ? outcome.requestId : "-",
+                    modelName,
+                    UpstreamErrorFormatter.extractHost(normalizedBaseUrl),
+                    UpstreamErrorFormatter.formatBodyForLog(rawOutcomeBody, apiKey, aiKeyCryptoService.maskKey(apiKey))
+            );
+            String errMsg = extractUpstreamErrorMessage(statusCode, rawOutcomeBody);
             return TestAiConfigResp.builder()
                     .ok(false)
                     .latencyMs(latencyMs)
@@ -367,7 +428,7 @@ public class UserAiConfigService {
             log.warn("LLM connectivity test failed for user {}: {}", userId, maskSecretInMessage(ex.getMessage(), apiKey));
             String msgText = isTimeoutException(ex)
                     ? "请求目标服务超时（" + PROBE_TIMEOUT_SECONDS + "秒）。若配置了 Thinking/推理型模型，建议更换常规视觉模型（如 qwen3-vl-plus、gpt-4o）"
-                    : "请求目标服务失败: " + maskSecretInMessage(sanitizeErrorMessage(ex.getMessage()), apiKey);
+                    : UpstreamErrorFormatter.formatTransportError(ex, apiKey, aiKeyCryptoService.maskKey(apiKey));
             return TestAiConfigResp.builder()
                     .ok(false)
                     .latencyMs(latencyMs)
@@ -386,9 +447,12 @@ public class UserAiConfigService {
                 .bodyValue(body)
                 .exchangeToMono(resp -> {
                     HttpStatus status = resp.statusCode();
+                    HttpHeaders respHeaders = resp.headers().asHttpHeaders();
+                    String reqId = UpstreamErrorFormatter.extractRequestId(respHeaders);
+                    String retryAfter = respHeaders.getFirst(HttpHeaders.RETRY_AFTER);
                     return resp.bodyToMono(String.class)
                             .defaultIfEmpty("")
-                            .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw));
+                            .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw, reqId, retryAfter));
                 })
                 .block(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
     }
@@ -442,21 +506,33 @@ public class UserAiConfigService {
                     .accept(MediaType.APPLICATION_JSON)
                     .exchangeToMono(resp -> {
                         HttpStatus status = resp.statusCode();
+                        HttpHeaders respHeaders = resp.headers().asHttpHeaders();
+                        String reqId = UpstreamErrorFormatter.extractRequestId(respHeaders);
+                        String retryAfter = respHeaders.getFirst(HttpHeaders.RETRY_AFTER);
                         return resp.bodyToMono(String.class)
                                 .defaultIfEmpty("")
-                                .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw));
+                                .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw, reqId, retryAfter));
                     })
                     .block(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
         } catch (Exception ex) {
             log.warn("Fetch models failed for user {}: {}", userId, maskSecretInMessage(ex.getMessage(), apiKey));
             throw BizException.badGateway("拉取模型列表失败: "
-                    + maskSecretInMessage(sanitizeErrorMessage(ex.getMessage()), apiKey));
+                    + UpstreamErrorFormatter.formatTransportError(ex, apiKey, aiKeyCryptoService.maskKey(apiKey)));
         }
 
         if (outcome == null) {
             throw BizException.badGateway("上游模型服务未返回响应");
         }
         if (!outcome.success) {
+            log.warn(
+                    "upstream_error stage=list_models http_status={} error_code={} retry_after={} request_id={} model=- host={} body={}",
+                    outcome.statusCode,
+                    UpstreamErrorFormatter.classifyHttpCode(outcome.statusCode, outcome.body),
+                    StringUtils.hasText(outcome.retryAfter) ? outcome.retryAfter : "-",
+                    StringUtils.hasText(outcome.requestId) ? outcome.requestId : "-",
+                    UpstreamErrorFormatter.extractHost(normalizedBaseUrl),
+                    UpstreamErrorFormatter.formatBodyForLog(outcome.body, apiKey, aiKeyCryptoService.maskKey(apiKey))
+            );
             throw mapModelsHttpFailure(outcome.statusCode, outcome.body, apiKey);
         }
 
@@ -486,6 +562,14 @@ public class UserAiConfigService {
         String decryptedMineruToken = StringUtils.hasText(config.getMineruTokenEncrypted())
                 ? aiKeyCryptoService.decrypt(config.getMineruTokenEncrypted())
                 : null;
+        Integer effWindow = ModelContextWindowResolver.normalize(config.getContextWindowTokens());
+        String effSource = config.getContextWindowSource();
+        if (effWindow == null && StringUtils.hasText(config.getModelName())) {
+            ModelContextWindowResolver.ResolvedWindow resolved =
+                    ModelContextWindowResolver.resolveFromRegistry(config.getModelName());
+            effWindow = resolved.getTokens();
+            effSource = resolved.getSource();
+        }
         return DecryptedLlmConfig.builder()
                 .providerName(config.getProviderName())
                 .baseUrl(config.getBaseUrl())
@@ -493,7 +577,44 @@ public class UserAiConfigService {
                 .apiKey(decryptedApiKey)
                 .mineruToken(decryptedMineruToken)
                 .autoEnrichOnShelf(config.getAutoEnrichOnShelf() != null ? config.getAutoEnrichOnShelf() : Boolean.TRUE)
+                .contextWindowTokens(effWindow)
+                .contextWindowSource(effSource)
                 .build();
+    }
+
+    /**
+     * 零 Token 消耗探测模型上下文上限：优先调用 GET {baseUrl}/models 读取元数据，未命中则回落内置目录 -> 128k 兜底。
+     */
+    private ModelContextWindowResolver.ResolvedWindow resolveContextWindowAuto(String baseUrl,
+                                                                               String modelName,
+                                                                               String apiKey) {
+        if (StringUtils.hasText(baseUrl) && StringUtils.hasText(modelName) && StringUtils.hasText(apiKey)) {
+            try {
+                String normalizedBaseUrl = validateAndNormalizeBaseUrl(baseUrl);
+                ProbeOutcome outcome = probeWebClient.get()
+                        .uri(normalizedBaseUrl + "/models")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .exchangeToMono(resp -> {
+                            HttpStatus status = resp.statusCode();
+                            return resp.bodyToMono(String.class)
+                                    .defaultIfEmpty("")
+                                    .map(raw -> new ProbeOutcome(status.is2xxSuccessful(), status.value(), raw));
+                        })
+                        .block(Duration.ofSeconds(5));
+                if (outcome != null && outcome.success) {
+                    ModelContextWindowResolver.ResolvedWindow probed =
+                            ModelContextWindowResolver.resolveFromModelsResponse(
+                                    outcome.body, modelName, objectMapper);
+                    if (probed != null) {
+                        return probed;
+                    }
+                }
+            } catch (Exception ex) {
+                log.debug("Skipped /models context window probe for {}: {}", modelName, ex.getMessage());
+            }
+        }
+        return ModelContextWindowResolver.resolveFromRegistry(modelName);
     }
 
     public DecryptedLlmConfig requireDecryptedLlmConfig(Long userId) {
@@ -671,25 +792,7 @@ public class UserAiConfigService {
     }
 
     private String extractUpstreamErrorMessage(int statusCode, String rawBody) {
-        String prefix = "接口返回错误 (HTTP " + statusCode + ")";
-        if (!StringUtils.hasText(rawBody)) {
-            return prefix;
-        }
-        try {
-            JsonNode root = objectMapper.readTree(rawBody);
-            if (root.has("error") && root.get("error").hasNonNull("message")) {
-                return prefix + ": " + truncate(root.get("error").get("message").asText(), 200);
-            }
-            if (root.hasNonNull("message")) {
-                return prefix + ": " + truncate(root.get("message").asText(), 200);
-            }
-            if (root.hasNonNull("detail")) {
-                return prefix + ": " + truncate(root.get("detail").asText(), 200);
-            }
-        } catch (Exception ignored) {
-            // 非 JSON 错误体直接截断返回
-        }
-        return prefix + ": " + truncate(rawBody.trim(), 200);
+        return UpstreamErrorFormatter.formatHttpError(objectMapper, statusCode, rawBody, null, null);
     }
 
     private BizException mapModelsHttpFailure(int statusCode, String rawBody, String apiKey) {
@@ -699,7 +802,8 @@ public class UserAiConfigService {
         if (statusCode == 404 || statusCode == 405) {
             return BizException.badRequest("当前服务商不支持 /models 接口自动拉取，请手动填写模型名");
         }
-        String msg = maskSecretInMessage(extractUpstreamErrorMessage(statusCode, rawBody), apiKey);
+        String msg = UpstreamErrorFormatter.formatHttpError(
+                objectMapper, statusCode, rawBody, apiKey, aiKeyCryptoService.maskKey(apiKey));
         return BizException.badGateway("拉取模型列表失败: " + msg);
     }
 
@@ -763,20 +867,8 @@ public class UserAiConfigService {
     }
 
     private String maskSecretInMessage(String message, String secret) {
-        if (message == null) {
-            return null;
-        }
-        if (!StringUtils.hasText(secret)) {
-            return message;
-        }
-        return message.replace(secret, aiKeyCryptoService.maskKey(secret));
-    }
-
-    private String sanitizeErrorMessage(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return "网络超时或连接被拒绝";
-        }
-        return truncate(raw.trim(), 200);
+        return UpstreamErrorFormatter.maskSecrets(
+                message, secret, StringUtils.hasText(secret) ? aiKeyCryptoService.maskKey(secret) : null);
     }
 
     private String truncate(String val, int maxLen) {
@@ -790,11 +882,19 @@ public class UserAiConfigService {
         private final boolean success;
         private final int statusCode;
         private final String body;
+        private final String requestId;
+        private final String retryAfter;
 
         private ProbeOutcome(boolean success, int statusCode, String body) {
+            this(success, statusCode, body, "-", null);
+        }
+
+        private ProbeOutcome(boolean success, int statusCode, String body, String requestId, String retryAfter) {
             this.success = success;
             this.statusCode = statusCode;
             this.body = body;
+            this.requestId = requestId;
+            this.retryAfter = retryAfter;
         }
     }
 }

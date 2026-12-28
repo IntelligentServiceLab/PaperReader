@@ -1,14 +1,18 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
   type ChangeEvent,
   type ClipboardEvent,
+  type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
   AlertCircle,
+  BookmarkPlus,
   Check,
   ChevronDown,
   Code2,
@@ -18,6 +22,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  MessageSquareQuote,
   Plus,
   Send,
   Sparkles,
@@ -30,12 +35,22 @@ import type {
   AnnotationItem,
   ChatMessage,
   CitationTarget,
+  ContextStatus,
   PaperStatusResponse,
   PendingRegion,
   RunMeta,
   ToolTraceItem,
 } from '../types/workbench';
 import { AuthCropImage } from './AuthCropImage';
+import { ContextMeterPill } from './ContextMeterPill';
+import {
+  ChatSelectionPopover,
+  type ChatSelectionState,
+} from './ChatSelectionPopover';
+import {
+  formatQuoteFollowupQuestion,
+  normalizeSelectedQuote,
+} from '../utils/chatQuote';
 import { MarkdownContent } from './MarkdownContent';
 import { copyTextToClipboard } from '../utils/clipboard';
 import {
@@ -43,6 +58,13 @@ import {
   MAX_CHAT_IMAGES,
   type PendingChatImage,
 } from '../utils/imageUpload';
+import {
+  CHAT_FONT_SCALE_KEY,
+  CHAT_FONT_SCALE_STEPS,
+  DEFAULT_CHAT_FONT_SCALE,
+} from '../pages/workbench/constants';
+import { readStoredChatFontScale } from '../pages/workbench/storage';
+import type { SaveAssistantNoteResult } from '../pages/workbench/hooks/usePaperNotes';
 
 interface RightChatPanelProps {
   width: number;
@@ -60,14 +82,21 @@ interface RightChatPanelProps {
   pendingRegion: PendingRegion | null;
   messages: ChatMessage[];
   latestRun: RunMeta | null;
+  contextStatus?: ContextStatus | null;
   busy: boolean;
   compacting: boolean;
   focusInputTrigger: number;
   onNewThread: () => void;
   onCompactThread: () => void;
   onClearPendingRegion: () => void;
+  onClearPendingRegionCrop?: () => void;
+  onConvertRegionToNewAnnotation?: () => void;
   onSendQuestion: (question: string, images?: PendingChatImage[]) => void;
   onStopStreaming: () => void;
+  onSaveAssistantNote?: (
+    annotationId: string,
+    content: string
+  ) => Promise<SaveAssistantNoteResult>;
   onCitationClick: (target: CitationTarget, citationId: string) => void;
   onPreviewImage: (blobUrl: string, caption: string) => void;
 }
@@ -123,6 +152,89 @@ function getStageBadgeText(stage?: string): string {
     default:
       return '连接中';
   }
+}
+
+function SaveToNoteButton({
+  annotation,
+  content,
+  onSaveAssistantNote,
+}: {
+  annotation: AnnotationItem;
+  content: string;
+  onSaveAssistantNote: (
+    annotationId: string,
+    content: string
+  ) => Promise<SaveAssistantNoteResult>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [savedLocal, setSavedLocal] = useState(false);
+  const [limitHit, setLimitHit] = useState(false);
+
+  const trimmedContent = content.trim();
+  const existingNote = annotation.note?.trim() ?? '';
+  const isSaved =
+    savedLocal || (Boolean(trimmedContent) && existingNote.includes(trimmedContent));
+
+  const handleSave = async () => {
+    if (saving || isSaved || !trimmedContent) return;
+    setSaving(true);
+    setLimitHit(false);
+    try {
+      const res = await onSaveAssistantNote(annotation.annotation_id, trimmedContent);
+      if (res.status === 'saved' || res.status === 'duplicate') {
+        setSavedLocal(true);
+      } else if (res.status === 'too_long') {
+        setLimitHit(true);
+        window.setTimeout(() => setLimitHit(false), 3200);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={saving || isSaved}
+      onClick={() => void handleSave()}
+      title={
+        isSaved
+          ? '该回复已存入当前选区标签笔记'
+          : limitHit
+            ? '已超过 10,000 字上限，请精简后再保存或先复制'
+            : '安全追加至当前选区标签的笔记备注'
+      }
+      className={`h-6 px-1.5 rounded border text-[11px] inline-flex items-center gap-1 transition-colors ${
+        isSaved
+          ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] cursor-default'
+          : limitHit
+            ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] cursor-pointer'
+            : 'border-transparent hover:border-[#E6E4DD] hover:bg-[#FAF9F6] text-[#8C959F] hover:text-[#1F2328] cursor-pointer disabled:opacity-50'
+      }`}
+    >
+      {saving ? (
+        <>
+          <Loader2 className="w-3 h-3 animate-spin" />
+          <span>保存中</span>
+        </>
+      ) : isSaved ? (
+        <>
+          <Check className="w-3 h-3 text-[#059669]" />
+          <span>已存笔记</span>
+        </>
+      ) : limitHit ? (
+        <>
+          <AlertCircle className="w-3 h-3 text-[#D97706]" />
+          <span>超 1 万字</span>
+        </>
+      ) : (
+        <>
+          <BookmarkPlus className="w-3 h-3" />
+          <span>存为笔记</span>
+        </>
+      )}
+    </button>
+  );
 }
 
 function CopyMarkdownButton({ markdown }: { markdown: string }) {
@@ -200,6 +312,18 @@ function TraceInspector({
           >
             cache {cacheRate}%
           </span>
+          {typeof usage?.output_tok_per_s === 'number' && usage.output_tok_per_s > 0 && (
+            <span
+              title={
+                usage.answer_ttft_ms
+                  ? `首字延迟 ${usage.answer_ttft_ms} ms · 生成耗时 ${usage.answer_gen_ms ?? 0} ms`
+                  : `生成耗时 ${usage.answer_gen_ms ?? 0} ms`
+              }
+              className="px-2 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] font-mono tabular-nums text-[10.5px] text-[#475569]"
+            >
+              {Math.round(usage.output_tok_per_s)} tok/s
+            </span>
+          )}
         </div>
         <span className="inline-flex items-center gap-1 text-[11px] text-[#8C959F] group-hover:text-[#57606A] shrink-0">
           <span>Trace</span>
@@ -295,27 +419,38 @@ export function RightChatPanel({
   pendingRegion,
   messages,
   latestRun,
+  contextStatus = null,
   busy,
   compacting,
   focusInputTrigger,
   onNewThread,
   onCompactThread,
   onClearPendingRegion,
+  onClearPendingRegionCrop,
+  onConvertRegionToNewAnnotation,
   onSendQuestion,
   onStopStreaming,
+  onSaveAssistantNote,
   onCitationClick,
   onPreviewImage,
 }: RightChatPanelProps) {
   const [input, setInput] = useState('');
+  const [chatFontScale, setChatFontScale] = useState<number>(() => readStoredChatFontScale());
   const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
+  const [pendingQuote, setPendingQuote] = useState<string | null>(null);
+  const [activeChatSelection, setActiveChatSelection] = useState<ChatSelectionState | null>(null);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [compressingImages, setCompressingImages] = useState(false);
   const [lastPaperId, setLastPaperId] = useState<string | null>(paperId);
+  const sessionResetKey = `${paperId ?? ''}|${activeThreadId ?? ''}|${activeAnnotation?.annotation_id ?? ''}`;
+  const [lastSessionResetKey, setLastSessionResetKey] = useState(sessionResetKey);
+  const messagesWrapRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageNoticeTimerRef = useRef<number | null>(null);
+  const selectionTimerRef = useRef<number | null>(null);
 
   if (lastPaperId !== paperId) {
     setLastPaperId(paperId);
@@ -324,13 +459,58 @@ export function RightChatPanel({
     setIsDraggingImage(false);
   }
 
+  // 切论文、新建对话或切换会话/标签时自动重置引用追问与划词浮层。
+  if (lastSessionResetKey !== sessionResetKey) {
+    setLastSessionResetKey(sessionResetKey);
+    setPendingQuote(null);
+    setActiveChatSelection(null);
+  }
+
   useEffect(() => {
     return () => {
       if (imageNoticeTimerRef.current !== null) {
         window.clearTimeout(imageNoticeTimerRef.current);
       }
+      if (selectionTimerRef.current !== null) {
+        window.clearTimeout(selectionTimerRef.current);
+      }
     };
   }, []);
+
+  const dismissChatSelection = useCallback((clearBrowserSelection = false) => {
+    if (selectionTimerRef.current !== null) {
+      window.clearTimeout(selectionTimerRef.current);
+      selectionTimerRef.current = null;
+    }
+    setActiveChatSelection(null);
+    if (clearBrowserSelection) {
+      window.getSelection()?.removeAllRanges();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeChatSelection) return;
+    const handleDocMouseDown = (e: MouseEvent) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-chat-selection-popover]')
+      ) {
+        return;
+      }
+      dismissChatSelection(false);
+    };
+    const handleDocKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        dismissChatSelection(false);
+      }
+    };
+    document.addEventListener('mousedown', handleDocMouseDown);
+    document.addEventListener('keydown', handleDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleDocMouseDown);
+      document.removeEventListener('keydown', handleDocKeyDown);
+    };
+  }, [activeChatSelection, dismissChatSelection]);
 
   const showImageNotice = (text: string) => {
     setImageNotice(text);
@@ -472,16 +652,119 @@ export function RightChatPanel({
     }
   };
 
+  const handleMessagesMouseUp = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (busy || !paperId || aiLocked) {
+      dismissChatSelection(false);
+      return;
+    }
+    if (
+      e.target instanceof Element &&
+      e.target.closest('button, a, summary, [data-chat-selection-popover]')
+    ) {
+      dismissChatSelection(false);
+      return;
+    }
+    if (selectionTimerRef.current !== null) {
+      window.clearTimeout(selectionTimerRef.current);
+    }
+    selectionTimerRef.current = window.setTimeout(() => {
+      selectionTimerRef.current = null;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setActiveChatSelection(null);
+        return;
+      }
+      const normalized = normalizeSelectedQuote(sel.toString());
+      if (!normalized) {
+        setActiveChatSelection(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const startEl =
+        range.startContainer instanceof Element
+          ? range.startContainer
+          : range.startContainer.parentElement;
+      const endEl =
+        range.endContainer instanceof Element
+          ? range.endContainer
+          : range.endContainer.parentElement;
+      const startBubble = startEl?.closest('[data-assistant-markdown] .markdown-body') ?? null;
+      const endBubble = endEl?.closest('[data-assistant-markdown] .markdown-body') ?? null;
+      // 仅允许同一条助手回答正文内划词弹出追问浮层，屏蔽用户消息、系统消息与跨气泡拖选。
+      if (!startBubble || startBubble !== endBubble) {
+        setActiveChatSelection(null);
+        return;
+      }
+      const wrapEl = messagesWrapRef.current;
+      if (!wrapEl) {
+        setActiveChatSelection(null);
+        return;
+      }
+      const clientRects = Array.from(range.getClientRects()).filter(
+        (r) => r.width > 0 || r.height > 0
+      );
+      const rect = clientRects[0] ?? range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setActiveChatSelection(null);
+        return;
+      }
+      const wrapRect = wrapEl.getBoundingClientRect();
+      const halfPopoverW = 76;
+      const rawLeft = rect.left + rect.width / 2 - wrapRect.left;
+      const clampedLeft = Math.min(
+        Math.max(halfPopoverW, wrapRect.width - halfPopoverW),
+        Math.max(halfPopoverW, rawLeft)
+      );
+      const relTop = rect.top - wrapRect.top;
+      const relBottom = rect.bottom - wrapRect.top;
+      const placeBelow = relTop < 48;
+      const clampedTop = placeBelow
+        ? Math.min(Math.max(8, wrapRect.height - 44), Math.max(8, relBottom))
+        : Math.min(Math.max(48, wrapRect.height - 8), Math.max(48, relTop));
+
+      setActiveChatSelection({
+        text: normalized,
+        left: clampedLeft,
+        top: clampedTop,
+        placeBelow,
+      });
+    }, 0);
+  };
+
+  const handleFollowupSelectedQuote = () => {
+    if (!activeChatSelection) return;
+    const quoted = activeChatSelection.text;
+    dismissChatSelection(true);
+    setPendingQuote(quoted);
+    inputRef.current?.focus();
+  };
+
+  const sendWithOptionalQuote = (rawQuestion: string, images?: PendingChatImage[]) => {
+    const trimmed = rawQuestion.trim();
+    const composed = pendingQuote
+      ? formatQuoteFollowupQuestion(pendingQuote, trimmed)
+      : trimmed;
+    setPendingQuote(null);
+    onSendQuestion(composed, images);
+  };
+
   const submit = () => {
     const trimmed = input.trim();
-    if ((!trimmed && pendingImages.length === 0) || !paperId || busy || aiLocked || compressingImages) {
+    if (
+      (!trimmed && pendingImages.length === 0 && !pendingQuote) ||
+      !paperId ||
+      busy ||
+      aiLocked ||
+      compressingImages
+    ) {
       return;
     }
     const attached = pendingImages.length > 0 ? pendingImages : undefined;
     setInput('');
     setPendingImages([]);
     setImageNotice(null);
-    onSendQuestion(trimmed, attached);
+    dismissChatSelection(false);
+    sendWithOptionalQuote(trimmed, attached);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -491,21 +774,47 @@ export function RightChatPanel({
     }
   };
 
-  const isPinned = Boolean(activeAnnotation || pendingRegion);
+  const hasActiveSession = Boolean(activeThreadId || activeAnnotation);
+  const isPinned = Boolean(activeAnnotation || (pendingRegion && !hasActiveSession));
   const sessionLabel = activeAnnotation
     ? `第 ${activeAnnotation.pdf_page} 页选区标签`
-    : pendingRegion
-      ? `新建第 ${pendingRegion.pdf_page} 页选区标签`
-      : '全篇自由对话';
+    : activeThreadId
+      ? '全篇自由对话'
+      : pendingRegion
+        ? `新建第 ${pendingRegion.pdf_page} 页选区标签`
+        : '全篇自由对话';
+  const visibleChatSelection =
+    !busy && !aiLocked && paperId ? activeChatSelection : null;
 
   const quickPrompts = pendingRegion || activeAnnotation
     ? REGION_QUICK_PROMPTS
     : FULL_PAPER_QUICK_PROMPTS;
 
+  const updateChatFontScale = (next: number) => {
+    setChatFontScale(next);
+    try {
+      localStorage.setItem(CHAT_FONT_SCALE_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleChatFontStep = (delta: -1 | 1) => {
+    const curIdx = CHAT_FONT_SCALE_STEPS.reduce(
+      (best, val, idx) =>
+        Math.abs(val - chatFontScale) < Math.abs(CHAT_FONT_SCALE_STEPS[best] - chatFontScale)
+          ? idx
+          : best,
+      0
+    );
+    const nextIdx = Math.max(0, Math.min(CHAT_FONT_SCALE_STEPS.length - 1, curIdx + delta));
+    updateChatFontScale(CHAT_FONT_SCALE_STEPS[nextIdx]);
+  };
+
   return (
     <aside
       id="workbench-right-panel"
-      style={{ width }}
+      style={{ width, '--chat-font-scale': chatFontScale } as CSSProperties}
       className="shrink-0 bg-white border-l border-[#E6E4DD] flex flex-col min-h-0"
     >
       {/* Header */}
@@ -540,7 +849,11 @@ export function RightChatPanel({
           <button
             type="button"
             disabled={busy || aiLocked}
-            onClick={onNewThread}
+            onClick={() => {
+              setPendingQuote(null);
+              dismissChatSelection(true);
+              onNewThread();
+            }}
             className="ios-press h-7 px-2 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-45 text-[11.5px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
           >
             <Plus className="w-3 h-3" />
@@ -550,10 +863,20 @@ export function RightChatPanel({
       </div>
 
       {/* Messages */}
-      <div
-        ref={listRef}
-        className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#F8F7F4]"
-      >
+      <div ref={messagesWrapRef} className="relative flex-1 min-h-0 flex flex-col">
+        {visibleChatSelection && (
+          <ChatSelectionPopover
+            selection={visibleChatSelection}
+            onFollowup={handleFollowupSelectedQuote}
+            onDismiss={() => dismissChatSelection(false)}
+          />
+        )}
+        <div
+          ref={listRef}
+          onScroll={() => dismissChatSelection(false)}
+          onMouseUp={handleMessagesMouseUp}
+          className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#F8F7F4]"
+        >
         {isMissingLlmKey ? (
           <div className="ios-card mt-3 p-4 space-y-3.5 border-[#FDE68A]">
             <div className="flex items-start gap-2.5">
@@ -788,8 +1111,60 @@ export function RightChatPanel({
               return (
                 <div
                   key={msg.message_id ?? `usr-${idx}`}
-                  className="ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[13px] text-[#1F2328] shadow-2xs space-y-2"
+                  className="chat-message-user ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[#1F2328] shadow-2xs space-y-2"
                 >
+                  {msg.region_badge && (
+                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#FDE68A] text-[10.5px] font-mono tabular-nums text-[#92400E]">
+                      <span>
+                        第 {msg.region_badge.pdf_page} 页选区 [
+                        {msg.region_badge.bbox.map((v) => Math.round(v)).join(', ')}]
+                      </span>
+                    </div>
+                  )}
+                  {(msg.region_crops?.focus || msg.region_crops?.context) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(['focus', 'context'] as const).map((slotKey) => {
+                        const crop = msg.region_crops?.[slotKey];
+                        if (!crop) return null;
+                        const label = slotKey === 'focus' ? '局部选区' : '整图参考';
+                        const caption = crop.name || label;
+                        if (crop.url) {
+                          return (
+                            <AuthCropImage
+                              key={`${crop.url}-${slotKey}`}
+                              url={crop.url}
+                              alt={label}
+                              caption={caption}
+                              onPreview={onPreviewImage}
+                            />
+                          );
+                        }
+                        if (crop.previewUrl) {
+                          return (
+                            <button
+                              key={`crop-preview-${slotKey}`}
+                              type="button"
+                              onClick={() => onPreviewImage(crop.previewUrl as string, caption)}
+                              title="点击放大查看局部裁图"
+                              className="flex flex-col items-center gap-1 p-1 border border-[#FDE68A] rounded-md bg-[#FFFBEB] hover:border-[#D97706] transition-colors cursor-pointer"
+                            >
+                              <div className="w-[74px] h-[54px] rounded overflow-hidden bg-white flex items-center justify-center">
+                                <img
+                                  src={crop.previewUrl}
+                                  alt={caption}
+                                  className="w-full h-full object-contain"
+                                />
+                              </div>
+                              <span className="text-[10px] font-medium text-[#92400E]">
+                                {label}
+                              </span>
+                            </button>
+                          );
+                        }
+                        return null;
+                      })}
+                    </div>
+                  )}
                   {userImages.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {userImages.map((img, imgIdx) => {
@@ -865,8 +1240,18 @@ export function RightChatPanel({
                       <Loader2 className="w-3 h-3 animate-spin text-[#D97706]" />
                       <span>{getStageBadgeText(msg.statusStage)}</span>
                     </span>
-                  ) : msg.content ? (
-                    <CopyMarkdownButton markdown={msg.content} />
+                  ) : msg.content.trim() ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {activeAnnotation && onSaveAssistantNote && (
+                        <SaveToNoteButton
+                          key={`${activeAnnotation.annotation_id}-${msg.message_id ?? idx}`}
+                          annotation={activeAnnotation}
+                          content={msg.content}
+                          onSaveAssistantNote={onSaveAssistantNote}
+                        />
+                      )}
+                      <CopyMarkdownButton markdown={msg.content} />
+                    </div>
                   ) : null}
                 </div>
 
@@ -927,11 +1312,13 @@ export function RightChatPanel({
                 )}
 
                 {msg.content && (
-                  <MarkdownContent
-                    content={msg.content}
-                    citationTargets={msg.citation_targets}
-                    onCitationClick={onCitationClick}
-                  />
+                  <div data-assistant-markdown>
+                    <MarkdownContent
+                      content={msg.content}
+                      citationTargets={msg.citation_targets}
+                      onCitationClick={onCitationClick}
+                    />
+                  </div>
                 )}
 
                 {/* Sent crop thumbnails (fetched with JWT -> Blob URL) */}
@@ -969,6 +1356,7 @@ export function RightChatPanel({
             );
           })
         )}
+        </div>
       </div>
 
       {/* Unified Composer */}
@@ -980,7 +1368,7 @@ export function RightChatPanel({
               <button
                 key={prompt}
                 type="button"
-                onClick={() => onSendQuestion(prompt)}
+                onClick={() => sendWithOptionalQuote(prompt)}
                 className="px-2.5 py-1 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
               >
                 {prompt}
@@ -1015,22 +1403,95 @@ export function RightChatPanel({
         >
           {pendingRegion && (
             <div className="px-3 py-1.5 bg-[#FEF3C7] border-b border-[#FDE68A] text-[#92400E] text-[11.5px] flex items-center justify-between gap-2">
+              {pendingRegion.crop_focus && (
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewImage(
+                        pendingRegion.crop_focus!.dataUrl,
+                        `第 ${pendingRegion.pdf_page} 页局部裁图`
+                      )
+                    }
+                    title="点击放大预览将发送的局部高清裁图"
+                    className="block w-12 h-10 rounded-md overflow-hidden border border-[#F59E0B]/50 bg-white cursor-pointer"
+                  >
+                    <img
+                      src={pendingRegion.crop_focus.dataUrl}
+                      alt={pendingRegion.crop_focus.name}
+                      className="w-full h-full object-contain"
+                    />
+                  </button>
+                  {onClearPendingRegionCrop && (
+                    <button
+                      type="button"
+                      onClick={onClearPendingRegionCrop}
+                      title="仅移除局部裁图（保留纯选区坐标）"
+                      aria-label="仅移除局部裁图"
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#1C1917] text-white flex items-center justify-center shadow-xs hover:bg-[#DC2626] transition-colors cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="min-w-0 flex-1">
                 <div className="font-medium font-mono tabular-nums truncate">
-                  已选第 {pendingRegion.pdf_page} 页 [
+                  {hasActiveSession ? '追问选区 · ' : '已选'}第 {pendingRegion.pdf_page} 页 [
                   {pendingRegion.bbox.map((v) => Math.round(v)).join(', ')}]
                 </div>
+                {pendingRegion.crop_focus && (
+                  <div className="text-[10.5px] text-[#B45309] truncate">
+                    已附局部高清裁图（点 × 可仅留坐标）
+                  </div>
+                )}
                 {pendingRegion.selected_text && (
                   <div className="text-[11px] text-[#B45309] truncate">
                     “{pendingRegion.selected_text}”
                   </div>
                 )}
               </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {hasActiveSession && onConvertRegionToNewAnnotation && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onConvertRegionToNewAnnotation}
+                    title="保留此选区并另起独立 PDF 选区标签对话"
+                    className="px-2 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FDE68A] text-[10.5px] font-medium text-[#92400E] cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
+                  >
+                    改建新标签
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClearPendingRegion}
+                  title="清除选区"
+                  className="p-0.5 rounded hover:bg-[#FDE68A] text-[#92400E] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pendingQuote && (
+            <div className="px-3 py-1.5 bg-[#F5F3EE] border-b border-[#E6E4DD] border-l-2 border-l-[var(--amber-accent)] text-[11.5px] flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="text-[10.5px] font-medium text-[#B45309] inline-flex items-center gap-1">
+                  <MessageSquareQuote className="w-3 h-3 shrink-0" />
+                  <span>引用 AI 回复追问</span>
+                </div>
+                <div className="text-[11px] text-[#57606A] line-clamp-2 whitespace-pre-wrap break-words">
+                  {pendingQuote}
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={onClearPendingRegion}
-                title="清除选区"
-                className="p-0.5 rounded hover:bg-[#FDE68A] text-[#92400E] cursor-pointer shrink-0"
+                onClick={() => setPendingQuote(null)}
+                title="清除引用"
+                aria-label="清除引用"
+                className="p-0.5 rounded hover:bg-[#E5E7EB] text-[#8C959F] hover:text-[#1F2328] cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1094,9 +1555,11 @@ export function RightChatPanel({
                     ? 'AI 索引构建完成后自动解锁提问…'
                     : isParseFailed
                       ? '论文解析失败，请先重新上传解析…'
-                      : '针对论文或框选区域提问，支持 Ctrl+V 粘贴截图…'
+                      : pendingQuote
+                        ? '输入针对上述引用的追问（留空 Enter 将自动请求详细解释）…'
+                        : '针对论文或框选区域提问，支持 Ctrl+V 粘贴截图…'
             }
-            className="w-full min-h-[58px] max-h-[140px] resize-y px-3 pt-2.5 pb-1 bg-transparent focus:outline-none text-[13px] text-[#1F2328] placeholder:text-[#8C959F] disabled:cursor-not-allowed disabled:opacity-65"
+            className="chat-composer-input w-full min-h-[58px] max-h-[140px] resize-y px-3 pt-2.5 pb-1 bg-transparent focus:outline-none text-[#1F2328] placeholder:text-[#8C959F] disabled:cursor-not-allowed disabled:opacity-65"
           />
 
           <input
@@ -1119,14 +1582,57 @@ export function RightChatPanel({
               >
                 <ImagePlus className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[11px] text-[#8C959F] truncate">
+              <div
+                className="inline-flex items-center rounded-lg border border-[#E6E4DD] bg-white overflow-hidden shrink-0"
+                role="group"
+                aria-label="调整 AI 问答字号"
+              >
+                <button
+                  type="button"
+                  disabled={chatFontScale <= CHAT_FONT_SCALE_STEPS[0]}
+                  onClick={() => handleChatFontStep(-1)}
+                  title="缩小 AI 问答字号"
+                  className="h-7 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed transition-colors"
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateChatFontScale(DEFAULT_CHAT_FONT_SCALE)}
+                  title="点击恢复默认字号"
+                  className="h-7 px-1.5 border-x border-[#E6E4DD] hover:bg-[#F5F3EE] text-[10.5px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] cursor-pointer transition-colors"
+                >
+                  {Math.round(chatFontScale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  disabled={chatFontScale >= CHAT_FONT_SCALE_STEPS[CHAT_FONT_SCALE_STEPS.length - 1]}
+                  onClick={() => handleChatFontStep(1)}
+                  title="放大 AI 问答字号"
+                  className="h-7 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed transition-colors"
+                >
+                  A+
+                </button>
+              </div>
+              <span className="text-[11px] text-[#8C959F] truncate hidden sm:inline">
                 {pendingImages.length > 0
-                  ? `已附 ${pendingImages.length}/${MAX_CHAT_IMAGES} 张图 · Enter 发送`
-                  : 'Enter 发送 · Ctrl+V 贴图'}
+                  ? `已附 ${pendingImages.length}/${MAX_CHAT_IMAGES} 张图`
+                  : 'Enter 发送'}
               </span>
             </div>
 
-            {busy ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <ContextMeterPill
+                visible={Boolean(paperId)}
+                contextStatus={contextStatus}
+                outputTokPerS={latestRun?.usage?.output_tok_per_s}
+                fallbackWindowTokens={aiConfig?.context_window_tokens}
+                fallbackWindowSource={aiConfig?.context_window_source}
+                fallbackUsedTokens={
+                  latestRun?.usage?.answer_prompt_tokens || latestRun?.usage?.prompt_tokens || 0
+                }
+              />
+              {busy ? (
               <button
                 type="button"
                 onClick={onStopStreaming}
@@ -1144,7 +1650,7 @@ export function RightChatPanel({
                   !paperId ||
                   aiLocked ||
                   compressingImages ||
-                  (!input.trim() && pendingImages.length === 0)
+                  (!input.trim() && pendingImages.length === 0 && !pendingQuote)
                 }
                 className="ios-press h-8 px-3.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors shadow-xs"
               >
@@ -1152,6 +1658,7 @@ export function RightChatPanel({
                 <span>发送</span>
               </button>
             )}
+            </div>
           </div>
         </div>
       </div>

@@ -14,11 +14,14 @@ from openai import APIStatusError, APITimeoutError
 from deepagents_lab.llm_compat import create_chat_completion_compat, is_vision_unsupported_error
 from deepagents_lab.mineru import MinerUDocument
 from deepagents_lab.object_enrich import (
+    _encode_image_data_url,
     count_pending_enrich_objects,
+    detect_image_mime,
     enrich_objects,
     make_vlm_summarizer,
     quarantine_corrupt_cache,
 )
+from deepagents_lab.web.context import _matches_image_magic
 
 
 def _make_status_error(status_code: int, message: str = "upstream error") -> APIStatusError:
@@ -248,6 +251,46 @@ class ObjectEnrichTests(unittest.TestCase):
                 count_pending_enrich_objects(doc, {bid: "摘要" for bid in block_ids}),
                 0,
             )
+
+    def test_detect_image_mime_and_encode_data_url_use_magic_bytes(self) -> None:
+        """验证入站校验与出站编码共用文件头魔数单一真相源，彻底摆脱 Windows mimetypes 误判。"""
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-png"
+        jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg"
+        webp_bytes = b"RIFF\x24\x00\x00\x00WEBPfake-webp"
+
+        self.assertEqual(detect_image_mime(png_bytes), "image/png")
+        self.assertEqual(detect_image_mime(jpg_bytes), "image/jpeg")
+        self.assertEqual(detect_image_mime(webp_bytes), "image/webp")
+        with self.assertRaises(ValueError):
+            detect_image_mime(b"not-an-image")
+
+        self.assertTrue(_matches_image_magic(png_bytes, "png"))
+        self.assertTrue(_matches_image_magic(jpg_bytes, "jpeg"))
+        self.assertTrue(_matches_image_magic(webp_bytes, "webp"))
+        self.assertFalse(_matches_image_magic(webp_bytes, "jpeg"))
+        self.assertFalse(_matches_image_magic(b"GIF89a", "png"))
+
+        with TempDir() as tmp:
+            root = Path(tmp)
+            # 1) .webp 文件即使在 Windows mimetypes 返回 None 时也必须输出 image/webp
+            webp_file = root / "shot.webp"
+            webp_file.write_bytes(webp_bytes)
+            self.assertTrue(_encode_image_data_url(webp_file).startswith("data:image/webp;base64,"))
+
+            # 2) 扩展名与真实内容不符（fake.jpg 实际是 WebP/PNG 字节）时仍以真实魔数为准
+            deceptive_file = root / "fake.jpg"
+            deceptive_file.write_bytes(webp_bytes)
+            self.assertTrue(_encode_image_data_url(deceptive_file).startswith("data:image/webp;base64,"))
+
+            deceptive_png = root / "fake2.jpg"
+            deceptive_png.write_bytes(png_bytes)
+            self.assertTrue(_encode_image_data_url(deceptive_png).startswith("data:image/png;base64,"))
+
+            # 3) 非法字节拒绝盲猜兜底成 image/jpeg，显式抛出 ValueError
+            bad_file = root / "bad.jpg"
+            bad_file.write_bytes(b"plain-text-not-image")
+            with self.assertRaises(ValueError):
+                _encode_image_data_url(bad_file)
 
 
 if __name__ == "__main__":

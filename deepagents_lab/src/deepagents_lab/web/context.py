@@ -22,6 +22,7 @@ from ..agent.ppt.graph import SlidePlannerCaller, SlideRefinerCaller
 from ..agent.runner import PaperAgentService
 from ..agent.store import AgentStore
 from ..mineru import MinerUDocument
+from ..object_enrich import detect_image_mime
 from ..rag_answer import AnswerCaller
 from ..translation import TranslationCoordinator, TranslationLLM, TranslationStore
 from ..zilliz_store import PaperKnowledgeBase
@@ -53,13 +54,10 @@ def _validate_thread_id_segment(thread_id: str) -> str:
 
 def _matches_image_magic(raw: bytes, subtype: str) -> bool:
     """校验解码后的图片字节头魔数是否与声明的 MIME 子类型一致，防止伪造扩展名。"""
-    if subtype == "png":
-        return raw.startswith(b"\x89PNG\r\n\x1a\n")
-    if subtype == "jpeg":
-        return raw.startswith(b"\xff\xd8\xff")
-    if subtype == "webp":
-        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
-    return False
+    try:
+        return detect_image_mime(raw) == f"image/{subtype}"
+    except ValueError:
+        return False
 
 
 def _sanitize_image_name(raw_name: str, index: int, ext: str) -> str:
@@ -69,6 +67,66 @@ def _sanitize_image_name(raw_name: str, index: int, ext: str) -> str:
     if not cleaned:
         return f"paste-{index}.{ext}"
     return cleaned[:120]
+
+
+def _validate_and_decode_single_image(
+    item: Any,
+    *,
+    label: str,
+    fallback_index: int,
+) -> dict[str, Any]:
+    """校验并解码单张 Base64 Data URL 图片（MIME 白名单、头魔数、体积上限 2MB）。
+
+    参数：
+        item：字典或 `UserImagePayload` 对象。
+        label：报错提示中的中文标签（如 `"第 1 张图片"` 或 `"选区局部裁图（focus）"`）。
+        fallback_index：无文件名时用于生成兜底文件名的序号。
+    """
+    if isinstance(item, dict):
+        data_url = str(item.get("data_url") or "")
+        raw_name = str(item.get("name") or "")
+    else:
+        data_url = str(getattr(item, "data_url", "") or "")
+        raw_name = str(getattr(item, "name", "") or "")
+
+    if not data_url or len(data_url) > MAX_USER_IMAGE_DATA_URL_LEN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label}体积超出限制（单张最大 2MB）。",
+        )
+    match = _USER_IMAGE_DATA_URL_RE.match(data_url.strip())
+    if match is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label}格式不支持，仅允许 PNG、JPEG 或 WebP。",
+        )
+    subtype = match.group(1).lower()
+    b64_body = re.sub(r"\s+", "", match.group(2))
+    try:
+        raw = base64.b64decode(b64_body, validate=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} Base64 数据损坏。",
+        ) from exc
+
+    if not (1 <= len(raw) <= MAX_USER_IMAGE_BYTES):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label}体积超出限制（单张最大 2MB）。",
+        )
+    if not _matches_image_magic(raw, subtype):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label}文件内容与声明格式（{subtype}）不匹配。",
+        )
+
+    ext = "jpg" if subtype == "jpeg" else subtype
+    return {
+        "raw": raw,
+        "ext": ext,
+        "name": _sanitize_image_name(raw_name, fallback_index, ext),
+    }
 
 
 def validate_and_decode_user_images(images: list[Any] | None) -> list[dict[str, Any]]:
@@ -88,55 +146,39 @@ def validate_and_decode_user_images(images: list[Any] | None) -> list[dict[str, 
             status_code=400,
             detail=f"单条消息最多支持上传 {MAX_USER_IMAGES} 张图片。",
         )
+    return [
+        _validate_and_decode_single_image(item, label=f"第 {idx} 张图片", fallback_index=idx)
+        for idx, item in enumerate(items, start=1)
+    ]
 
-    decoded: list[dict[str, Any]] = []
-    for idx, item in enumerate(items, start=1):
-        if isinstance(item, dict):
-            data_url = str(item.get("data_url") or "")
-            raw_name = str(item.get("name") or "")
-        else:
-            data_url = str(getattr(item, "data_url", "") or "")
-            raw_name = str(getattr(item, "name", "") or "")
 
-        if not data_url or len(data_url) > MAX_USER_IMAGE_DATA_URL_LEN:
-            raise HTTPException(
-                status_code=400,
-                detail=f"第 {idx} 张图片体积超出限制（单张最大 2MB）。",
-            )
-        match = _USER_IMAGE_DATA_URL_RE.match(data_url.strip())
-        if match is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"第 {idx} 张图片格式不支持，仅允许 PNG、JPEG 或 WebP。",
-            )
-        subtype = match.group(1).lower()
-        b64_body = re.sub(r"\s+", "", match.group(2))
-        try:
-            raw = base64.b64decode(b64_body, validate=True)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"第 {idx} 张图片 Base64 数据损坏。",
-            ) from exc
+def validate_and_decode_region_crops(region_crops: Any | None) -> dict[str, dict[str, Any]]:
+    """校验并解码独立契约 `region_crops` 中的 `focus` 与可选 `context` 裁图。
 
-        if not (1 <= len(raw) <= MAX_USER_IMAGE_BYTES):
-            raise HTTPException(
-                status_code=400,
-                detail=f"第 {idx} 张图片体积超出限制（单张最大 2MB）。",
-            )
-        if not _matches_image_magic(raw, subtype):
-            raise HTTPException(
-                status_code=400,
-                detail=f"第 {idx} 张图片文件内容与声明格式（{subtype}）不匹配。",
-            )
+    与 `user_images` 彼此正交，不占用用户贴图配额；复用单图魔数与 2MB 上限校验。
 
-        ext = "jpg" if subtype == "jpeg" else subtype
-        decoded.append(
-            {
-                "raw": raw,
-                "ext": ext,
-                "name": _sanitize_image_name(raw_name, idx, ext),
-            }
+    参数：
+        region_crops：Pydantic `RegionCropsPayload` 或等价字典。
+    """
+    if region_crops is None:
+        return {}
+    decoded: dict[str, dict[str, Any]] = {}
+    slot_specs = (
+        ("focus", "选区局部裁图（focus）", 1),
+        ("context", "选区整图上下文（context）", 2),
+    )
+    for key, label, idx in slot_specs:
+        raw_slot = (
+            region_crops.get(key)
+            if isinstance(region_crops, dict)
+            else getattr(region_crops, key, None)
+        )
+        if raw_slot is None:
+            continue
+        decoded[key] = _validate_and_decode_single_image(
+            raw_slot,
+            label=label,
+            fallback_index=idx,
         )
     return decoded
 
@@ -244,27 +286,109 @@ def enrich_user_images(
     return enriched
 
 
+def save_region_crops(
+    decoded_crops: dict[str, dict[str, Any]],
+    *,
+    mineru_dir: Path,
+    thread_id: str,
+) -> dict[str, dict[str, Any]]:
+    """将选区裁图按会话隔离落盘到 `mineru_dir/images/user_uploads/{thread_id}/`，便于级联清理。"""
+    if not decoded_crops:
+        return {}
+    safe_tid = _validate_thread_id_segment(thread_id)
+    uploads_root = (mineru_dir.resolve() / "images" / "user_uploads").resolve()
+    upload_dir = (uploads_root / safe_tid).resolve()
+    if upload_dir == uploads_root or not upload_dir.is_relative_to(uploads_root):
+        raise ValueError(f"非法的用户图片目录：{upload_dir}")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    saved: dict[str, dict[str, Any]] = {}
+    for key in ("focus", "context"):
+        item = decoded_crops.get(key)
+        if not item:
+            continue
+        ext = item["ext"]
+        filename = f"region_{key}_{uuid.uuid4().hex[:12]}.{ext}"
+        abs_path = (upload_dir / filename).resolve()
+        abs_path.write_bytes(item["raw"])
+        rel_path = f"images/user_uploads/{safe_tid}/{filename}"
+        saved[key] = {
+            "path": rel_path,
+            "abs_path": str(abs_path),
+            "name": item["name"],
+        }
+    return saved
+
+
+def enrich_region_crops(
+    region_crops: dict[str, Any] | None,
+    *,
+    paper_id: str,
+    mineru_dir: Path,
+) -> dict[str, dict[str, Any]]:
+    """为 `region_crops` 中的 `focus`/`context` 补充可预览的 `/api/papers/{paper_id}/crop?path=...` URL。"""
+    if not isinstance(region_crops, dict) or not region_crops:
+        return {}
+    resolved_root = mineru_dir.resolve()
+    images_root = (resolved_root / "images").resolve()
+    enriched: dict[str, dict[str, Any]] = {}
+    for key in ("focus", "context"):
+        item = region_crops.get(key)
+        if not isinstance(item, dict):
+            continue
+        copy_item: dict[str, Any] = {
+            "path": item.get("path", ""),
+            "name": item.get("name", ""),
+        }
+        raw_path = copy_item["path"]
+        if isinstance(raw_path, str) and raw_path.strip():
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                candidate = (resolved_root / candidate).resolve()
+            else:
+                candidate = candidate.resolve()
+            if candidate.is_relative_to(images_root) and candidate.is_file():
+                rel_path = candidate.relative_to(resolved_root).as_posix()
+                copy_item["path"] = rel_path
+                copy_item["url"] = (
+                    f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel_path, safe='/')}"
+                )
+        enriched[key] = copy_item
+    return enriched
+
+
 def enrich_message_user_images(
     messages: list[dict[str, Any]],
     *,
     paper_id: str,
     mineru_dir: Path,
 ) -> list[dict[str, Any]]:
-    """为历史消息列表中所有携带 `user_images` 的用户消息补充鉴权预览 URL。"""
+    """为历史消息列表中所有携带 `user_images` 或 `region_crops` 的用户消息补充鉴权预览 URL。"""
     if not messages:
         return []
     out: list[dict[str, Any]] = []
     for msg in messages:
-        if isinstance(msg, dict) and msg.get("user_images"):
-            copy_msg = dict(msg)
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        has_user_imgs = bool(msg.get("user_images"))
+        has_crops = isinstance(msg.get("region_crops"), dict) and bool(msg.get("region_crops"))
+        if not has_user_imgs and not has_crops:
+            out.append(msg)
+            continue
+        copy_msg = dict(msg)
+        if has_user_imgs:
             copy_msg["user_images"] = enrich_user_images(
                 msg["user_images"],
                 paper_id=paper_id,
                 mineru_dir=mineru_dir,
             )
-            out.append(copy_msg)
-        else:
-            out.append(msg)
+        if has_crops:
+            copy_msg["region_crops"] = enrich_region_crops(
+                msg["region_crops"],
+                paper_id=paper_id,
+                mineru_dir=mineru_dir,
+            )
+        out.append(copy_msg)
     return out
 
 

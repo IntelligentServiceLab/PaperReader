@@ -28,6 +28,7 @@ import {
   Sparkles,
   Square,
   Table2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -87,6 +88,9 @@ interface PaperTranslationPaneProps {
   loadError?: string | null;
   isFullTranslating: boolean;
   retryingBlockIds: Set<string>;
+  blockErrors?: Record<string, string>;
+  rateLimitNotice?: string | null;
+  onDismissBlockError?: (blockId: string) => void;
   activeBlockId: string | null;
   syncScroll: boolean;
   onToggleSyncScroll: () => void;
@@ -594,11 +598,22 @@ function TranslationSelectionPopover({
   );
 }
 
+function splitNormalizedError(message: string): { main: string; detail: string | null } {
+  const trimmed = (message || '').trim();
+  const match = trimmed.match(/^(.*?)（([\s\S]+)）$/);
+  if (match && match[1].trim() && match[2].trim()) {
+    return { main: match[1].trim(), detail: match[2].trim() };
+  }
+  return { main: trimmed, detail: null };
+}
+
 const TranslationBlockCard = memo(function TranslationBlockCard({
   block,
   isActive,
   isRetrying,
   isOnlyMode,
+  inlineError,
+  onDismissError,
   onSelect,
   onRetryBlock,
   onPreviewImage,
@@ -607,6 +622,8 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
   isActive: boolean;
   isRetrying: boolean;
   isOnlyMode: boolean;
+  inlineError?: string | null;
+  onDismissError?: (blockId: string) => void;
   onSelect: (block: TranslationBlock) => void;
   onRetryBlock: (blockId: string) => void;
   onPreviewImage: (blobUrl: string, caption: string) => void;
@@ -615,6 +632,12 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
   const [showTableImage, setShowTableImage] = useState(false);
   const [refExpanded, setRefExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [errorDetailExpanded, setErrorDetailExpanded] = useState(false);
+
+  const parsedInlineError = useMemo(
+    () => (inlineError ? splitNormalizedError(inlineError) : null),
+    [inlineError]
+  );
 
   const tableData = useMemo(
     () => (block.block_type === 'table' ? buildTableRenderData(block) : null),
@@ -1053,11 +1076,56 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
         </div>
       )}
 
-      {block.error && block.block_type !== 'table' && (
-        <div className="mt-1.5 text-[11.5px] text-[#DC2626] flex items-center gap-1">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{block.error}</span>
+      {parsedInlineError ? (
+        <div
+          role="alert"
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2 rounded-xl border border-[var(--danger-tint-border)] bg-[var(--danger-tint-bg)] px-3 py-2 text-[12px] text-[var(--danger-tint-text)] cursor-default"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-3.5 h-3.5 text-[var(--danger-accent)] shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-snug">
+                <span>{parsedInlineError.main}</span>
+                {parsedInlineError.detail && (
+                  <button
+                    type="button"
+                    onClick={() => setErrorDetailExpanded((v) => !v)}
+                    className="text-[11px] font-medium underline decoration-dotted underline-offset-2 opacity-85 hover:opacity-100 cursor-pointer"
+                  >
+                    {errorDetailExpanded ? '收起详情' : '查看详情'}
+                  </button>
+                )}
+              </div>
+              {errorDetailExpanded && parsedInlineError.detail && (
+                <div className="rounded-lg border border-[var(--danger-tint-border)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] font-mono leading-relaxed text-[var(--text-sub)] break-all">
+                  {parsedInlineError.detail}
+                </div>
+              )}
+            </div>
+            {onDismissError && (
+              <button
+                type="button"
+                aria-label="关闭错误提示"
+                onClick={() => {
+                  setErrorDetailExpanded(false);
+                  onDismissError(block.block_id);
+                }}
+                className="p-0.5 rounded-md opacity-70 hover:opacity-100 hover:bg-[var(--danger-tint-bg-strong)] cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
+      ) : (
+        block.error &&
+        block.block_type !== 'table' && (
+          <div className="mt-1.5 text-[11.5px] text-[var(--danger-tint-text)] flex items-center gap-1">
+            <AlertCircle className="w-3.5 h-3.5 text-[var(--danger-accent)] shrink-0" />
+            <span>{block.error}</span>
+          </div>
+        )
       )}
     </div>
   );
@@ -1168,6 +1236,9 @@ export const PaperTranslationPane = forwardRef<
     loadError = null,
     isFullTranslating,
     retryingBlockIds,
+    blockErrors,
+    rateLimitNotice,
+    onDismissBlockError,
     activeBlockId,
     syncScroll,
     onToggleSyncScroll,
@@ -1201,9 +1272,13 @@ export const PaperTranslationPane = forwardRef<
   const onSelectBlockRef = useRef(onSelectBlock);
   const onRetryBlockRef = useRef(onRetryBlock);
   const onPreviewImageRef = useRef(onPreviewImage);
+  const onDismissBlockErrorRef = useRef(onDismissBlockError);
   onSelectBlockRef.current = onSelectBlock;
   onRetryBlockRef.current = onRetryBlock;
   onPreviewImageRef.current = onPreviewImage;
+  useEffect(() => {
+    onDismissBlockErrorRef.current = onDismissBlockError;
+  }, [onDismissBlockError]);
 
   const clearTransSelection = useCallback((clearNative = false) => {
     setTransSelection(null);
@@ -1278,6 +1353,10 @@ export const PaperTranslationPane = forwardRef<
   );
   const stablePreviewImage = useCallback(
     (blobUrl: string, caption: string) => onPreviewImageRef.current(blobUrl, caption),
+    []
+  );
+  const stableDismissBlockError = useCallback(
+    (blockId: string) => onDismissBlockErrorRef.current?.(blockId),
     []
   );
 
@@ -1639,6 +1718,15 @@ export const PaperTranslationPane = forwardRef<
                   className="h-full rounded-full bg-gradient-to-r from-[#D97706] to-[#F59E0B] transition-all duration-300"
                 />
               </div>
+              {rateLimitNotice && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-[var(--amber-tint-border)] bg-[var(--amber-tint-bg)] text-[11px] font-medium text-[var(--amber-ink)] whitespace-nowrap"
+                >
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                  <span>{rateLimitNotice}</span>
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -2093,6 +2181,8 @@ export const PaperTranslationPane = forwardRef<
                               isActive={activeBlockId === block.block_id}
                               isRetrying={retryingBlockIds.has(block.block_id)}
                               isOnlyMode={isOnlyMode}
+                              inlineError={blockErrors?.[block.block_id] ?? null}
+                              onDismissError={onDismissBlockError ? stableDismissBlockError : undefined}
                               onSelect={stableSelectBlock}
                               onRetryBlock={stableRetryBlock}
                               onPreviewImage={stablePreviewImage}

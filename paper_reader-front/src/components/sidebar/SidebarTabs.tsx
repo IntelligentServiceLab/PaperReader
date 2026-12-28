@@ -52,7 +52,7 @@ export function SidebarTabs({
           }`}
         >
           <Bookmark className="w-3.5 h-3.5 shrink-0" />
-          <span>批注</span>
+          <span>笔记</span>
           {totalNotesCount > 0 && (
             <span className="px-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10px] font-mono tabular-nums">
               {totalNotesCount}

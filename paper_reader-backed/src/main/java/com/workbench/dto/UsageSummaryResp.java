@@ -6,6 +6,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
+
 /**
  * 用户 AI 用量统计看板响应。
  */
@@ -33,9 +35,15 @@ public class UsageSummaryResp {
     @JsonProperty("total_cached_tokens")
     private long totalCachedTokens;
 
+    @JsonProperty("total_sent_images")
+    private long totalSentImages;
+
     @JsonProperty("avg_cache_hit_rate")
     private double avgCacheHitRate;
 
     @JsonProperty("avg_duration_ms")
     private double avgDurationMs;
+
+    @JsonProperty("by_route")
+    private List<UsageRouteRow> byRoute;
 }

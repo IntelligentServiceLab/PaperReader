@@ -7,6 +7,12 @@ import type {
   PdfHighlightItem,
 } from '../../types/workbench';
 import {
+  isCommentedAnnotation,
+  isCommentedHighlight,
+  isPlainHighlight,
+  isTextBoxHighlight,
+} from '../../utils/exportNotes';
+import {
   getHighlightColorMeta,
   HIGHLIGHT_COLORS,
   mergeBBoxes,
@@ -18,10 +24,12 @@ interface AnnotationsPanelProps {
   annotations: AnnotationItem[];
   highlights: PdfHighlightItem[];
   totalNotesCount: number;
+  plainHighlightsCount: number;
   activeAnnotationId: string | null;
   activeHighlightId?: number | null;
   busy: boolean;
   annFilter: AnnotationFilter;
+  onAnnFilterChange: (next: AnnotationFilter) => void;
   filterText: string;
   onJumpToHighlightRect: (pdfPage: number, bbox: BBox, highlightId: number) => void;
   onOpenAnnotation: (annotationId: string) => void;
@@ -36,10 +44,12 @@ export function AnnotationsPanel({
   annotations,
   highlights,
   totalNotesCount,
+  plainHighlightsCount,
   activeAnnotationId,
   activeHighlightId = null,
   busy,
   annFilter,
+  onAnnFilterChange,
   filterText,
   onJumpToHighlightRect,
   onOpenAnnotation,
@@ -67,9 +77,18 @@ export function AnnotationsPanel({
 
     if (annFilter !== 'ai') {
       for (const hl of highlights) {
-        const isTextBox = hl.kind === 'textbox';
-        if (annFilter === 'textbox' && !isTextBox) continue;
-        if (annFilter !== 'all' && annFilter !== 'textbox' && hl.color !== annFilter) continue;
+        if (annFilter === 'commented' && !isCommentedHighlight(hl)) continue;
+        if (annFilter === 'highlight_only' && !isPlainHighlight(hl)) continue;
+        if (annFilter === 'textbox' && !isTextBoxHighlight(hl)) continue;
+        if (
+          annFilter !== 'all' &&
+          annFilter !== 'commented' &&
+          annFilter !== 'highlight_only' &&
+          annFilter !== 'textbox' &&
+          hl.color !== annFilter
+        ) {
+          continue;
+        }
         if (q) {
           const textMatch = (hl.selected_text ?? '').toLowerCase().includes(q);
           const commentMatch = (hl.comment ?? '').toLowerCase().includes(q);
@@ -80,8 +99,9 @@ export function AnnotationsPanel({
       }
     }
 
-    if (annFilter === 'all' || annFilter === 'ai') {
+    if (annFilter === 'all' || annFilter === 'ai' || annFilter === 'commented') {
       for (const ann of annotations) {
+        if (annFilter === 'commented' && !isCommentedAnnotation(ann)) continue;
         if (q) {
           const textMatch = (ann.selected_text ?? '').toLowerCase().includes(q);
           const noteMatch = (ann.note ?? '').toLowerCase().includes(q);
@@ -142,9 +162,57 @@ export function AnnotationsPanel({
   }
 
   if (mergedFilteredNotes.length === 0) {
+    // 防空态误导护栏：默认「批注」下无手写批注但存在纯高亮或 AI 标签时，给出明确数量与一键切换按钮
+    if (annFilter === 'commented' && !filterText.trim() && totalNotesCount > 0) {
+      const otherParts: string[] = [];
+      if (plainHighlightsCount > 0) otherParts.push(`${plainHighlightsCount} 条纯高亮`);
+      if (annotations.length > 0) otherParts.push(`${annotations.length} 个 AI 标签`);
+
+      return (
+        <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2.5">
+          <div className="text-[12px] text-[#57606A] leading-relaxed">
+            当前无手写批注
+            {otherParts.length > 0 && (
+              <>
+                <br />
+                另有 {otherParts.join('、')}
+              </>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {plainHighlightsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onAnnFilterChange('highlight_only')}
+                className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
+              >
+                查看纯高亮
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onAnnFilterChange('all')}
+              className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+            >
+              查看全部
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center text-[12px] text-[#8C959F]">
-        未找到匹配的批注内容
+      <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2">
+        <div className="text-[12px] text-[#8C959F]">未找到匹配的笔记内容</div>
+        {annFilter !== 'all' && (
+          <button
+            type="button"
+            onClick={() => onAnnFilterChange('all')}
+            className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+          >
+            查看全部
+          </button>
+        )}
       </div>
     );
   }
@@ -154,7 +222,8 @@ export function AnnotationsPanel({
       {mergedFilteredNotes.map((entry) => {
         if (entry.kind === 'highlight') {
           const hl = entry.item;
-          const isTextBox = hl.kind === 'textbox';
+          const isTextBox = isTextBoxHighlight(hl);
+          const isPlain = isPlainHighlight(hl);
           const meta = getHighlightColorMeta(hl.color);
           const palette = isTextBox ? TEXTBOX_COLORS : HIGHLIGHT_COLORS;
           const isActive = activeHighlightId === hl.id;
@@ -201,7 +270,14 @@ export function AnnotationsPanel({
                       文字框
                     </span>
                   ) : (
-                    <span className="text-[10.5px] text-[#78716C]">{meta.label}</span>
+                    <>
+                      <span className="text-[10.5px] text-[#78716C]">{meta.label}</span>
+                      {isPlain && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#FAF9F6] border border-[#E6E4DD] text-[#8C959F] text-[10px]">
+                          纯高亮
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -309,6 +385,20 @@ export function AnnotationsPanel({
               ) : hl.comment?.trim() ? (
                 <div className="mt-1.5 px-2 py-1 rounded-lg bg-[#FAF9F6] border border-[#E6E4DD] text-[11.5px] text-[#57606A] line-clamp-2">
                   笔记：{hl.comment.trim()}
+                </div>
+              ) : isPlain ? (
+                <div
+                  className="mt-1.5 flex items-center justify-end"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => startEditingHl(hl)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] text-[#8C959F] hover:text-[#B45309] hover:bg-[#FFFBEB] cursor-pointer transition-colors"
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                    <span>写批注</span>
+                  </button>
                 </div>
               ) : null}
             </div>

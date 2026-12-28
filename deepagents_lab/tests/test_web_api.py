@@ -1109,6 +1109,357 @@ class GuardrailAndWebApiTests(unittest.TestCase):
             store.close()
             kb.close()
 
+    def test_ask_thread_and_annotation_with_override_region(self) -> None:
+        """验证 Web API 续聊同时携带 thread_id/annotation_id 与 region 时临时覆盖锚点、保留历史、不改原标签，非法坐标返回 400。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "demo_paper_override")
+            embeddings = _FakeEmbeddings()
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            kb.ingest_paper("demo_paper", mineru_dir, embeddings=embeddings)
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            seen_anchors: list[dict[str, Any] | None] = []
+            seen_history_lens: list[int] = []
+
+            def fake_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                seen_anchors.append(payload.get("origin_anchor"))
+                seen_history_lens.append(len(payload.get("history") or []))
+                return {
+                    "route": "paper_qa",
+                    "resolved_question": payload["question"],
+                    "sub_queries": ["双流融合架构 准确率"],
+                    "need_visual_ids": [],
+                    "need_parent_ids": [],
+                    "calculations": [],
+                }
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=fake_planner,
+                reflector=lambda _p: {"sufficient": True, "reason": "ok"},
+                answerer=lambda _m: "已依据当前上下文回答。",
+            )
+
+            with TestClient(app) as client:
+                # 1) 先在第 1 页创建原始选区标签
+                first = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "解释第 1 页图 1",
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 880, 560]},
+                        "selected_text": "图 1 双流融合架构图",
+                    },
+                )
+                self.assertEqual(first.status_code, 200)
+                first_data = first.json()
+                ann_id = first_data["annotation_id"]
+                thread_id = first_data["thread_id"]
+
+                # 2) thread_id + 第 2 页临时 region 续聊
+                via_thread = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "结合第 2 页结论段说明准确率",
+                        "thread_id": thread_id,
+                        "region": {"pdf_page": 2, "bbox": [80, 150, 900, 260]},
+                        "selected_text": "96.4%",
+                    },
+                )
+                self.assertEqual(via_thread.status_code, 200)
+                vt_data = via_thread.json()
+                self.assertEqual(vt_data["thread_id"], thread_id)
+                self.assertEqual(vt_data["annotation_id"], ann_id)
+                self.assertEqual(vt_data["origin_anchor"]["region"]["pdf_page"], 2)
+                self.assertEqual(vt_data["origin_anchor"]["selected_text"], "96.4%")
+                self.assertEqual(seen_history_lens[-1], 2)
+                self.assertIsNotNone(seen_anchors[-1])
+                self.assertEqual(seen_anchors[-1]["region"]["pdf_page"], 2)  # type: ignore[index]
+
+                # 3) annotation_id + 第 2 页临时 region 续聊
+                via_ann = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "再核对一下这段文字",
+                        "annotation_id": ann_id,
+                        "region": {"pdf_page": 2, "bbox": [80, 70, 620, 120]},
+                        "selected_text": "2. 实验结论",
+                    },
+                )
+                self.assertEqual(via_ann.status_code, 200)
+                va_data = via_ann.json()
+                self.assertEqual(va_data["thread_id"], thread_id)
+                self.assertEqual(va_data["origin_anchor"]["region"]["pdf_page"], 2)
+                self.assertEqual(seen_history_lens[-1], 4)
+
+                # 4) 原持久化标签坐标与选中文本保持不变
+                opened = client.get(f"/api/annotations/{ann_id}").json()
+                self.assertEqual(opened["annotation"]["pdf_page"], 1)
+                self.assertEqual(opened["annotation"]["bbox"], [120.0, 280.0, 880.0, 560.0])
+                self.assertEqual(opened["annotation"]["selected_text"], "图 1 双流融合架构图")
+                self.assertEqual(len(opened["messages"]), 6)
+
+                # 5) 续聊传非法 bbox 时，同步与 SSE 入口均直接返回 HTTP 400
+                bad_sync = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "非法坐标",
+                        "thread_id": thread_id,
+                        "region": {"pdf_page": 2, "bbox": [900, 500, 100, 200]},
+                    },
+                )
+                self.assertEqual(bad_sync.status_code, 400)
+
+                bad_stream = client.post(
+                    "/api/papers/demo_paper/ask/stream",
+                    json={
+                        "question": "非法坐标",
+                        "annotation_id": ann_id,
+                        "region": {"pdf_page": 2, "bbox": [100, 200, 1200, 500]},
+                    },
+                )
+                self.assertEqual(bad_stream.status_code, 400)
+
+            store.close()
+            kb.close()
+
+    def test_region_crops_orthogonal_persisted_guarded_and_cleaned(self) -> None:
+        """验证独立 region_crops 契约：不占 3 张贴图配额、防 visual_direct/clarify、不破坏前缀、落盘鉴权预览与级联清理。"""
+        import base64
+
+        png_data_url = "data:image/png;base64," + base64.b64encode(_ONE_PIXEL_PNG).decode("ascii")
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "demo_paper_crops")
+            embeddings = _FakeEmbeddings()
+            kb = PaperKnowledgeBase(
+                zilliz_uri=":memory:",
+                meta_db_path=tmp_path / "kb_meta.sqlite3",
+            )
+            kb.ingest_paper("demo_paper", mineru_dir, embeddings=embeddings)
+            store = AgentStore(tmp_path / "agent.sqlite3")
+            planner_payloads: list[dict[str, Any]] = []
+            answerer_calls: list[list[dict[str, Any]]] = []
+            turn = {"n": 0}
+
+            def fake_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                planner_payloads.append(payload)
+                turn["n"] += 1
+                if turn["n"] == 1:
+                    return {
+                        "route": "paper_qa",
+                        "resolved_question": payload["question"],
+                        "sub_queries": ["双流融合架构"],
+                        "need_visual_ids": ["demo_paper:figure:p1-b2"],
+                    }
+                # 模拟携带 region_crops 时规划器误判 visual_direct，必须被强制纠偏回 paper_qa
+                return {
+                    "route": "visual_direct",
+                    "resolved_question": payload["question"],
+                    "sub_queries": ["双流融合架构"],
+                    "need_visual_ids": [],
+                }
+
+            def fake_answerer(messages: list[dict[str, Any]]) -> str:
+                answerer_calls.append(messages)
+                return "已依据局部裁图与论文正文回答。"
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=fake_planner,
+                reflector=lambda _p: {"sufficient": True, "reason": "ok"},
+                answerer=fake_answerer,
+            )
+
+            with TestClient(app) as client:
+                # 1) 首轮创建标签并查看 Fig. 1（使其进入 seen_image_ids）
+                first = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "解释图 1",
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 880, 560]},
+                    },
+                )
+                self.assertEqual(first.status_code, 200)
+                first_data = first.json()
+                ann_id = first_data["annotation_id"]
+                thread_id = first_data["thread_id"]
+
+                # 2) 第 2 轮同时传满 3 张外部贴图 + 1 张独立 region_crops.focus
+                second = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "仔细解释左半边子模块",
+                        "thread_id": thread_id,
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 480, 560]},
+                        "images": [
+                            {"data_url": png_data_url, "name": "ext1.png"},
+                            {"data_url": png_data_url, "name": "ext2.png"},
+                            {"data_url": png_data_url, "name": "ext3.png"},
+                        ],
+                        "region_crops": {
+                            "focus": {"data_url": png_data_url, "name": "region-p1-focus.png"}
+                        },
+                    },
+                )
+                self.assertEqual(second.status_code, 200)
+                sec_data = second.json()
+                self.assertEqual(sec_data["route"], "paper_qa")
+                self.assertTrue(planner_payloads[-1].get("has_region_crops"))
+                self.assertEqual(len(planner_payloads[-1].get("user_images") or []), 3)
+
+                # 验证末尾 user 消息包含独立 Focus 裁图且不破坏前序 Append-Only 消息
+                self.assertEqual(len(answerer_calls[1]), 4)
+                self.assertEqual(answerer_calls[1][0], answerer_calls[0][0])
+                self.assertEqual(answerer_calls[1][1], answerer_calls[0][1])
+                tail_text = "".join(
+                    p.get("text", "")
+                    for p in answerer_calls[1][-1]["content"]
+                    if isinstance(p, dict) and p.get("type") == "text"
+                )
+                self.assertIn("[当前论文选区高清局部裁图（Focus）]", tail_text)
+                # 已有前端局部裁图时不重复强行重发已见过的官方整图
+                self.assertEqual(sec_data["sent_images"], [])
+
+                # 3) 鉴权 crop URL 可访问且会话历史持久化 region_crops
+                focus_url = sec_data["region_crops"]["focus"]["url"]
+                focus_rel = sec_data["region_crops"]["focus"]["path"]
+                self.assertTrue(focus_url.startswith("/api/papers/demo_paper/crop?path="))
+                self.assertEqual(client.get(focus_url).status_code, 200)
+                self.assertTrue((mineru_dir / focus_rel).is_file())
+
+                opened = client.get(f"/api/annotations/{ann_id}").json()
+                self.assertEqual(
+                    opened["messages"][2]["region_crops"]["focus"]["url"],
+                    focus_url,
+                )
+
+                # 4) 非法 MIME 的 region_crops 在同步与流式入口均返回 400
+                bad_crop = {"focus": {"data_url": "data:image/svg+xml;base64,PHN2Zz4=", "name": "bad.svg"}}
+                self.assertEqual(
+                    client.post(
+                        "/api/papers/demo_paper/ask",
+                        json={"question": "test", "thread_id": thread_id, "region_crops": bad_crop},
+                    ).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/papers/demo_paper/ask/stream",
+                        json={"question": "test", "thread_id": thread_id, "region_crops": bad_crop},
+                    ).status_code,
+                    400,
+                )
+
+                # 5) 删除标签时级联清理 region_focus_* 文件
+                self.assertEqual(client.delete(f"/api/annotations/{ann_id}").status_code, 200)
+                self.assertFalse((mineru_dir / focus_rel).exists())
+
+            store.close()
+            kb.close()
+
+    def test_a31_routes_normalize_translation_and_qa_llm_errors(self) -> None:
+        """验证单块重译、问答同步/流式接口将上游 429/401 与非标准响应准确归一化透传（绝不返回 500 或裸 AttributeError）。"""
+        from deepagents_lab.llm_errors import LlmInvalidResponseError
+
+        with TempDir(prefix="a31-routes-") as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "demo_paper_a31")
+            embeddings = _FakeEmbeddings()
+            kb = PaperKnowledgeBase(zilliz_uri=":memory:", meta_db_path=tmp_path / "kb.sqlite3")
+            kb.ingest_paper("demo_paper", mineru_dir, embeddings=embeddings)
+            store = AgentStore(tmp_path / "agent.sqlite3")
+
+            mode = {"kind": "rate_limit"}
+
+            def flaky_trans_llm(_messages: list[dict[str, str]]):
+                if mode["kind"] == "rate_limit":
+                    raise _make_api_status_error(429, "rate limit exceeded")
+                raise _make_api_status_error(401, "invalid key")
+
+            def flaky_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                if mode["kind"] == "invalid_response":
+                    raise LlmInvalidResponseError(raw_preview="<html>502 Bad Gateway</html>")
+                if mode["kind"] == "quota":
+                    req = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+                    resp = httpx.Response(429, request=req)
+                    raise RateLimitError(
+                        "insufficient_quota",
+                        response=resp,
+                        body={"error": {"code": "insufficient_quota", "message": "余额不足"}},
+                    )
+                return {"route": "chitchat", "resolved_question": payload["question"]}
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=flaky_planner,
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "ok",
+                require_user_byok=False,
+                translation_llm=flaky_trans_llm,
+            )
+
+            with TestClient(app) as client:
+                snap = client.get("/api/papers/demo_paper/translation?lang=zh-CN").json()
+                bid = snap["pages"][0]["blocks"][0]["block_id"]
+
+                # 1) 单块重译 429 透传 HTTP 429（非 500）
+                mode["kind"] = "rate_limit"
+                r429 = client.post(
+                    f"/api/papers/demo_paper/translation/blocks/{bid}/retry",
+                    json={"lang": "zh-CN", "force": True},
+                )
+                self.assertEqual(r429.status_code, 429)
+                self.assertEqual(r429.json()["error_code"], "rate_limited")
+                self.assertIn("限流", r429.json()["detail"])
+
+                # 2) 单块重译 401 透传 HTTP 401
+                mode["kind"] = "auth_error"
+                r401 = client.post(
+                    f"/api/papers/demo_paper/translation/blocks/{bid}/retry",
+                    json={"lang": "zh-CN", "force": True},
+                )
+                self.assertEqual(r401.status_code, 401)
+                self.assertEqual(r401.json()["error_code"], "auth_error")
+                self.assertIn("API Key", r401.json()["detail"])
+
+                # 3) 问答同步与流式遇非标准响应 -> HTTP 502 / SSE error 事件 + invalid_response
+                mode["kind"] = "invalid_response"
+                ask_sync = client.post("/api/papers/demo_paper/ask", json={"question": "图 1 讲了什么？"})
+                self.assertEqual(ask_sync.status_code, 502)
+                self.assertEqual(ask_sync.json()["error_code"], "invalid_response")
+                self.assertIn("非标准响应", ask_sync.json()["detail"])
+                self.assertNotIn("AttributeError", ask_sync.json()["detail"])
+
+                ask_stream = client.post("/api/papers/demo_paper/ask/stream", json={"question": "图 1 讲了什么？"})
+                self.assertEqual(ask_stream.status_code, 200)
+                stream_events = [
+                    json.loads(line[5:].strip())
+                    for line in ask_stream.text.splitlines()
+                    if line.startswith("data:")
+                ]
+                err_ev = next(ev for ev in stream_events if ev["type"] == "error")
+                self.assertEqual(err_ev["error_code"], "invalid_response")
+                self.assertIn("非标准响应", err_ev["detail"])
+
+                # 4) 问答同步遇 429 insufficient_quota -> HTTP 429 + quota_exhausted
+                mode["kind"] = "quota"
+                ask_quota = client.post("/api/papers/demo_paper/ask", json={"question": "总结一下"})
+                self.assertEqual(ask_quota.status_code, 429)
+                self.assertEqual(ask_quota.json()["error_code"], "quota_exhausted")
+                self.assertIn("余额或配额已用尽", ask_quota.json()["detail"])
+
+            store.close()
+            kb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

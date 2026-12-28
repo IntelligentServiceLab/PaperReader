@@ -71,7 +71,30 @@ public final class CropUrlRewriter {
     }
 
     /**
-     * 改写会话/标签历史响应中 messages[].user_images[].url 为网关前缀。
+     * 改写 SSE done 事件 result.region_crops.{focus,context}.url 为网关前缀。
+     */
+    public static void rewriteRegionCropsInJsonNode(JsonNode resultNode) {
+        if (resultNode == null || !resultNode.isObject()) {
+            return;
+        }
+        JsonNode cropsNode = resultNode.get("region_crops");
+        if (cropsNode == null || !cropsNode.isObject()) {
+            return;
+        }
+        for (String slot : new String[]{"focus", "context"}) {
+            JsonNode item = cropsNode.get(slot);
+            if (item != null && item.isObject()) {
+                ObjectNode obj = (ObjectNode) item;
+                JsonNode urlNode = obj.get("url");
+                if (urlNode != null && urlNode.isTextual()) {
+                    obj.put("url", rewriteUrl(urlNode.asText()));
+                }
+            }
+        }
+    }
+
+    /**
+     * 改写会话/标签历史响应中 messages[].user_images[].url 与 messages[].region_crops.*.url 为网关前缀。
      */
     @SuppressWarnings("unchecked")
     public static void rewriteMessageUserImagesInMap(Map<String, Object> container) {
@@ -86,6 +109,25 @@ public final class CropUrlRewriter {
             if (msgItem instanceof Map) {
                 Map<String, Object> msgMap = (Map<String, Object>) msgItem;
                 rewriteSentImageList(msgMap.get("user_images"));
+                rewriteRegionCropsMap(msgMap.get("region_crops"));
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void rewriteRegionCropsMap(Object regionCropsObj) {
+        if (!(regionCropsObj instanceof Map)) {
+            return;
+        }
+        Map<String, Object> cropsMap = (Map<String, Object>) regionCropsObj;
+        for (String slot : new String[]{"focus", "context"}) {
+            Object itemObj = cropsMap.get(slot);
+            if (itemObj instanceof Map) {
+                Map<String, Object> itemMap = (Map<String, Object>) itemObj;
+                Object urlObj = itemMap.get("url");
+                if (urlObj instanceof String) {
+                    itemMap.put("url", rewriteUrl((String) urlObj));
+                }
             }
         }
     }

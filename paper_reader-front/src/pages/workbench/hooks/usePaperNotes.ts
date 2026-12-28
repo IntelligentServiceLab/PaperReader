@@ -30,7 +30,19 @@ import type {
   ThreadItem,
   TocItem,
 } from '../../../types/workbench';
-import { exportPaperNotesMarkdown } from '../../../utils/exportNotes';
+import {
+  DEFAULT_EXPORT_NOTES_OPTIONS,
+  exportPaperNotesMarkdown,
+  type ExportNotesOptions,
+} from '../../../utils/exportNotes';
+
+/** 与后端 UpdateAnnotationRequest @Size(max = 10000) 对齐的标签笔记长度上限。 */
+export const MAX_ANNOTATION_NOTE_LENGTH = 10000;
+
+export interface SaveAssistantNoteResult {
+  status: 'saved' | 'duplicate' | 'too_long' | 'error';
+  message?: string;
+}
 
 interface UsePaperNotesOptions {
   activePaperId: string | null;
@@ -138,12 +150,54 @@ export function usePaperNotes({
     }
   };
 
-  const handleExportNotes = async () => {
+  /**
+   * 安全追加 AI 回复到选区标签的 note 字段：
+   * - 原笔记非空时以 `\n\n---\n\n` 分隔追加，绝不覆盖手写笔记；
+   * - 防重复追加检测；
+   * - 对齐后端 @Size(max = 10000) 执行前端长度护栏，避免无意义 400 报错。
+   */
+  const handleAppendAnnotationNote = async (
+    annotationId: string,
+    content: string
+  ): Promise<SaveAssistantNoteResult> => {
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+      return { status: 'error', message: '回复内容为空' };
+    }
+
+    const target = annotations.find((a) => a.annotation_id === annotationId);
+    const existingNote = (target?.note ?? '').trim();
+
+    if (existingNote && existingNote.includes(trimmedContent)) {
+      return { status: 'duplicate' };
+    }
+
+    const nextNote = existingNote
+      ? `${existingNote}\n\n---\n\n${trimmedContent}`
+      : trimmedContent;
+
+    if (nextNote.length > MAX_ANNOTATION_NOTE_LENGTH) {
+      const msg = '该标签笔记已接近 10,000 字上限，请精简后再保存或先复制';
+      setBannerError(msg);
+      return { status: 'too_long', message: msg };
+    }
+
+    try {
+      await handleUpdateAnnotationNote(annotationId, nextNote);
+      return { status: 'saved' };
+    } catch {
+      return { status: 'error' };
+    }
+  };
+
+  const handleExportNotes = async (
+    options: ExportNotesOptions = DEFAULT_EXPORT_NOTES_OPTIONS
+  ) => {
     if (!activePaper || (!annotations.length && !highlights.length) || exportingNotes) return;
     setExportingNotes(true);
     setBannerError(null);
     try {
-      await exportPaperNotesMarkdown(activePaper, annotations, highlights);
+      await exportPaperNotesMarkdown(activePaper, annotations, highlights, options);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : '导出笔记失败');
     } finally {
@@ -282,6 +336,7 @@ export function usePaperNotes({
     loadPaperNotes,
     resetPaperNotes,
     handleUpdateAnnotationNote,
+    handleAppendAnnotationNote,
     deleteAnnotation,
     handleExportNotes,
     handleCreateHighlight,

@@ -153,7 +153,7 @@ export function PaperCard({
               ? 'bg-[#D97706] border-[#D97706] text-white opacity-100 scale-100'
               : selectionMode
                 ? 'bg-white border-[#D1D5DB] opacity-100 hover:border-[#D97706]'
-                : 'bg-white border-[#D1D5DB] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:border-[#D97706]'
+                : 'bg-white border-[#D1D5DB] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:border-[#D97706]'
           }`}
         >
           {selected && <Check className="w-3 h-3 stroke-[2.8]" />}
@@ -271,7 +271,7 @@ export function PaperCard({
                 className={`ios-press h-5 px-1.5 rounded-md border text-[10.5px] inline-flex items-center gap-1 max-w-[130px] cursor-pointer ${
                   collections.length > 0
                     ? 'bg-[#F5F3EE] border-[#E6E4DD] text-[#57606A] hover:border-[#D97706]/60 hover:text-[#B45309]'
-                    : 'border-dashed border-[#D1D5DB] text-[#8C959F] hover:border-[#D97706]/60 hover:text-[#B45309] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity'
+                    : 'border-dashed border-[#D1D5DB] text-[#8C959F] hover:border-[#D97706]/60 hover:text-[#B45309] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity'
                 }`}
               >
                 <Folder className="w-2.5 h-2.5 text-[#D97706] shrink-0" />
@@ -331,7 +331,7 @@ export function PaperCard({
                   onOpenTagPopover(paper, e.currentTarget.getBoundingClientRect())
                 }
                 title="添加、新建、编辑或删除标签"
-                className="ios-press h-5 px-1.5 rounded-full border border-dashed border-[#D1D5DB] text-[10px] text-[#8C959F] hover:border-[#D97706] hover:text-[#B45309] inline-flex items-center gap-0.5 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                className="ios-press h-5 px-1.5 rounded-full border border-dashed border-[#D1D5DB] text-[10px] text-[#8C959F] hover:border-[#D97706] hover:text-[#B45309] inline-flex items-center gap-0.5 cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity"
               >
                 <Plus className="w-2.5 h-2.5" />
                 <span>标签</span>

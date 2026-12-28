@@ -448,7 +448,7 @@ export function WorkbenchPage() {
               onChangeHighlightColor={(id, color) => notes.handleUpdateHighlight(id, { color })}
               onDeleteHighlight={notes.handleDeleteHighlight}
               onOpenThread={(id) => void conversation.handleOpenThread(id)}
-              onExportNotes={() => void notes.handleExportNotes()}
+              onExportNotes={(options) => void notes.handleExportNotes(options)}
             />
           </div>
         </div>
@@ -551,6 +551,9 @@ export function WorkbenchPage() {
           translationLoadError={translation.translationLoadError}
           isFullTranslating={translation.isFullTranslating}
           retryingBlockIds={translation.retryingBlockIds}
+          blockErrors={translation.blockErrors}
+          rateLimitNotice={translation.rateLimitNotice}
+          onDismissBlockError={translation.dismissBlockError}
           activeTransBlockId={notes.activeTransBlockId}
           syncScroll={translation.syncScroll}
           onToggleSyncScroll={() => translation.setSyncScroll((v) => !v)}
@@ -620,16 +623,20 @@ export function WorkbenchPage() {
               pendingRegion={notes.pendingRegion}
               messages={conversation.messages}
               latestRun={conversation.latestRun}
+              contextStatus={conversation.contextStatus}
               busy={conversation.busy}
               compacting={conversation.compacting}
               focusInputTrigger={conversation.chatFocusTrigger}
               onNewThread={conversation.handleNewThread}
               onCompactThread={() => void conversation.handleCompactThread()}
               onClearPendingRegion={() => notes.setPendingRegion(null)}
+              onClearPendingRegionCrop={conversation.handleClearPendingRegionCrop}
+              onConvertRegionToNewAnnotation={conversation.handleConvertRegionToNewAnnotation}
               onSendQuestion={(q, images) =>
                 void conversation.sendQuestionInternal(q, undefined, images)
               }
               onStopStreaming={conversation.handleStopStreaming}
+              onSaveAssistantNote={notes.handleAppendAnnotationNote}
               onCitationClick={notes.handleCitationClick}
               onPreviewImage={(src, caption) => shell.setPreviewImg({ src, caption })}
             />

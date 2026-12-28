@@ -8,10 +8,17 @@ import type {
   TocItem,
   ViewportAnchor,
 } from '../../types/workbench';
+import type { ExportNotesOptions } from '../../utils/exportNotes';
 
 export type LeftTabKey = 'toc' | 'annotations' | 'threads';
 export type TocSubTab = 'outline' | 'thumbnails';
-export type AnnotationFilter = 'all' | 'ai' | 'textbox' | HighlightColor;
+export type AnnotationFilter =
+  | 'all'
+  | 'commented'
+  | 'highlight_only'
+  | 'ai'
+  | 'textbox'
+  | HighlightColor;
 
 export type MergedNoteItem =
   | { kind: 'highlight'; page: number; item: PdfHighlightItem }
@@ -46,5 +53,5 @@ export interface LeftSidebarProps {
   onChangeHighlightColor: (id: number, color: HighlightColor) => Promise<void>;
   onDeleteHighlight: (id: number) => Promise<void>;
   onOpenThread: (threadId: string) => void;
-  onExportNotes: () => void;
+  onExportNotes: (options: ExportNotesOptions) => void;
 }

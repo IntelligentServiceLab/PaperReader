@@ -52,9 +52,12 @@ export interface PdfWorkspaceProps {
   highlights: PdfHighlightItem[];
   equationBBoxesByPage?: Record<number, BBox[]>;
   textBBoxesByPage?: Record<number, BBox[]>;
+  visualBBoxesByPage?: Record<number, BBox[]>;
   activeHighlightId?: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
+  visualBBoxes?: BBox[];
+  textBBoxes?: BBox[];
   tocHighlight?: TocHighlightTarget | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
@@ -131,6 +134,8 @@ export interface PageBoxProps {
   focusedHighlightId: number | null;
   activeAnnotationId: string | null;
   pendingRegion: PendingRegion | null;
+  visualBBoxes?: BBox[];
+  textBBoxes?: BBox[];
   tocHighlight?: TocHighlightTarget | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;

@@ -130,7 +130,10 @@ public class ChatProxyService {
         boolean hasQuestion = StringUtils.hasText(request.getQuestion());
         List<AskRequest.UserImageDto> images = request.getImages();
         boolean hasImages = images != null && !images.isEmpty();
-        if (!hasQuestion && !hasImages) {
+        AskRequest.RegionCropsDto regionCrops = request.getRegionCrops();
+        boolean hasRegionCrops = regionCrops != null
+                && (regionCrops.getFocus() != null || regionCrops.getContext() != null);
+        if (!hasQuestion && !hasImages && !hasRegionCrops) {
             throw BizException.badRequest("请输入问题或粘贴图片");
         }
         if (hasImages) {
@@ -138,26 +141,37 @@ public class ChatProxyService {
                 throw BizException.badRequest("单次最多上传 3 张图片");
             }
             for (int i = 0; i < images.size(); i++) {
-                AskRequest.UserImageDto img = images.get(i);
-                String dataUrl = img != null ? img.getDataUrl() : null;
-                if (!StringUtils.hasText(dataUrl)) {
-                    throw BizException.badRequest("第 " + (i + 1) + " 张图片数据为空");
-                }
-                if (dataUrl.length() > MAX_USER_IMAGE_DATA_URL_LEN) {
-                    throw BizException.badRequest("第 " + (i + 1) + " 张图片体积超出限制（单张最大 2MB）");
-                }
-                String trimmed = dataUrl.trim().toLowerCase();
-                boolean allowed = false;
-                for (String prefix : ALLOWED_DATA_URL_PREFIXES) {
-                    if (trimmed.startsWith(prefix)) {
-                        allowed = true;
-                        break;
-                    }
-                }
-                if (!allowed) {
-                    throw BizException.badRequest("第 " + (i + 1) + " 张图片格式不支持，仅允许 PNG、JPEG 或 WebP");
-                }
+                validateSingleUserImage(images.get(i), "第 " + (i + 1) + " 张图片");
             }
+        }
+        if (regionCrops != null) {
+            if (regionCrops.getFocus() != null) {
+                validateSingleUserImage(regionCrops.getFocus(), "选区局部裁图（focus）");
+            }
+            if (regionCrops.getContext() != null) {
+                validateSingleUserImage(regionCrops.getContext(), "选区整图上下文（context）");
+            }
+        }
+    }
+
+    private void validateSingleUserImage(AskRequest.UserImageDto img, String label) {
+        String dataUrl = img != null ? img.getDataUrl() : null;
+        if (!StringUtils.hasText(dataUrl)) {
+            throw BizException.badRequest(label + "数据为空");
+        }
+        if (dataUrl.length() > MAX_USER_IMAGE_DATA_URL_LEN) {
+            throw BizException.badRequest(label + "体积超出限制（单张最大 2MB）");
+        }
+        String trimmed = dataUrl.trim().toLowerCase();
+        boolean allowed = false;
+        for (String prefix : ALLOWED_DATA_URL_PREFIXES) {
+            if (trimmed.startsWith(prefix)) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            throw BizException.badRequest(label + "格式不支持，仅允许 PNG、JPEG 或 WebP");
         }
     }
 
@@ -175,14 +189,57 @@ public class ChatProxyService {
                 JsonNode resultNode = root.get("result");
                 CropUrlRewriter.rewriteSentImagesInJsonNode(resultNode);
                 CropUrlRewriter.rewriteUserImagesInJsonNode(resultNode);
+                CropUrlRewriter.rewriteRegionCropsInJsonNode(resultNode);
                 persistDoneArtifacts(userId, paperId, request, resultNode);
                 return objectMapper.writeValueAsString(root);
+            }
+            if ("error".equals(eventType) && root.has("usage") && root.get("usage").isObject()) {
+                persistFailedUsage(userId, paperId, request, root.get("usage"));
             }
             return rawJson;
         } catch (Exception ex) {
             log.warn("Failed to parse or persist SSE payload, forwarding raw data: {}", ex.getMessage());
             return rawJson;
         }
+    }
+
+    private void persistFailedUsage(Long userId, String paperId, AskRequest request, JsonNode usage) {
+        int totalTokens = usage.path("total_tokens").asInt(0);
+        int llmCalls = usage.path("llm_calls").asInt(0);
+        if (totalTokens <= 0 && llmCalls <= 0) {
+            return;
+        }
+        String runId = textOrNull(usage.get("run_id"));
+        if (!StringUtils.hasText(runId)) {
+            runId = "err:" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        }
+        AiUsageLedger existingLedger = aiUsageLedgerMapper.selectOne(
+                Wrappers.<AiUsageLedger>lambdaQuery().eq(AiUsageLedger::getRunId, runId)
+        );
+        if (existingLedger != null) {
+            return;
+        }
+        String threadId = textOrNull(usage.get("thread_id"));
+        if (!StringUtils.hasText(threadId) && request != null && StringUtils.hasText(request.getThreadId())) {
+            threadId = request.getThreadId().trim();
+        }
+        AiUsageLedger ledger = new AiUsageLedger();
+        ledger.setUserId(userId);
+        ledger.setPaperId(paperId);
+        ledger.setThreadId(threadId != null ? threadId : "");
+        ledger.setRunId(runId);
+        ledger.setRoute("paper_qa");
+        ledger.setStopReason("error");
+        ledger.setDurationMs(usage.path("duration_ms").asInt(0));
+        ledger.setLlmCalls(llmCalls);
+        ledger.setPromptTokens(usage.path("prompt_tokens").asInt(0));
+        ledger.setCompletionTokens(usage.path("completion_tokens").asInt(0));
+        ledger.setTotalTokens(totalTokens);
+        ledger.setCachedTokens(usage.path("cached_tokens").asInt(0));
+        ledger.setSentImageCount(0);
+        ledger.setStatus("failed");
+        ledger.setCreatedAt(LocalDateTime.now());
+        aiUsageLedgerMapper.insert(ledger);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -202,9 +259,7 @@ public class ChatProxyService {
             );
             if (existingLedger == null) {
                 JsonNode usage = resultNode.path("usage");
-                int sentImageCount = (resultNode.has("sent_images") && resultNode.get("sent_images").isArray())
-                        ? resultNode.get("sent_images").size()
-                        : 0;
+                int sentImageCount = countAllAttachedImages(resultNode);
 
                 AiUsageLedger ledger = new AiUsageLedger();
                 ledger.setUserId(userId);
@@ -225,6 +280,26 @@ public class ChatProxyService {
                 aiUsageLedgerMapper.insert(ledger);
             }
         }
+    }
+
+    private int countAllAttachedImages(JsonNode resultNode) {
+        int count = 0;
+        if (resultNode.has("sent_images") && resultNode.get("sent_images").isArray()) {
+            count += resultNode.get("sent_images").size();
+        }
+        if (resultNode.has("user_images") && resultNode.get("user_images").isArray()) {
+            count += resultNode.get("user_images").size();
+        }
+        JsonNode crops = resultNode.get("region_crops");
+        if (crops != null && crops.isObject()) {
+            if (crops.hasNonNull("focus") && crops.get("focus").isObject()) {
+                count++;
+            }
+            if (crops.hasNonNull("context") && crops.get("context").isObject()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public Map<String, Object> interruptRun(Long userId, String runId, InterruptRequest request) {

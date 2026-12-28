@@ -11,8 +11,9 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
+from ...agent.context_manager import _EPOCH_MAX_IMAGES
 from ...agent.graph import (
     _STATUS_EMITTER,
     _TOKEN_EMITTER,
@@ -20,16 +21,22 @@ from ...agent.graph import (
     ReflectorCaller,
     create_callers_from_config,
 )
+from ...agent.model_limits import build_context_status, resolve_effective_context_window
 from ...agent.state import Region, RunBudget
+from ...llm_errors import log_llm_error
 from ...rag_answer import AnswerCaller
+from ..security import extract_user_llm_context_window
 from ..context import (
     DEFAULT_VISUAL_QUESTION,
     AppContext,
     delete_thread_user_images,
     enrich_message_user_images,
+    enrich_region_crops,
     enrich_sent_images,
     enrich_user_images,
+    save_region_crops,
     save_user_images,
+    validate_and_decode_region_crops,
     validate_and_decode_user_images,
 )
 from ..schemas import AskRequest, InterruptRequest
@@ -43,11 +50,46 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
     """
     router = APIRouter(tags=["qa"])
 
+    def _parse_optional_region(region_payload: Any) -> Region | None:
+        """校验并将请求体中的选区载荷转换为 `Region` 对象；坐标非法时抛出 HTTP 400。
+
+        参数：
+            region_payload：Pydantic `RegionPayload` 或 `None`。
+        """
+        if region_payload is None:
+            return None
+        try:
+            return Region(pdf_page=region_payload.pdf_page, bbox=region_payload.bbox)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _remove_saved_image_files(
+        saved_user_images: list[dict[str, Any]],
+        saved_region_crops: dict[str, dict[str, Any]],
+    ) -> None:
+        """在已有会话续聊失败时，仅精确删除本次请求新落盘的图片文件，绝不影响该会话历史图片。"""
+        candidates: list[str] = []
+        for item in saved_user_images or []:
+            if isinstance(item, dict) and item.get("abs_path"):
+                candidates.append(str(item["abs_path"]))
+        if isinstance(saved_region_crops, dict):
+            for slot in saved_region_crops.values():
+                if isinstance(slot, dict) and slot.get("abs_path"):
+                    candidates.append(str(slot["abs_path"]))
+        for raw_path in candidates:
+            try:
+                Path(raw_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _execute_ask(
         paper_id: str,
         req: AskRequest,
         *,
         user_llm: tuple[str, str, str] | None = None,
+        context_window_tokens: int | None = None,
+        context_window_source: str | None = None,
+        error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """在锁保护下执行一次选区/标签/自由会话问答并补充可预览裁图 URL。
 
@@ -58,10 +100,13 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         """
         cleaned_question = (req.question or "").strip()
         decoded_images = validate_and_decode_user_images(req.images)
-        if not cleaned_question and not decoded_images:
+        decoded_region_crops = validate_and_decode_region_crops(req.region_crops)
+        if not cleaned_question and not decoded_images and not decoded_region_crops:
             raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
-        if not cleaned_question and decoded_images:
+        if not cleaned_question and (decoded_images or decoded_region_crops):
             cleaned_question = DEFAULT_VISUAL_QUESTION
+        # 在保存图片或获取全局锁前先完成选区坐标校验，确保非法坐标立即返回 HTTP 400。
+        validated_region = _parse_optional_region(req.region)
 
         default_budget = RunBudget()
         budget = RunBudget(
@@ -102,14 +147,27 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=req.thread_id
                         )
+                        saved_region_crops = save_region_crops(
+                            decoded_region_crops, mineru_dir=mineru_dir, thread_id=req.thread_id
+                        )
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    result = service.ask_in_thread(
-                        req.thread_id,
-                        cleaned_question,
-                        budget=budget,
-                        user_images=saved_user_images or None,
-                    )
+                    try:
+                        result = service.ask_in_thread(
+                            req.thread_id,
+                            cleaned_question,
+                            override_region=validated_region,
+                            override_selected_text=req.selected_text,
+                            budget=budget,
+                            user_images=saved_user_images or None,
+                            region_crops=saved_region_crops or None,
+                            context_window_tokens=context_window_tokens,
+                            context_window_source=context_window_source,
+                            error_usage_out=error_usage_out,
+                        )
+                    except Exception:
+                        _remove_saved_image_files(saved_user_images, saved_region_crops)
+                        raise
                 elif req.annotation_id:
                     try:
                         opened = store_inst.open_annotation(req.annotation_id)
@@ -123,35 +181,51 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
                         )
+                        saved_region_crops = save_region_crops(
+                            decoded_region_crops, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
+                        )
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    result = service.ask_in_thread(
-                        opened["thread_id"],
-                        cleaned_question,
-                        budget=budget,
-                        user_images=saved_user_images or None,
-                    )
-                elif req.region is not None:
                     try:
-                        region = Region(pdf_page=req.region.pdf_page, bbox=req.region.bbox)
-                    except ValueError as exc:
-                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+                        result = service.ask_in_thread(
+                            opened["thread_id"],
+                            cleaned_question,
+                            override_region=validated_region,
+                            override_selected_text=req.selected_text,
+                            budget=budget,
+                            user_images=saved_user_images or None,
+                            region_crops=saved_region_crops or None,
+                            context_window_tokens=context_window_tokens,
+                            context_window_source=context_window_source,
+                            error_usage_out=error_usage_out,
+                        )
+                    except Exception:
+                        _remove_saved_image_files(saved_user_images, saved_region_crops)
+                        raise
+                elif validated_region is not None:
                     new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
                     saved_user_images = save_user_images(
                         decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
+                    saved_region_crops = save_region_crops(
+                        decoded_region_crops, mineru_dir=mineru_dir, thread_id=new_thread_id
+                    )
                     try:
                         result = service.ask_with_selection(
                             cleaned_question,
-                            region,
+                            validated_region,
                             selected_text=req.selected_text,
                             note=req.note,
                             thread_id=new_thread_id,
                             budget=budget,
                             user_images=saved_user_images or None,
+                            region_crops=saved_region_crops or None,
+                            context_window_tokens=context_window_tokens,
+                            context_window_source=context_window_source,
+                            error_usage_out=error_usage_out,
                         )
                     except Exception:
-                        if saved_user_images:
+                        if saved_user_images or saved_region_crops:
                             delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
                         raise
                 else:
@@ -159,15 +233,22 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     saved_user_images = save_user_images(
                         decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
+                    saved_region_crops = save_region_crops(
+                        decoded_region_crops, mineru_dir=mineru_dir, thread_id=new_thread_id
+                    )
                     try:
                         result = service.ask_new_thread(
                             cleaned_question,
                             thread_id=new_thread_id,
                             budget=budget,
                             user_images=saved_user_images or None,
+                            region_crops=saved_region_crops or None,
+                            context_window_tokens=context_window_tokens,
+                            context_window_source=context_window_source,
+                            error_usage_out=error_usage_out,
                         )
                     except Exception:
-                        if saved_user_images:
+                        if saved_user_images or saved_region_crops:
                             delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
                         raise
 
@@ -182,6 +263,11 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     paper_id=paper_id,
                     mineru_dir=mineru_dir,
                 )
+                result["region_crops"] = enrich_region_crops(
+                    result.get("region_crops") or {},
+                    paper_id=paper_id,
+                    mineru_dir=mineru_dir,
+                )
         return result
 
     @router.get("/api/papers/{paper_id}/annotations")
@@ -193,11 +279,13 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         return {"annotations": annotations}
 
     @router.get("/api/annotations/{annotation_id}")
-    def open_annotation(annotation_id: str) -> dict[str, Any]:
+    def open_annotation(annotation_id: str, request: Request) -> dict[str, Any]:
         """恢复指定标签、绑定会话、完整历史消息及每条消息的引用坐标（不重跑模型）。"""
+        req_window, req_source = extract_user_llm_context_window(request)
         with ctx.lock:
+            store_inst = ctx.get_store()
             try:
-                opened = ctx.get_store().open_annotation(annotation_id)
+                opened = store_inst.open_annotation(annotation_id)
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=f"未找到标签：{annotation_id}") from exc
             paper_id = opened["annotation"]["paper_id"]
@@ -221,6 +309,17 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     )
             except HTTPException:
                 pass
+            eff_window, eff_source = resolve_effective_context_window(
+                explicit_tokens=req_window,
+                explicit_source=req_source,
+                model_name=(request.headers.get("X-User-LLM-Model") or "").strip() or None,
+            )
+            opened["context_status"] = build_context_status(
+                store_inst.get_thread_epoch(opened["thread_id"]),
+                context_window_tokens=eff_window,
+                context_window_source=eff_source,
+                max_images=_EPOCH_MAX_IMAGES,
+            )
         return opened
 
     @router.delete("/api/annotations/{annotation_id}")
@@ -253,8 +352,9 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         return {"threads": threads}
 
     @router.get("/api/threads/{thread_id}")
-    def open_thread(thread_id: str) -> dict[str, Any]:
+    def open_thread(thread_id: str, request: Request) -> dict[str, Any]:
         """恢复指定会话的元数据、完整历史消息及最近一次运行状态（不重跑模型）。"""
+        req_window, req_source = extract_user_llm_context_window(request)
         with ctx.lock:
             store_inst = ctx.get_store()
             thread_record = next(
@@ -283,53 +383,137 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     )
             except HTTPException:
                 pass
+            eff_window, eff_source = resolve_effective_context_window(
+                explicit_tokens=req_window,
+                explicit_source=req_source,
+                model_name=(request.headers.get("X-User-LLM-Model") or "").strip() or None,
+            )
+            context_status = build_context_status(
+                store_inst.get_thread_epoch(thread_id),
+                context_window_tokens=eff_window,
+                context_window_source=eff_source,
+                max_images=_EPOCH_MAX_IMAGES,
+            )
         return {
             "thread": thread_record,
             "messages": messages,
             "latest_run": latest_run,
+            "context_status": context_status,
         }
 
     @router.post("/api/papers/{paper_id}/ask")
-    def ask_paper(paper_id: str, req: AskRequest, request: Request) -> dict[str, Any]:
+    def ask_paper(paper_id: str, req: AskRequest, request: Request) -> Any:
         """统一多模态 Agent 问答入口，支持选区新建标签、同标签续聊或全篇自由对话。"""
         user_llm = ctx.require_user_llm(request)
-        return _execute_ask(paper_id, req, user_llm=user_llm)
+        req_window, req_source = extract_user_llm_context_window(request)
+        eff_window, eff_source = resolve_effective_context_window(
+            explicit_tokens=req_window,
+            explicit_source=req_source,
+            model_name=user_llm[2] if user_llm is not None else None,
+        )
+        try:
+            return _execute_ask(
+                paper_id,
+                req,
+                user_llm=user_llm,
+                context_window_tokens=eff_window,
+                context_window_source=eff_source,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            err = log_llm_error(
+                exc,
+                stage="qa",
+                model=user_llm[2] if user_llm is not None else None,
+                base_url=user_llm[1] if user_llm is not None else None,
+            )
+            return JSONResponse(
+                status_code=err.http_status,
+                content={
+                    "detail": err.format_user_detail(),
+                    "message": err.user_message,
+                    "raw_detail": err.raw_detail,
+                    "error_code": err.code,
+                },
+            )
 
     @router.post("/api/threads/{thread_id}/compact")
-    def compact_thread(thread_id: str, request: Request) -> dict[str, Any]:
+    def compact_thread(thread_id: str, request: Request) -> Any:
         """手动压缩指定会话的当前上下文纪元并释放旧图，适合在同一会话中切换话题。"""
         user_llm = ctx.require_user_llm(request)
-        with ExitStack() as req_stack:
-            p_ovr: PlannerCaller | None = None
-            r_ovr: ReflectorCaller | None = None
-            a_ovr: AnswerCaller | None = None
-            if user_llm is not None:
-                req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
-                req_stack.enter_context(req_client)
-            with ctx.lock:
-                store_inst = ctx.get_store()
-                thread_record = next(
-                    (item for item in store_inst.list_threads() if item["thread_id"] == thread_id),
-                    None,
-                )
-                if thread_record is None:
-                    raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}")
-                service, _ = ctx.get_service(
-                    thread_record["paper_id"],
-                    planner_override=p_ovr,
-                    reflector_override=r_ovr,
-                    answerer_override=a_ovr,
-                )
-                return service.compact_thread(thread_id)
+        req_window, req_source = extract_user_llm_context_window(request)
+        eff_window, eff_source = resolve_effective_context_window(
+            explicit_tokens=req_window,
+            explicit_source=req_source,
+            model_name=user_llm[2] if user_llm is not None else None,
+        )
+        try:
+            with ExitStack() as req_stack:
+                p_ovr: PlannerCaller | None = None
+                r_ovr: ReflectorCaller | None = None
+                a_ovr: AnswerCaller | None = None
+                if user_llm is not None:
+                    req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
+                    req_stack.enter_context(req_client)
+                with ctx.lock:
+                    store_inst = ctx.get_store()
+                    thread_record = next(
+                        (item for item in store_inst.list_threads() if item["thread_id"] == thread_id),
+                        None,
+                    )
+                    if thread_record is None:
+                        raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}")
+                    service, _ = ctx.get_service(
+                        thread_record["paper_id"],
+                        planner_override=p_ovr,
+                        reflector_override=r_ovr,
+                        answerer_override=a_ovr,
+                    )
+                    return service.compact_thread(
+                        thread_id,
+                        context_window_tokens=eff_window,
+                        context_window_source=eff_source,
+                    )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            err = log_llm_error(
+                exc,
+                stage="compact",
+                model=user_llm[2] if user_llm is not None else None,
+                base_url=user_llm[1] if user_llm is not None else None,
+            )
+            return JSONResponse(
+                status_code=err.http_status,
+                content={
+                    "detail": err.format_user_detail(),
+                    "message": err.user_message,
+                    "raw_detail": err.raw_detail,
+                    "error_code": err.code,
+                },
+            )
 
     @router.post("/api/papers/{paper_id}/ask/stream")
     def ask_paper_stream(paper_id: str, req: AskRequest, request: Request) -> StreamingResponse:
         """SSE 流式问答入口：实时推送节点进度（status）、回答增量（token）与最终结果（done）。"""
         user_llm = ctx.require_user_llm(request)
-        if not (req.question or "").strip() and not req.images:
+        req_window, req_source = extract_user_llm_context_window(request)
+        eff_window, eff_source = resolve_effective_context_window(
+            explicit_tokens=req_window,
+            explicit_source=req_source,
+            model_name=user_llm[2] if user_llm is not None else None,
+        )
+        has_crops = bool(
+            req.region_crops is not None
+            and (req.region_crops.focus is not None or req.region_crops.context is not None)
+        )
+        if not (req.question or "").strip() and not req.images and not has_crops:
             raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
-        # 在开启 SSE 流与获取全局锁前完成图片格式与体积校验，不合法时直接返回 400。
+        # 在开启 SSE 流与获取全局锁前完成图片与选区坐标校验，不合法时直接返回 400。
         validate_and_decode_user_images(req.images)
+        validate_and_decode_region_crops(req.region_crops)
+        _parse_optional_region(req.region)
 
         events_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
@@ -339,13 +523,39 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             t_token = _TOKEN_EMITTER.set(
                 lambda piece: events_q.put({"type": "token", "content": piece})
             )
+            error_usage: dict[str, Any] = {}
             try:
-                result = _execute_ask(paper_id, req, user_llm=user_llm)
+                result = _execute_ask(
+                    paper_id,
+                    req,
+                    user_llm=user_llm,
+                    context_window_tokens=eff_window,
+                    context_window_source=eff_source,
+                    error_usage_out=error_usage,
+                )
                 events_q.put({"type": "done", "result": result})
             except HTTPException as exc:
-                events_q.put({"type": "error", "detail": exc.detail})
+                err_event: dict[str, Any] = {"type": "error", "detail": exc.detail}
+                if error_usage:
+                    err_event["usage"] = error_usage
+                events_q.put(err_event)
             except Exception as exc:
-                events_q.put({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
+                err = log_llm_error(
+                    exc,
+                    stage="qa_stream",
+                    model=user_llm[2] if user_llm is not None else None,
+                    base_url=user_llm[1] if user_llm is not None else None,
+                )
+                err_event = {
+                    "type": "error",
+                    "detail": err.format_user_detail(),
+                    "message": err.user_message,
+                    "raw_detail": err.raw_detail,
+                    "error_code": err.code,
+                }
+                if error_usage:
+                    err_event["usage"] = error_usage
+                events_q.put(err_event)
             finally:
                 _TOKEN_EMITTER.reset(t_token)
                 _STATUS_EMITTER.reset(t_status)

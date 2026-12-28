@@ -162,7 +162,10 @@ export function UserGuideModal({
                     <div className="font-semibold text-[#1C1917] mb-1">2. 填写 LLM 与 MinerU 密钥（两套额度相互独立）</div>
                     <ul className="list-disc pl-4 space-y-1 text-[#57534E] text-[12.5px]">
                       <li>
-                        <strong>大模型（LLM / VLM）API Key（必填）</strong>：仅用于 AI 问答与全文翻译。填写后可点<strong>「获取模型」</strong>拉取账号可用列表，如需看图框选提问推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
+                        <strong>大模型（LLM / VLM）API Key（必填）</strong>：仅用于 AI 问答与全文翻译。填写后可点<strong>「获取模型」</strong>拉取账号可用列表，如需看图框选或粘贴截图提问推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
+                      </li>
+                      <li>
+                        <strong>在读书架自动预热图表增强</strong>：默认开启，后台无感渐进增强图表语义（不阻塞入库阅读）；关闭后仅在打开论文时按需增强，更省 API 费用。
                       </li>
                       <li>
                         <strong>MinerU Token（选填，与大模型 Key 独立）</strong>：专门用于新论文 PDF 深度解析。未填写时新解析消耗平台免费额度（秒传不扣次）；前往{' '}
@@ -192,20 +195,27 @@ export function UserGuideModal({
               <>
                 <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1917]">
                   <BookOpen className="w-4 h-4 text-[#D97706]" />
-                  <span>二、个人书架管理</span>
+                  <span>二、在读书架与论文库管理</span>
                 </div>
                 <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
+                    <div className="font-semibold text-[#1C1917] mb-1">在读书架 / 论文库双层视图与合集标签</div>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li><strong>在读书架</strong>聚焦当前精读（上限 9 篇，超出自动移入论文库不删数据）；<strong>论文库</strong>支持待读 / 已读完 / 全部筛选及<strong>卡片 / 表格视图</strong>切换。</li>
+                      <li>支持创建最多 <strong>3 层嵌套的私有合集/文件夹</strong>与 6 色<strong>自定义标签</strong>，配合右键菜单与<strong>多选批量整理</strong>高效归类。</li>
+                    </ul>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
                     <div className="font-semibold text-[#1C1917] mb-1">单篇 / 批量队列上传与秒传去重</div>
                     <p>
-                      在「我的书架」支持一次性拖拽或多选最多 20 篇 PDF 批量上传，按内容 SHA-256 全站秒传去重，单篇独立展示状态并支持失败项单独重试。
+                      支持一次性拖拽或多选最多 20 篇 PDF 串行批量上传，按内容 SHA-256 全站秒传去重，单篇独立展示状态并支持失败项单独重试；主入库不再因视觉增强超时而整篇失败。
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">阅读进度与整理</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">阅读进度与主题</div>
                     <ul className="list-disc pl-4 space-y-1">
-                      <li>支持自定义<strong>论文重命名</strong>（仅影响你的个人书架显示）。</li>
-                      <li>支持一键标记<strong>已读 / 未读</strong>，系统会自动记住上次阅读页码。</li>
+                      <li>支持自定义<strong>论文重命名</strong>（仅影响你的个人显示标题）。</li>
+                      <li>支持切换<strong>在读 / 待读 / 已读完</strong>状态，自动记住上次阅读页码。</li>
                       <li>支持切换<strong>浅色 / 护眼 / 夜间</strong>三种阅读主题，适配不同光线环境。</li>
                     </ul>
                   </div>
@@ -221,25 +231,25 @@ export function UserGuideModal({
                 </div>
                 <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">目录联动、光标缩放与纯净阅读</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">1000% 缩放、抓手平移与纯净阅读</div>
                     <p>
-                      点击目录可精准定位到章节并同步右侧译文；支持 <code>Ctrl/Cmd + 滚轮</code> 或触控板以鼠标光标为中心 60fps 丝滑缩放；点击顶部<strong>纯净阅读（眼睛图标）</strong>可一键临时隐藏全部笔记，不删除任何数据。
+                      点击目录精准定位并同步右侧译文；支持 <code>Ctrl/Cmd + 滚轮</code> 在 <strong>50%–1000%</strong> 间以光标为中心 60fps 丝滑缩放（高倍自动叠加局部高清层）；按 <code>P</code>、按住 <code>Space</code> 或鼠标中键可拖动平移画布；点击<strong>纯净阅读（眼睛图标）</strong>临时隐藏全部笔记不删数据，移近左右边缘自动浮现贴边收起把手。
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">多色划线高亮与文字框批注</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">多色划线高亮与自由文字框</div>
                     <ul className="list-disc pl-4 space-y-1">
                       <li>划选正文支持 5 色高亮并在浮层一键切换<strong>荧光色块 / 彩色下划线</strong>风格，跨行自动防重叠、公式区自动跳过防误画。</li>
-                      <li>开启顶部<strong>添加文字</strong>工具，可在页面空白处插入自由笔记文本框。</li>
+                      <li>开启顶部<strong>添加文字</strong>工具可插入自由笔记框，支持 <strong>6 色文字</strong>、<strong>透明 / 白底 / 便签</strong>三种底色与<strong>边框开关</strong>。</li>
                     </ul>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
                     <div className="font-semibold text-[#1C1917] mb-1 flex items-center gap-1.5">
                       <Languages className="w-3.5 h-3.5 text-[#D97706]" />
-                      <span>全文结构化翻译与译文划词</span>
+                      <span>全文结构化翻译、独立字号与译文划词</span>
                     </div>
                     <p>
-                      支持 <strong>原文 / 中英对照 / 纯译文</strong> 三种视图，涵盖表格多行保真、<strong>Algorithm 伪代码块翻译</strong>与纯译文连续纸面阅读；中英对照支持跨栏/跨页双框精准对齐，右侧译文划词可直接<strong>问 AI / 复制</strong>，点击译文块可联动左侧原文定位。
+                      支持 <strong>原文 / 中英对照 / 纯译文</strong> 三种视图及 <strong>85%–160% 独立译文字号缩放</strong>；涵盖跨页表格保真、<strong>Algorithm 伪代码块翻译</strong>、限流退避重试与失败块回退原文；中英对照支持跨栏/跨页双框精准对齐，右侧译文划词可直接<strong>问 AI / 复制</strong>并联动左侧原文定位。
                     </p>
                   </div>
                 </div>
@@ -254,10 +264,11 @@ export function UserGuideModal({
                 </div>
                 <div className="space-y-2.5 text-[12.5px] text-[#57534E]">
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">全篇提问 &amp; 拖拽框选提问</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">全篇提问、框选提问 &amp; 粘贴截图提问</div>
                     <ul className="list-disc pl-4 space-y-1">
                       <li><strong>全篇提问</strong>：直接在右侧对话区提问，AI 结合混合检索与上下文回答。</li>
                       <li><strong>框选图表/公式提问</strong>：点击顶部<strong>框选</strong>按钮，拖拽圈出任意模型图、实验表或公式发起提问，AI 直接结合高清裁图精准解读。</li>
+                      <li><strong>粘贴 / 上传截图</strong>：在输入框按 <code>Ctrl+V</code> 粘贴或点击上传图片（最多 <strong>3 张</strong>，PNG/JPEG/WebP，单张 ≤ 2 MB，自动压缩）。</li>
                     </ul>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
@@ -343,9 +354,39 @@ export function UserGuideModal({
                   <div className="flex flex-wrap gap-2">
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
                       <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
-                        Ctrl + J
+                        Ctrl/Cmd + B
                       </kbd>
-                      <span>展开 / 收起右侧 AI 助手</span>
+                      <span>展开 / 收起左侧栏</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Ctrl/Cmd + J
+                      </kbd>
+                      <span>展开 / 收起右侧 AI</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Ctrl/Cmd + /
+                      </kbd>
+                      <span>聚焦 AI 提问框</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Ctrl/Cmd + F
+                      </kbd>
+                      <span>页内全文搜索</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        P / Space / 中键
+                      </kbd>
+                      <span>抓手平移画布</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
+                        Ctrl/Cmd + ± / 0
+                      </kbd>
+                      <span>缩放 / 适应宽度</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
                       <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">

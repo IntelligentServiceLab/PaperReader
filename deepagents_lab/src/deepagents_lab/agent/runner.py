@@ -23,6 +23,7 @@ from ..zilliz_store import (
     ZillizPaperView,
     load_zilliz_config_from_env,
 )
+from .context_manager import _EPOCH_MAX_IMAGES
 from .graph import (
     PlannerCaller,
     ReflectorCaller,
@@ -32,6 +33,8 @@ from .graph import (
     create_default_callers_from_env,
     run_paper_agent,
 )
+from .llm_runtime import _USAGE_ACCUMULATOR, _snapshot_usage, make_usage_accumulator
+from .model_limits import build_context_status, resolve_effective_context_window
 from .spatial import resolve_selection
 from .state import Region, RunBudget, SelectionAnchor
 from .store import AgentStore
@@ -154,6 +157,10 @@ class PaperAgentService:
         thread_id: str | None = None,
         budget: RunBudget | None = None,
         user_images: list[dict[str, Any]] | None = None,
+        region_crops: dict[str, Any] | None = None,
+        context_window_tokens: int | None = None,
+        context_window_source: str | None = None,
+        error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """基于 PDF 选区创建 1:1 绑定的文档标签与会话，并执行首轮多模态问答。
 
@@ -201,6 +208,10 @@ class PaperAgentService:
             history=[],
             budget=effective_budget,
             user_images=user_images,
+            region_crops=region_crops,
+            context_window_tokens=context_window_tokens,
+            context_window_source=context_window_source,
+            error_usage_out=error_usage_out,
         )
         return {
             **result,
@@ -214,14 +225,25 @@ class PaperAgentService:
         thread_id: str,
         question: str,
         *,
+        override_region: Region | None = None,
+        override_selected_text: str = "",
         budget: RunBudget | None = None,
         user_images: list[dict[str, Any]] | None = None,
+        region_crops: dict[str, Any] | None = None,
+        context_window_tokens: int | None = None,
+        context_window_source: str | None = None,
+        error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """在已有会话中续聊：自动加载 SQLite 历史与绑定的选区锚点，且不锁死全篇检索。
+
+        当显式传入 `override_region` 时，仅在本轮临时解析该选区作为 `origin_anchor`
+        传给状态机，不篡改会话原绑定的持久化标签坐标与元数据。
 
         参数：
             thread_id：已有会话 ID（可来自无选区会话或文档标签绑定会话）。
             question：用户本轮追问文本。
+            override_region：可选本轮临时覆盖的 PDF/译文选区坐标。
+            override_selected_text：可选本轮临时选区对应的划选原文摘录。
             budget：可选本轮预算覆盖配置。
             user_images：可选用户上传截图元数据列表。
 
@@ -231,8 +253,25 @@ class PaperAgentService:
         """
         history = self.store.get_thread_history(thread_id)
         annotation_id, origin_anchor = self._resolve_thread_anchor(thread_id)
+        effective_anchor = (
+            resolve_selection(
+                self.document,
+                override_region,
+                selected_text=override_selected_text,
+                paper_id=self.paper_id,
+            )
+            if override_region is not None
+            else origin_anchor
+        )
         effective_budget = budget if budget is not None else self.budget
         toolchain = self._new_toolchain(effective_budget)
+        # 用户通过 override_region 新框选追问且前端未附带局部裁图或外部截图时，允许绕过 seen_image_ids 重看该对象。
+        has_region_crops = isinstance(region_crops, dict) and bool(
+            region_crops.get("focus") or region_crops.get("context")
+        )
+        force_reattach_visuals = (
+            override_region is not None and not user_images and not has_region_crops
+        )
         result = run_paper_agent(
             paper_id=self.paper_id,
             thread_id=thread_id,
@@ -242,15 +281,20 @@ class PaperAgentService:
             reflector=self.reflector,
             answerer=self.answerer,
             store=self.store,
-            origin_anchor=origin_anchor,
+            origin_anchor=effective_anchor,
             history=history,
             budget=effective_budget,
             user_images=user_images,
+            region_crops=region_crops,
+            force_reattach_visuals=force_reattach_visuals,
+            context_window_tokens=context_window_tokens,
+            context_window_source=context_window_source,
+            error_usage_out=error_usage_out,
         )
         return {
             **result,
             "annotation_id": annotation_id,
-            "origin_anchor": origin_anchor.to_dict() if origin_anchor is not None else None,
+            "origin_anchor": effective_anchor.to_dict() if effective_anchor is not None else None,
         }
 
     def ask_new_thread(
@@ -261,6 +305,10 @@ class PaperAgentService:
         thread_id: str | None = None,
         budget: RunBudget | None = None,
         user_images: list[dict[str, Any]] | None = None,
+        region_crops: dict[str, Any] | None = None,
+        context_window_tokens: int | None = None,
+        context_window_source: str | None = None,
+        error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """新建不绑定文档选区的全篇自由问答会话并执行首轮问答。
 
@@ -295,6 +343,10 @@ class PaperAgentService:
             history=[],
             budget=effective_budget,
             user_images=user_images,
+            region_crops=region_crops,
+            context_window_tokens=context_window_tokens,
+            context_window_source=context_window_source,
+            error_usage_out=error_usage_out,
         )
         return {
             **result,
@@ -351,38 +403,87 @@ class PaperAgentService:
         """
         return self.store.interrupt_run(run_id, error=error)
 
-    def compact_thread(self, thread_id: str) -> dict[str, Any]:
+    def compact_thread(
+        self,
+        thread_id: str,
+        *,
+        context_window_tokens: int | None = None,
+        context_window_source: str | None = None,
+    ) -> dict[str, Any]:
         """手动将指定会话当前活跃纪元压缩为结构化工作记忆摘要，并开启新的 Append-Only 纪元。
+
+        同时记录压缩阶段产生的真实 Token 用量（供网关计入 `ai_usage_ledger`），并返回新纪元的 `context_status`。
 
         参数：
             thread_id：目标会话 ID。
+            context_window_tokens：可选生效模型上下文窗口上限。
+            context_window_source：可选上下文窗口来源标识。
 
         返回：
-            包含 `thread_id`、`epoch_index`、`summary`、`compacted` 的状态字典。
+            包含 `thread_id`、`epoch_index`、`summary`、`compacted`、`usage` 与 `context_status` 的状态字典。
         """
+        effective_window, effective_source = resolve_effective_context_window(
+            explicit_tokens=context_window_tokens,
+            explicit_source=context_window_source,
+        )
         current = self.store.get_thread_epoch(thread_id)
         if current is None or not current.get("messages"):
             fresh = _new_epoch_state(epoch_index=(int(current["epoch_index"]) if current else 1))
             saved = self.store.save_thread_epoch(thread_id, fresh)
+            ctx_status = build_context_status(
+                saved,
+                context_window_tokens=effective_window,
+                context_window_source=effective_source,
+                max_images=_EPOCH_MAX_IMAGES,
+                compacted_this_turn=False,
+            )
             return {
                 "thread_id": thread_id,
                 "epoch_index": saved["epoch_index"],
                 "summary": saved.get("summary", ""),
                 "compacted": False,
+                "usage": {
+                    "duration_ms": 0,
+                    "llm_calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "cached_tokens": 0,
+                    "cache_hit_rate": 0.0,
+                },
+                "context_status": ctx_status,
             }
 
         paper_prefix = _build_paper_static_prefix(self.document, self.paper_id)
-        new_epoch = compact_thread_epoch(
-            current,
-            answerer=self.answerer,
-            paper_static_prefix=paper_prefix,
-        )
+        usage_acc = make_usage_accumulator()
+        usage_token = _USAGE_ACCUMULATOR.set(usage_acc)
+        try:
+            new_epoch = compact_thread_epoch(
+                current,
+                answerer=self.answerer,
+                paper_static_prefix=paper_prefix,
+            )
+            usage_snapshot = _snapshot_usage()
+        finally:
+            _USAGE_ACCUMULATOR.reset(usage_token)
+        # 保留此前从报错中探测出的真实窗口上限，避免手动压缩丢失自愈记忆。
+        if current.get("detected_context_window"):
+            new_epoch["detected_context_window"] = current["detected_context_window"]
         saved = self.store.save_thread_epoch(thread_id, new_epoch)
+        ctx_status = build_context_status(
+            saved,
+            context_window_tokens=effective_window,
+            context_window_source=effective_source,
+            max_images=_EPOCH_MAX_IMAGES,
+            compacted_this_turn=True,
+        )
         return {
             "thread_id": thread_id,
             "epoch_index": saved["epoch_index"],
             "summary": saved.get("summary", ""),
             "compacted": True,
+            "usage": usage_snapshot,
+            "context_status": ctx_status,
         }
 
 

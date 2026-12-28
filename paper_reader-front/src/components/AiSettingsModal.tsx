@@ -22,6 +22,7 @@ import {
   saveAiConfigApi,
   testAiConfigApi,
 } from '../api/aiConfig';
+import { formatClientError } from '../api/client';
 import type { AiConfigStatus, SaveAiConfigPayload, TestAiConfigResponse } from '../types/workbench';
 
 interface AiSettingsModalProps {
@@ -143,6 +144,7 @@ export function AiSettingsModal({
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [autoEnrichOnShelf, setAutoEnrichOnShelf] = useState(true);
+  const [contextWindowInput, setContextWindowInput] = useState('');
 
   const [mineruToken, setMineruToken] = useState('');
   const [showMineruToken, setShowMineruToken] = useState(false);
@@ -180,6 +182,11 @@ export function AiSettingsModal({
     setModelName(cfg?.model_name ?? preset.defaultModel);
     setApiKey('');
     setAutoEnrichOnShelf(cfg?.auto_enrich_on_shelf ?? true);
+    setContextWindowInput(
+      cfg?.context_window_source === 'user' && cfg?.context_window_tokens
+        ? String(cfg.context_window_tokens)
+        : ''
+    );
     setMineruToken('');
     setClearMineruToken(false);
     setTestResult(null);
@@ -297,7 +304,7 @@ export function AiSettingsModal({
         setModelsDropdownOpen(true);
       }
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '请求失败';
+      const rawMsg = formatClientError(err, '请求失败');
       const cleanedMsg = rawMsg.replace(/^拉取模型列表失败[:：]\s*/, '').trim() || rawMsg;
       setModelsError(cleanedMsg);
       setModelsDropdownOpen(false);
@@ -313,6 +320,15 @@ export function AiSettingsModal({
       model_name: modelName.trim(),
       auto_enrich_on_shelf: autoEnrichOnShelf,
     };
+    const trimmedCtx = contextWindowInput.trim();
+    if (trimmedCtx) {
+      const parsedCtx = Number(trimmedCtx);
+      if (Number.isFinite(parsedCtx) && parsedCtx >= 8192 && parsedCtx <= 2000000) {
+        payload.context_window_tokens = Math.round(parsedCtx);
+      }
+    } else if (config?.context_window_source === 'user') {
+      payload.clear_context_window = true;
+    }
     if (apiKey.trim()) {
       payload.api_key = apiKey.trim();
     }
@@ -353,10 +369,21 @@ export function AiSettingsModal({
       }
       const res = await testAiConfigApi(testPayload);
       setTestResult(res);
+      if (res.ok && res.context_window_tokens) {
+        setConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                context_window_tokens: res.context_window_tokens,
+                context_window_source: res.context_window_source,
+              }
+            : prev
+        );
+      }
     } catch (err) {
       setTestResult({
         ok: false,
-        message: err instanceof Error ? err.message : '连接测试失败',
+        message: formatClientError(err, '连接测试失败'),
       });
     } finally {
       setTesting(false);
@@ -388,7 +415,7 @@ export function AiSettingsModal({
       onSaved(updated);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存配置失败，请检查输入');
+      setError(formatClientError(err, '保存配置失败，请检查输入'));
     } finally {
       setSaving(false);
     }
@@ -403,7 +430,7 @@ export function AiSettingsModal({
       onSaved(cleared);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '移除配置失败');
+      setError(formatClientError(err, '移除配置失败'));
     } finally {
       setDeletingAll(false);
     }
@@ -754,6 +781,44 @@ export function AiSettingsModal({
                   <span className="font-mono">gpt-4o</span>），仍可正常保存使用。
                 </div>
               )}
+
+              {/* Optional Context Window override with auto-detected status */}
+              <div className="pt-1 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="aiContextWindow" className="text-[11.5px] font-medium text-[#57534E]">
+                    上下文窗口上限（可选）
+                  </label>
+                  <span className="text-[11px] font-mono text-[#78716C]">
+                    {config?.context_window_tokens
+                      ? `当前：${
+                          config.context_window_tokens % 1024 === 0
+                            ? `${config.context_window_tokens / 1024}k`
+                            : `${Math.round(config.context_window_tokens / 1000)}k`
+                        }（${
+                          config.context_window_source === 'user'
+                            ? '手动设置'
+                            : config.context_window_source === 'api'
+                              ? '接口探测'
+                              : config.context_window_source === 'registry'
+                                ? '内置目录'
+                                : '默认 128k'
+                        }）`
+                      : '留空自动识别（默认 128k）'}
+                  </span>
+                </div>
+                <input
+                  id="aiContextWindow"
+                  type="number"
+                  min={8192}
+                  max={2000000}
+                  step={1024}
+                  disabled={busy}
+                  value={contextWindowInput}
+                  onChange={(e) => setContextWindowInput(e.target.value)}
+                  placeholder="留空自动探测 / 匹配目录，或手动填入如 131072 / 262144"
+                  className="w-full h-9 px-3 rounded-xl border border-[#E5E2DB] bg-[#FAF9F6] focus:bg-white focus:border-[#D97706] focus:outline-none text-[12.5px] font-mono text-[#1C1917] placeholder:text-[#A8A29E] placeholder:font-sans transition-colors"
+                />
+              </div>
             </div>
 
             {/* API Key */}

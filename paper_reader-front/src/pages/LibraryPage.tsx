@@ -224,7 +224,9 @@ export function LibraryPage() {
     readViewPref(VIEW_PREF_LIST_KEY, 'list')
   );
 
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -1137,37 +1139,44 @@ export function LibraryPage() {
         }
       />
 
-      <LibrarySidebar
-        activeCoreView={activeCoreView}
-        selectedCollectionId={selectedCollectionId}
-        selectedTagIds={selectedTagIds}
-        counts={counts}
-        collections={collections}
-        collectionPaperCounts={collectionPaperCounts}
-        tags={tags}
-        tagPaperCounts={tagPaperCounts}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-        onSelectCoreView={handleSelectCoreView}
-        onSelectCollection={handleEnterCollection}
-        onToggleTag={handleToggleTagFilter}
-        onCreateCollection={async (name, parentId) => {
-          await handleCreateCollection(name, parentId);
-        }}
-        onRenameCollection={handleRenameCollection}
-        onDeleteCollection={handleDeleteCollection}
-        onCreateTag={async (name, color) => {
-          await handleCreateTag(name, color);
-        }}
-        onUpdateTag={handleUpdateTag}
-        onDeleteTag={handleDeleteTag}
-        onDropPapersOnCore={(view, e) => void handleDropOnCore(view, e)}
-        onDropPapersOnCollection={(colId, e) => void handleDropOnCollection(colId, e)}
-      />
+      <div className="flex-1 flex items-start min-w-0">
+        <LibrarySidebar
+          activeCoreView={activeCoreView}
+          selectedCollectionId={selectedCollectionId}
+          selectedTagIds={selectedTagIds}
+          counts={counts}
+          collections={collections}
+          collectionPaperCounts={collectionPaperCounts}
+          tags={tags}
+          tagPaperCounts={tagPaperCounts}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          onSelectCoreView={handleSelectCoreView}
+          onSelectCollection={handleEnterCollection}
+          onToggleTag={handleToggleTagFilter}
+          onCreateCollection={async (name, parentId) => {
+            await handleCreateCollection(name, parentId);
+          }}
+          onRenameCollection={handleRenameCollection}
+          onDeleteCollection={handleDeleteCollection}
+          onCreateTag={async (name, color) => {
+            await handleCreateTag(name, color);
+          }}
+          onUpdateTag={handleUpdateTag}
+          onDeleteTag={handleDeleteTag}
+          onDropPapersOnCore={(view, e) => void handleDropOnCore(view, e)}
+          onDropPapersOnCollection={(colId, e) => void handleDropOnCollection(colId, e)}
+        />
 
-      {/* Main Content (always full max-w-[1280px], NEVER squeezed by the overlay sidebar) */}
-      <main className="flex-1 w-full max-w-[1280px] mx-auto px-6 py-7 pb-24 space-y-5">
-        <div className="space-y-5">
+        {/* Main Content: Container Query (@container) picks 1/2/3 cols based on ACTUAL remaining space */}
+        <main className="@container flex-1 min-w-0">
+          <div
+            className={`w-full mx-auto px-4 sm:px-6 py-7 pb-24 space-y-5 ${
+              viewMode === 'card'
+                ? 'max-w-[1280px] @[700px]:max-w-[864px] @[1200px]:max-w-[1280px]'
+                : 'max-w-[1280px]'
+            }`}
+          >
           {/* Header Row */}
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
@@ -1218,14 +1227,14 @@ export function LibraryPage() {
             {/* Search + Sort + [List | Card] Toggle */}
             {papers.length > 0 && (
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="relative">
+                <div className="relative flex-1 sm:flex-none min-w-[160px]">
                   <Search className="w-3.5 h-3.5 text-[#8C959F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="搜索标题、原标题或文件名…"
-                    className="ios-input w-56 sm:w-64 h-9 pl-8.5 pr-7 text-[12.5px]"
+                    className="ios-input w-full sm:w-56 md:w-64 h-9 pl-8.5 pr-7 text-[12.5px]"
                   />
                   {searchQuery && (
                     <button
@@ -1501,7 +1510,7 @@ export function LibraryPage() {
               onDragStartPapers={handleDragStartPapers}
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4.5">
+            <div className="grid grid-cols-1 @[700px]:grid-cols-2 @[1200px]:grid-cols-3 gap-4.5">
               {visiblePapers.map((paper) => {
                 const paperCols = (paper.collection_ids ?? [])
                   .map((id) => collectionsById.get(id))
@@ -1548,8 +1557,9 @@ export function LibraryPage() {
               })}
             </div>
           )}
-        </div>
-      </main>
+          </div>
+        </main>
+      </div>
 
       {/* Floating Bulk Action Bar */}
       {(() => {

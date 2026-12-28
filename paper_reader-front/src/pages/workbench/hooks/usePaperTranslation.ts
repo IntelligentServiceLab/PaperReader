@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { formatClientError } from '../../../api/client';
 import {
   cancelTranslationApi,
   fetchPaperTranslationApi,
@@ -105,6 +106,8 @@ export function usePaperTranslation({
   const [translationLoadError, setTranslationLoadError] = useState<string | null>(null);
   const [isFullTranslating, setIsFullTranslating] = useState(false);
   const [retryingBlockIds, setRetryingBlockIds] = useState<Set<string>>(() => new Set());
+  const [blockErrors, setBlockErrors] = useState<Record<string, string>>({});
+  const [rateLimitNotice, setRateLimitNotice] = useState<string | null>(null);
 
   const fetchTransAbortRef = useRef<AbortController | null>(null);
   const fullTransAbortRef = useRef<AbortController | null>(null);
@@ -125,10 +128,33 @@ export function usePaperTranslation({
     setTranslationLoadError(null);
     setIsFullTranslating(false);
     setRetryingBlockIds(new Set());
+    setBlockErrors({});
+    setRateLimitNotice(null);
+  }, []);
+
+  const dismissBlockError = useCallback((blockId: string) => {
+    setBlockErrors((prev) => {
+      if (!(blockId in prev)) return prev;
+      const next = { ...prev };
+      delete next[blockId];
+      return next;
+    });
   }, []);
 
   const applyTranslationEvent = useCallback(
     (paperId: string, event: TranslationSseEvent) => {
+      if (event.type === 'rate_limit_wait') {
+        setRateLimitNotice(event.detail || '触发接口限流，正在退避重试中…');
+        return;
+      }
+      if (
+        event.type === 'page_done' ||
+        event.type === 'block_done' ||
+        event.type === 'done' ||
+        event.type === 'error'
+      ) {
+        setRateLimitNotice(null);
+      }
       setTranslation((prev) =>
         reduceTranslationEvent(prev, event, paperId, totalPagesRef.current)
       );
@@ -165,7 +191,7 @@ export function usePaperTranslation({
       })
       .catch((err) => {
         if (controller.signal.aborted || activePaperIdRef.current !== targetPaperId) return;
-        setTranslationLoadError(err instanceof Error ? err.message : '加载译文缓存失败');
+        setTranslationLoadError(formatClientError(err, '加载译文缓存失败'));
         setTranslationLoadedForPaperId(targetPaperId);
       })
       .finally(() => {
@@ -343,6 +369,7 @@ export function usePaperTranslation({
     fullTransAbortRef.current = controller;
     setIsFullTranslating(true);
     setTranslationLoadError(null);
+    setRateLimitNotice(null);
 
     try {
       await streamTranslateFullApi(
@@ -356,7 +383,7 @@ export function usePaperTranslation({
       );
     } catch (err) {
       if (!controller.signal.aborted && activePaperIdRef.current === targetPaperId) {
-        setTranslationLoadError(err instanceof Error ? err.message : '全篇翻译中断，请稍后重试');
+        setTranslationLoadError(formatClientError(err, '全篇翻译中断，请稍后重试'));
       }
     } finally {
       if (fullTransAbortRef.current === controller) {
@@ -364,6 +391,7 @@ export function usePaperTranslation({
       }
       if (activePaperIdRef.current === targetPaperId) {
         setIsFullTranslating(false);
+        setRateLimitNotice(null);
         setTranslation((prev) => {
           if (!prev) return prev;
           return {
@@ -382,6 +410,7 @@ export function usePaperTranslation({
     fullTransAbortRef.current?.abort();
     fullTransAbortRef.current = null;
     setIsFullTranslating(false);
+    setRateLimitNotice(null);
     void cancelTranslationApi(activePaperId, TRANSLATION_LANG).catch(() => {
       // ignore silent cancel errors
     });
@@ -393,11 +422,10 @@ export function usePaperTranslation({
       return;
     }
     const targetPaperId = activePaperId;
-    const targetBlock = translation?.pages
-      ?.flatMap((p) => p.blocks ?? [])
-      .find((b) => b.block_id === blockId);
-    const forceTranslate = targetBlock?.block_type === 'code';
+    // 用户主动点击「重译」默认传 force=true，确保 code 与误判为作者/机构的元数据块都能显式放行翻译
+    const forceTranslate = true;
     setRetryingBlockIds((prev) => new Set(prev).add(blockId));
+    dismissBlockError(blockId);
     try {
       const updatedBlock = await retryTranslationBlockApi(
         targetPaperId,
@@ -419,8 +447,22 @@ export function usePaperTranslation({
         });
         return { ...prev, pages: nextPages };
       });
+      const explicitErr = (updatedBlock.error_message ?? '').trim();
+      if (updatedBlock.status === 'error' || explicitErr) {
+        setBlockErrors((prev) => ({
+          ...prev,
+          [blockId]: explicitErr || '模型未返回有效中文译文，请重试或更换模型',
+        }));
+      } else {
+        dismissBlockError(blockId);
+      }
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : '翻译该段落失败');
+      if (activePaperIdRef.current === targetPaperId) {
+        const msg = formatClientError(err, '翻译该段落失败');
+        setBlockErrors((prev) => ({ ...prev, [blockId]: msg }));
+      } else {
+        setBannerError(formatClientError(err, '翻译该段落失败'));
+      }
     } finally {
       setRetryingBlockIds((prev) => {
         const next = new Set(prev);
@@ -598,6 +640,9 @@ export function usePaperTranslation({
     translationLoadError,
     isFullTranslating,
     retryingBlockIds,
+    blockErrors,
+    rateLimitNotice,
+    dismissBlockError,
     abortTranslationStreams,
     resetTranslationForPaper,
     handleJumpToPage,
