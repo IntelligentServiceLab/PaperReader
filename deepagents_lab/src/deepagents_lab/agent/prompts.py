@@ -45,7 +45,10 @@ _PLANNER_SYSTEM_PROMPT = (
     "若论文为英文而用户用中文提问，bm25_query 必须填写英文核心学术术语与原文关键词；若涉及图表/公式，保留 Table 1 / Fig. 2 等英文编号及必要中文词以兼顾图表 VLM 摘要；"
     "注意选区仅用于消解指代和提供关注线索，不要把检索范围锁死在选区页。\n"
     "- need_visual_ids: 字符串数组（可空），仅当选区明确框中了图/表/公式且问题直接指向其视觉细节时，"
-    "列入对应的 object_id 以便按需看图。\n"
+    "列入对应的 object_id 以便按需看图。"
+    "当载荷中 has_region_crops 为 true 时，前端已附带该选区局部裁图，"
+    "covered_visual_ids 中的同源对象无需再填入 need_visual_ids（仅需查看另一张不同图表时才填入）；"
+    "若同时附带局部裁图，请直接读出框内术语/模块名/编号构造精准 sub_queries。\n"
     "- need_parent_ids: 字符串数组（可空），仅允许填入形如 paper:parent:N 的父块 ID，切勿填入块 ID（如 p6-b114），未知时留空 []。\n"
     "- calculations: 字符串数组（可空），需要用确定性计算器复算的纯算术表达式。\n"
     "- clarify_message: 字符串（仅 route 为 clarify 时填写），给用户的简短澄清问题。\n"
@@ -69,7 +72,12 @@ _REFLECTOR_SYSTEM_PROMPT = (
     "- need_parent_ids: 字符串数组，仅允许形如 paper:parent:N 的父块 ID。\n"
     "- calculations: 字符串数组，需要确定性复算的纯算术表达式（如提升比例、差值、均值）。\n"
     "补充约束：若载荷中 new_items_added 为 0，说明上一轮没有带来任何新证据，必须直接判定 "
-    "sufficient: true；严禁重复请求 already_read_parent_ids 中的父块或 inspected_image_ids 中的对象。"
+    "sufficient: true；严禁重复请求 already_read_parent_ids 中的父块或 inspected_image_ids 中的对象。\n"
+    "选区裁图与用户截图防重规则（结合载荷中的 has_region_crops、has_region_context、covered_visual_ids、has_user_images 判断）：\n"
+    "1. 若局部裁图与现有文本证据已足够回答问题，必须判定 sufficient: true，严禁把 covered_visual_ids 重复填回 need_visual_ids；\n"
+    "2. 仅当局部裁图范围过小、缺失整图上下游拓扑（且 has_region_context 为 false），或需对照另一张不同图表时，才在 need_visual_ids 中显式列出对应 object_id；\n"
+    "3. 若从局部裁图中看到第 1 轮未命中正文的模块名/术语，请输出精准 sub_queries 补搜；\n"
+    "4. 若 has_user_images 为 true，同样避免对用户截图已完整展示的同源图表重复调用 inspect_visual。"
 )
 
 _CHITCHAT_SYSTEM_PROMPT = (

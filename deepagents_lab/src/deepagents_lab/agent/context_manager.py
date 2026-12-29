@@ -284,6 +284,7 @@ def _new_epoch_state(epoch_index: int = 1, summary: str = "") -> dict[str, Any]:
         "seen_evidence": {},
         "seen_related": {},
         "seen_image_ids": [],
+        "image_last_seen": {},
         "citation_targets": {},
         "messages": seed_messages,
     }

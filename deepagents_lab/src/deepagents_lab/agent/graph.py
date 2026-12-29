@@ -136,6 +136,7 @@ class GraphState(AgentState, total=False):
     sent_images: list[SentImage]
     user_images: list[dict[str, Any]]
     region_crops: dict[str, Any]
+    covered_visual_ids: list[str]
     force_reattach_visuals: bool
     allowed_citation_ids: list[str]
     normalized_context: AnswerContext
@@ -177,6 +178,41 @@ class AgentDependencies:
         return self._prefix_cache[pid]
 
 
+def _extract_covered_visual_ids(origin_anchor: dict[str, Any] | None) -> list[str]:
+    """从选区锚点 `matched_objects` 中提取去重后的同源视觉对象 ID（保留 `paper_id` 命名空间前缀）。"""
+    if not isinstance(origin_anchor, dict):
+        return []
+    raw_ids = [
+        str(obj.get("object_id") or "").strip()
+        for obj in (origin_anchor.get("matched_objects") or [])
+        if isinstance(obj, dict) and str(obj.get("object_id") or "").strip()
+    ]
+    return _clean_str_list(raw_ids)
+
+
+def _has_crop_slot_path(region_crops: Any, key: str) -> bool:
+    """判断 `region_crops` 的指定槽位（focus/context）是否包含非空路径字段。"""
+    if not isinstance(region_crops, dict):
+        return False
+    slot = region_crops.get(key)
+    return isinstance(slot, dict) and bool(
+        str(slot.get("abs_path") or slot.get("path") or "").strip()
+    )
+
+
+def _get_existing_crop_slot(region_crops: Any, key: str) -> dict[str, Any] | None:
+    """返回本地文件真实存在的 `region_crops` 槽位字典；缺失时返回 None。"""
+    if not isinstance(region_crops, dict):
+        return None
+    slot = region_crops.get(key)
+    if not isinstance(slot, dict):
+        return None
+    raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+    if raw_path and Path(raw_path).is_file():
+        return slot
+    return None
+
+
 def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str, Any]:
     """节点 1：执行意图路由、选区/历史指代消解与复合问题拆解。
 
@@ -193,6 +229,7 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     has_region_crops = isinstance(region_crops, dict) and bool(
         region_crops.get("focus") or region_crops.get("context")
     )
+    covered_visual_ids = _extract_covered_visual_ids(origin_anchor) if has_region_crops else []
     planner_payload: dict[str, Any] = {
         "paper_id": state.get("paper_id", ""),
         "question": question,
@@ -205,6 +242,13 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         planner_payload["user_images"] = user_images
     if has_region_crops:
         planner_payload["has_region_crops"] = True
+        planner_payload["covered_visual_ids"] = list(covered_visual_ids)
+        # 仅当无划选文本（如无文本层架构图子模块/公式图/示意图）时才给 Planner 看 512px 局部缩略图；
+        # 有文本层的选区 0 额外视觉 Token、KV Cache 零回归。
+        selected_text = str((origin_anchor or {}).get("selected_text") or "").strip()
+        focus_slot = _get_existing_crop_slot(region_crops, "focus") if not selected_text else None
+        if focus_slot is not None:
+            planner_payload["region_crop_focus"] = focus_slot
     t_stage = _LLM_STAGE.set("planner")
     try:
         decision = _invoke_guarded_caller(deps.planner, planner_payload) or {}
@@ -252,6 +296,11 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
                     key=lambda item: float(item.get("overlap_ratio") or 0.0),
                 )
                 need_visual_ids = [str(best_obj["object_id"])]
+        # 第 1 轮防抢跑硬过滤：必须在空动作兜底补默认 search_paper 之前剔除 covered_visual_ids，
+        # 确保即便 Planner 仅输出同源图 ID、未输出 sub_queries，仍会自然兜底触发文本检索；不同源图表正常放行。
+        if has_region_crops and covered_visual_ids:
+            covered_set = set(covered_visual_ids)
+            need_visual_ids = [oid for oid in need_visual_ids if oid not in covered_set]
         if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
             sub_queries = [SubQuery(query=resolved_question)]
     else:
@@ -269,6 +318,7 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         "need_parent_ids": need_parent_ids,
         "pending_calculations": calculations,
         "executed_queries": [],
+        "covered_visual_ids": covered_visual_ids,
         "clarify_message": clarify_message,
         "thread_title": thread_title,
     }
@@ -277,6 +327,23 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         current_budget = deps.toolchain.budget
         target_steps = min(current_budget.max_steps, 1)
         target_tools = min(current_budget.max_tool_calls, 2)
+        if (
+            target_steps != current_budget.max_steps
+            or target_tools != current_budget.max_tool_calls
+        ):
+            updated_budget = replace(
+                current_budget,
+                max_steps=target_steps,
+                max_tool_calls=target_tools,
+            )
+            deps.toolchain.budget = updated_budget
+            result["budget"] = updated_budget.to_dict()
+    # 纯 has_region_crops（无 user_images）预算上限收口：最多 2 步、最多 4 次工具调用
+    # （第 1 轮最多 2 搜 + 第 2 轮最多 1 补图 + 1 补搜），complex 模式也不突破该上限。
+    elif has_region_crops and route == "paper_qa":
+        current_budget = deps.toolchain.budget
+        target_steps = min(current_budget.max_steps, 2)
+        target_tools = min(current_budget.max_tool_calls, 4)
         if (
             target_steps != current_budget.max_steps
             or target_tools != current_budget.max_tool_calls
@@ -328,12 +395,29 @@ def execute_tools_node(state: GraphState, deps: AgentDependencies) -> dict[str, 
     before_images = len(inspected_images)
     before_calculations = len(calculations)
 
+    step_count = int(state.get("step_count") or 0)
+    covered_visual_ids = _clean_str_list(state.get("covered_visual_ids"))
+    covered_set = set(covered_visual_ids)
+    region_crops = state.get("region_crops") or {}
+    has_region_context = _has_crop_slot_path(region_crops, "context")
+
+    # 零成本保留 [E1] 引用元数据：第 1 轮拦截同源图后，通过纯元数据解析合入 evidence（0 图预算、0 检索）。
+    if step_count == 0 and covered_visual_ids:
+        anchor_meta_items = toolchain.resolve_anchor_objects_metadata(covered_visual_ids)
+        if anchor_meta_items:
+            evidence = _merge_evidence(evidence, anchor_meta_items)
+
     # 优先执行高价值动作（按需看图、确定性复算、父块展开），防止冗余搜索抢光工具额度。
+    # 纵深防重图闸门：
+    # - 第 1 轮（step_count == 0）硬拦截 covered_visual_ids；
+    # - 第 2 轮起仅当前端已附带 context 整图参考时继续拦截同源整图，否则放行 Reflector 主动请求的同源整图。
     inspected_object_ids = {rec.object_id for rec in inspected_images if rec.object_id}
+    block_covered_visuals = bool(covered_set) and (step_count == 0 or has_region_context)
     visual_ids = [
         object_id
         for object_id in _clean_str_list(state.get("need_visual_ids"))
         if object_id not in inspected_object_ids
+        and not (block_covered_visuals and object_id in covered_set)
     ]
     if visual_ids and toolchain.remaining_tool_calls > 0:
         vis_res = toolchain.inspect_visual(visual_ids)
@@ -486,31 +570,45 @@ def reflect_and_decide_node(state: GraphState, deps: AgentDependencies) -> dict[
         if obj.object_id not in inspected_set
     ]
 
+    region_crops = state.get("region_crops") or {}
+    has_region_crops = isinstance(region_crops, dict) and bool(
+        region_crops.get("focus") or region_crops.get("context")
+    )
+    has_region_context = _has_crop_slot_path(region_crops, "context")
+    covered_visual_ids = _clean_str_list(state.get("covered_visual_ids"))
+    has_user_images = bool(state.get("user_images"))
+    reflector_payload: dict[str, Any] = {
+        "question": state.get("question", ""),
+        "resolved_question": state.get("resolved_question", ""),
+        "origin_anchor": state.get("origin_anchor"),
+        "step_count": step_count,
+        "budget": budget.to_dict(),
+        "remaining_tool_calls": toolchain.remaining_tool_calls,
+        "remaining_images": toolchain.remaining_images,
+        "executed_queries": list(state.get("executed_queries") or []),
+        "evidence": evidence_summary,
+        "parent_contexts": parent_summary,
+        "uninspected_visual_objects": uninspected_visual_objects,
+        "inspected_image_ids": inspected_ids,
+        "already_read_parent_ids": [
+            parent.parent_id for parent in (state.get("parent_contexts") or [])
+        ],
+        "new_items_added": new_items_added,
+        "calculations": [item.to_dict() for item in calc_list],
+        "has_region_crops": has_region_crops,
+        "has_region_context": has_region_context,
+        "covered_visual_ids": covered_visual_ids,
+        "has_user_images": has_user_images,
+        "paper_static_prefix": deps.get_paper_prefix(state),
+    }
+    if has_region_crops:
+        focus_slot = _get_existing_crop_slot(region_crops, "focus")
+        if focus_slot is not None:
+            reflector_payload["region_crop_focus"] = focus_slot
+
     t_stage = _LLM_STAGE.set("reflector")
     try:
-        decision = _invoke_guarded_caller(
-            deps.reflector,
-            {
-                "question": state.get("question", ""),
-                "resolved_question": state.get("resolved_question", ""),
-                "origin_anchor": state.get("origin_anchor"),
-                "step_count": step_count,
-                "budget": budget.to_dict(),
-                "remaining_tool_calls": toolchain.remaining_tool_calls,
-                "remaining_images": toolchain.remaining_images,
-                "executed_queries": list(state.get("executed_queries") or []),
-                "evidence": evidence_summary,
-                "parent_contexts": parent_summary,
-                "uninspected_visual_objects": uninspected_visual_objects,
-                "inspected_image_ids": inspected_ids,
-                "already_read_parent_ids": [
-                    parent.parent_id for parent in (state.get("parent_contexts") or [])
-                ],
-                "new_items_added": new_items_added,
-                "calculations": [item.to_dict() for item in calc_list],
-                "paper_static_prefix": deps.get_paper_prefix(state),
-            },
-        ) or {}
+        decision = _invoke_guarded_caller(deps.reflector, reflector_payload) or {}
     finally:
         _LLM_STAGE.reset(t_stage)
 
@@ -530,6 +628,10 @@ def reflect_and_decide_node(state: GraphState, deps: AgentDependencies) -> dict[
         if _sub_query_dedup_key(item) not in seen_query_keys
     ]
     next_visuals = _clean_str_list(decision.get("need_visual_ids"))
+    # 前端已附带 context 整图参考时，代码层兜底剔除同源 covered_visual_ids，避免第 2 轮重复拉整图。
+    if has_region_context and covered_visual_ids:
+        covered_set = set(covered_visual_ids)
+        next_visuals = [oid for oid in next_visuals if oid not in covered_set]
     next_parents = _filter_parent_ids(decision.get("need_parent_ids"))
     next_calcs = _clean_str_list(decision.get("calculations"))
 
@@ -747,6 +849,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
             "seen_evidence": dict(epoch_state.get("seen_evidence") or {}),
             "seen_related": dict(epoch_state.get("seen_related") or {}),
             "seen_image_ids": list(epoch_state.get("seen_image_ids") or []),
+            "image_last_seen": dict(epoch_state.get("image_last_seen") or {}),
             "citation_targets": dict(epoch_state.get("citation_targets") or {}),
             "messages": next_epoch_messages,
         }
@@ -799,19 +902,33 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         except KeyError:
             pass
 
+    prior_seen_img_ids = set(epoch_state.get("seen_image_ids") or [])
+    image_last_seen = dict(epoch_state.get("image_last_seen") or {})
+    cur_turns = int(epoch_state.get("turns") or 0)
+    cur_img_count = int(epoch_state.get("image_count") or 0)
+
     force_image_ids: set[str] = set()
     if state.get("force_reattach_visuals") and not user_images_input and not has_region_crops:
         anchor_objs = (state.get("origin_anchor") or {}).get("matched_objects") or []
-        force_image_ids = {
-            str(obj["object_id"])
-            for obj in anchor_objs
-            if isinstance(obj, dict) and obj.get("object_id")
-        }
+        for obj in anchor_objs:
+            if not isinstance(obj, dict) or not obj.get("object_id"):
+                continue
+            oid = str(obj["object_id"])
+            last_meta = image_last_seen.get(oid)
+            # 跨轮近邻窗口去重：仅在近 2 轮内刚发过且中间未穿插任何新图时跳过重贴 Base64，
+            # 改由 reused_citation_ids 引导模型复用前序视觉上下文；否则仍允许重贴以防长上下文衰减。
+            is_recent_and_uninterrupted = (
+                isinstance(last_meta, dict)
+                and oid in prior_seen_img_ids
+                and (cur_turns - int(last_meta.get("turn", -999))) <= 2
+                and (cur_img_count - int(last_meta.get("image_seq", -999))) == 0
+            )
+            if not is_recent_and_uninterrupted:
+                force_image_ids.add(oid)
 
     region_crop_count = sum(
         1 for key in ("focus", "context") if isinstance(region_crops_input.get(key), dict)
     )
-    prior_seen_img_ids = set(epoch_state.get("seen_image_ids") or [])
     incoming_new_images = (
         sum(
             1
@@ -920,17 +1037,35 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
         if raw_path and Path(raw_path).is_file():
             user_images.append({"label": f"[用户上传图片 {idx}]", "path": raw_path})
+    # 核心不变量：covered_visual_ids（局部裁图）绝不写入 seen_image_ids；
+    # seen_image_ids 仅记录本纪元已发送过的完整 MinerU 官方原图，防止第 1 轮局部裁图导致第 2 轮整图漏发。
     next_seen_images = sorted(
         set(updated_meta["seen_image_ids"])
         | {img.object_id for img in raw_sent_images if img.object_id}
     )
+    next_turns = int(epoch_state.get("turns") or 0) + 1
+    next_image_count = int(epoch_state.get("image_count") or 0) + len(user_images)
+    next_image_last_seen: dict[str, dict[str, int]] = {
+        str(k): {
+            "turn": int(v.get("turn", 0)),
+            "image_seq": int(v.get("image_seq", 0)),
+        }
+        for k, v in (epoch_state.get("image_last_seen") or {}).items()
+        if isinstance(v, dict)
+    }
+    for img in raw_sent_images:
+        if img.object_id:
+            next_image_last_seen[img.object_id] = {
+                "turn": next_turns,
+                "image_seq": next_image_count,
+            }
     next_epoch_messages = list(prior_epoch_messages)
     next_epoch_messages.append({"role": "user", "text": user_text, "images": user_images})
     next_epoch_messages.append({"role": "assistant", "text": answer_text, "images": []})
     next_epoch_state = {
         "epoch_index": int(epoch_state.get("epoch_index") or 1),
-        "turns": int(epoch_state.get("turns") or 0) + 1,
-        "image_count": int(epoch_state.get("image_count") or 0) + len(user_images),
+        "turns": next_turns,
+        "image_count": next_image_count,
         "last_prompt_tokens": int(epoch_state.get("last_prompt_tokens") or 0),
         "next_e_index": updated_meta["next_e_index"],
         "next_r_index": updated_meta["next_r_index"],
@@ -938,6 +1073,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
         "seen_evidence": updated_meta["seen_evidence"],
         "seen_related": updated_meta["seen_related"],
         "seen_image_ids": next_seen_images,
+        "image_last_seen": next_image_last_seen,
         "citation_targets": updated_meta["citation_targets"],
         "messages": next_epoch_messages,
     }
@@ -1240,6 +1376,7 @@ def run_paper_agent(
         "sent_images": [],
         "user_images": raw_user_images,
         "region_crops": raw_region_crops,
+        "covered_visual_ids": [],
         "force_reattach_visuals": bool(force_reattach_visuals),
         "allowed_citation_ids": [],
         "stop_reason": "",

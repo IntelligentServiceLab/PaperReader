@@ -792,7 +792,7 @@ class AgentGraphTests(unittest.TestCase):
                 self.assertEqual(res["context_status"]["context_window_source"], "error")
 
     def test_origin_anchor_prevents_clarify_and_reattaches_seen_visual_on_override(self) -> None:
-        """验证有选区锚点时禁用 clarify 误判、保底补齐命中图表，且 override_region 续聊可重看已见图并保留前缀。"""
+        """验证有选区锚点时禁用 clarify 误判、近 2 轮无新图跳过重贴改走复用引用，且保留前缀缓存。"""
         from deepagents_lab.agent.runner import PaperAgentService
         from deepagents_lab.agent.store import AgentStore
 
@@ -840,7 +840,10 @@ class AgentGraphTests(unittest.TestCase):
                 first = service.ask_new_thread("总结一下本文 Fig. 1")
                 self.assertEqual(len(first["sent_images"]), 1)
 
-                # 第 2 轮携带 override_region 追问 Fig. 1：不得误判 clarify，必须重看 Fig. 1 且保留第 1 轮前缀
+                # 第 2 轮携带 override_region 紧接追问 Fig. 1：
+                # 1) 不得误判 clarify；
+                # 2) 按 A42 近邻窗口去重（距上轮 0 轮且未穿插新图），不重复重贴 Base64，改走 reused_citation_ids；
+                # 3) Append-Only：前 2 条消息与第 1 轮逐字一致，前缀缓存零破坏。
                 second = service.ask_in_thread(
                     first["thread_id"],
                     "解释这部分内容",
@@ -848,10 +851,8 @@ class AgentGraphTests(unittest.TestCase):
                 )
                 self.assertEqual(second["route"], "paper_qa")
                 self.assertNotEqual(second["stop_reason"], "clarify")
-                self.assertEqual(
-                    [img["object_id"] for img in second["sent_images"]],
-                    ["demo-paper:figure:p1-b2"],
-                )
+                self.assertEqual(second["sent_images"], [])
+                self.assertIn("上文已复用证据", captured_calls[1][-1]["content"][0]["text"])
                 # Append-Only：第 2 轮前 2 条消息与第 1 轮逐字完全一致，前缀缓存零破坏
                 self.assertEqual(len(captured_calls[1]), 4)
                 self.assertEqual(captured_calls[1][0], captured_calls[0][0])

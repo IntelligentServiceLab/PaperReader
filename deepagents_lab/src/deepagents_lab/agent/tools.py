@@ -471,6 +471,44 @@ class PaperToolchain:
             remaining_images=self.remaining_images,
         )
 
+    def resolve_anchor_objects_metadata(self, object_ids: list[str]) -> list[ContextItem]:
+        """仅解析选区锚点命中对象的纯元数据（零图片加载、零工具/图片预算消耗、不跑向量检索）。
+
+        用于前端已附带 `region_crops` 局部裁图时跳过第 1 轮同源 `inspect_visual`，
+        同时把 `[E*]` 引用元数据（`caption_text`、`sources`、`bbox`、`pdf_pages`、`latex`、`html`）
+        合入证据池，确保回答模型依然拥有合法引用编号与点击回跳高亮。
+
+        参数：
+            object_ids：待解析的对象 ID 列表（保留 `paper_id` 命名空间前缀）。
+
+        返回：
+            去重后的纯元数据 `ContextItem` 列表（`image=None`、`image_path=None`）。
+        """
+        results: list[ContextItem] = []
+        seen: set[str] = set()
+        for oid in object_ids:
+            if not isinstance(oid, str):
+                continue
+            cleaned = oid.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            try:
+                resolved = self.visual_index.resolve(cleaned, include_image=False)
+            except KeyError:
+                continue
+            results.append(
+                replace(
+                    resolved,
+                    object_id=cleaned,
+                    child_id=cleaned,
+                    image=None,
+                    image_path=None,
+                    reused=False,
+                )
+            )
+        return results
+
     def read_parent_context(self, parent_ids: list[str]) -> ParentReadResult:
         """按需展开指定父块的完整正文及其挂载的图表/公式对象 ID 列表。
 

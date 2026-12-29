@@ -5,6 +5,7 @@ import base64
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
 import sys
@@ -117,6 +118,56 @@ def _encode_image_data_url(image_path: Path) -> str:
     mime = detect_image_mime(raw)
     encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
+
+
+def _encode_thumbnail_data_url(image_path: Path, *, max_edge: int = 512) -> str:
+    """在内存中将本地图片等比缩放至长边 `max_edge` 并编码为 data URL（不落盘）。
+
+    设计说明：
+    - 若原图宽高均不超过 `max_edge`，直接复用 `_encode_image_data_url` 避免重复编码；
+    - 若 `Pillow` 未安装、版本不兼容或图片字节异常（如占位符），优雅回退至 `_encode_image_data_url`；
+    - 缩放全程在 `io.BytesIO` 内存中完成，无任何临时文件落盘；优先输出 PNG，体积偏大且无透明通道时改用高质量 JPEG。
+
+    参数：
+        image_path：已确认存在的本地图片文件路径。
+        max_edge：缩略图长边像素上限，默认 512。
+    """
+    if max_edge <= 0:
+        return _encode_image_data_url(image_path)
+    try:
+        from PIL import Image
+    except ImportError:
+        return _encode_image_data_url(image_path)
+
+    try:
+        raw = image_path.read_bytes()
+        with Image.open(io.BytesIO(raw)) as img:
+            width, height = img.size
+            if width <= max_edge and height <= max_edge:
+                return _encode_image_data_url(image_path)
+            working = img.copy()
+        resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+        working.thumbnail((max_edge, max_edge), resampling)
+        png_buf = io.BytesIO()
+        working.save(png_buf, format="PNG", optimize=True)
+        out_bytes = png_buf.getvalue()
+        mime = "image/png"
+        # 若 PNG 缩略图体积仍偏大且无透明通道，尝试高质量 JPEG 进一步瘦身以节省视觉 Token 与请求体。
+        has_alpha = working.mode in ("RGBA", "LA") or (
+            working.mode == "P" and "transparency" in working.info
+        )
+        if len(out_bytes) > 512 * 1024 and not has_alpha:
+            jpg_buf = io.BytesIO()
+            rgb_img = working if working.mode in ("RGB", "L") else working.convert("RGB")
+            rgb_img.save(jpg_buf, format="JPEG", quality=85, optimize=True)
+            jpg_bytes = jpg_buf.getvalue()
+            if len(jpg_bytes) < len(out_bytes):
+                out_bytes = jpg_bytes
+                mime = "image/jpeg"
+        encoded = base64.b64encode(out_bytes).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+    except Exception:
+        return _encode_image_data_url(image_path)
 
 
 def make_vlm_summarizer(client: OpenAI, model: str) -> Summarizer:

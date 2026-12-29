@@ -315,7 +315,8 @@ class PaperAgentService:
         )
         effective_budget = budget if budget is not None else self.budget
         toolchain = self._new_toolchain(effective_budget)
-        # 用户通过 override_region 新框选追问且前端未附带局部裁图或外部截图时，允许绕过 seen_image_ids 重看该对象。
+        # 用户通过 override_region 新框选追问且前端未附带局部裁图或外部截图时，允许按需重看该对象；
+        # 实际是否重贴 Base64 受 synthesize_answer_node 中 image_last_seen 近邻窗口去重（近 2 轮且未穿插新图时跳过）约束。
         has_region_crops = isinstance(region_crops, dict) and bool(
             region_crops.get("focus") or region_crops.get("context")
         )
