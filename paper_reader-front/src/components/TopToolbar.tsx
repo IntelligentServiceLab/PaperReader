@@ -240,15 +240,17 @@ export function TopToolbar({
 
   const hiddenCount =
     (annotationVisibility.aiAnnotations ? 0 : 1) +
+    (annotationVisibility.threadPins === false ? 1 : 0) +
     (annotationVisibility.highlights ? 0 : 1) +
     (annotationVisibility.textBoxes ? 0 : 1);
-  const allHidden = hiddenCount === 3;
-  const partialHidden = hiddenCount > 0 && hiddenCount < 3;
+  const allHidden = hiddenCount === 4;
+  const partialHidden = hiddenCount > 0 && hiddenCount < 4;
   const filterOptions: ReadonlyArray<{
     key: keyof AnnotationLayerVisibility;
     label: string;
   }> = [
-    { key: 'aiAnnotations', label: '精读笔记' },
+    { key: 'aiAnnotations', label: '笔记图钉' },
+    { key: 'threadPins', label: '对话图钉' },
     { key: 'highlights', label: '高亮 / 下划线' },
     { key: 'textBoxes', label: '文字框' },
   ];
@@ -328,7 +330,7 @@ export function TopToolbar({
                   >
                     <span className="min-w-0 flex-1 truncate text-[12.5px]">{displayName}</span>
                     <span className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[var(--text-faint)]">
-                      <span>{annCount} 标签</span>
+                      <span>{annCount} 笔记</span>
                       {selected && <Check className="w-3.5 h-3.5 text-[var(--amber-accent)]" />}
                     </span>
                   </button>
@@ -700,8 +702,8 @@ export function TopToolbar({
                   onClick={() =>
                     onChangeAnnotationVisibility(
                       allHidden
-                        ? { aiAnnotations: true, highlights: true, textBoxes: true }
-                        : { aiAnnotations: false, highlights: false, textBoxes: false }
+                        ? { aiAnnotations: true, threadPins: true, highlights: true, textBoxes: true }
+                        : { aiAnnotations: false, threadPins: false, highlights: false, textBoxes: false }
                     )
                   }
                   className="text-[11px] font-medium text-[var(--amber-ink)] hover:underline cursor-pointer"
@@ -711,7 +713,7 @@ export function TopToolbar({
               </div>
               <div className="h-px bg-[var(--border-subtle)] mx-1 my-0.5" />
               {filterOptions.map((opt) => {
-                const isHidden = !annotationVisibility[opt.key];
+                const isHidden = annotationVisibility[opt.key] === false;
                 return (
                   <button
                     key={opt.key}
@@ -721,7 +723,7 @@ export function TopToolbar({
                     onClick={() =>
                       onChangeAnnotationVisibility({
                         ...annotationVisibility,
-                        [opt.key]: !annotationVisibility[opt.key],
+                        [opt.key]: annotationVisibility[opt.key] === false,
                       })
                     }
                     className={`w-full px-2 py-1.5 rounded-lg text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${

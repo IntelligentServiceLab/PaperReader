@@ -51,12 +51,14 @@ export function readStoredRightCollapsed(): boolean {
 
 export const ALL_ANNOTATIONS_VISIBLE: AnnotationLayerVisibility = {
   aiAnnotations: true,
+  threadPins: true,
   highlights: true,
   textBoxes: true,
 };
 
 export const ALL_ANNOTATIONS_HIDDEN: AnnotationLayerVisibility = {
   aiAnnotations: false,
+  threadPins: false,
   highlights: false,
   textBoxes: false,
 };
@@ -69,6 +71,7 @@ export function readStoredAnnotationVisibility(): AnnotationLayerVisibility {
       if (parsed && typeof parsed === 'object') {
         return {
           aiAnnotations: parsed.aiAnnotations !== false,
+          threadPins: parsed.threadPins !== false,
           highlights: parsed.highlights !== false,
           textBoxes: parsed.textBoxes !== false,
         };

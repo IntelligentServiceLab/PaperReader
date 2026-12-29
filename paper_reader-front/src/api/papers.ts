@@ -15,6 +15,8 @@ import type {
   ThreadItem,
   TocItem,
   UpdateAnnotationRequest,
+  UpdateThreadPinPayload,
+  UpdateThreadPinResponse,
   UsageSummary,
 } from '../types/workbench';
 import { apiArrayBuffer, apiJson } from './client';
@@ -228,6 +230,19 @@ export async function renameThreadApi(
     method: 'PATCH',
     body: JSON.stringify({ title }),
   });
+}
+
+export async function updateThreadPinApi(
+  threadId: string,
+  payload: UpdateThreadPinPayload
+): Promise<UpdateThreadPinResponse> {
+  return apiJson<UpdateThreadPinResponse>(
+    `/api/v1/threads/${encodeURIComponent(threadId)}/pin`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export async function deleteThreadApi(threadId: string): Promise<void> {

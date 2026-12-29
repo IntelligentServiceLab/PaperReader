@@ -1959,6 +1959,16 @@
   line-height: 1.66;
 }
 
+#workbench-right-panel .chat-empty-state-title {
+  font-size: calc(12.5px * var(--chat-font-scale, 1));
+  line-height: 1.5;
+}
+
+#workbench-right-panel .chat-empty-state-prompt {
+  font-size: calc(12px * var(--chat-font-scale, 1));
+  line-height: 1.55;
+}
+
 #workbench-right-panel .markdown-body:not(.markdown-body-system) {
   font-size: calc(14.5px * var(--chat-font-scale, 1));
   line-height: 1.72;

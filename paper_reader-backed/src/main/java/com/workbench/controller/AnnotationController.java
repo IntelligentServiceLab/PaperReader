@@ -3,6 +3,7 @@ package com.workbench.controller;
 import com.workbench.common.ApiResult;
 import com.workbench.config.SecurityUtils;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadPinRequest;
 import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.service.AnnotationService;
 import lombok.RequiredArgsConstructor;
@@ -66,6 +67,14 @@ public class AnnotationController {
             @PathVariable("threadId") String threadId,
             @Valid @RequestBody UpdateThreadRequest request) {
         return ApiResult.ok(annotationService.renameThread(
+                SecurityUtils.currentUserId(), threadId, request));
+    }
+
+    @PatchMapping("/threads/{threadId}/pin")
+    public ApiResult<Map<String, Object>> updateThreadPin(
+            @PathVariable("threadId") String threadId,
+            @RequestBody UpdateThreadPinRequest request) {
+        return ApiResult.ok(annotationService.updateThreadPin(
                 SecurityUtils.currentUserId(), threadId, request));
     }
 

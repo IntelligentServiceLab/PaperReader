@@ -19,6 +19,7 @@ export type PdfToolMode = 'select' | 'pan' | 'region' | 'textbox';
 /** 画布持久化批注图层可见性（纯净阅读支持按图层多选过滤）。 */
 export interface AnnotationLayerVisibility {
   aiAnnotations: boolean;
+  threadPins?: boolean;
   highlights: boolean;
   textBoxes: boolean;
 }
@@ -168,8 +169,25 @@ export interface ThreadItem {
   paper_id: string;
   annotation_id?: string | null;
   title: string;
+  /** 可选 PDF 图钉页码（1-based，复用 user_annotation_acl.pdf_page）。 */
+  pin_page?: number | null;
+  /** 可选 PDF 图钉归一化坐标（通常为 [x, y, x, y]）。 */
+  pin_bbox?: BBox | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface UpdateThreadPinPayload {
+  pdf_page?: number | null;
+  bbox?: BBox | null;
+  clear_pin?: boolean;
+}
+
+export interface UpdateThreadPinResponse {
+  thread_id: string;
+  paper_id: string;
+  pin_page: number | null;
+  pin_bbox: BBox | null;
 }
 
 export interface CitationHighlight {

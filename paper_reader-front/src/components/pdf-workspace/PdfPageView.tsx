@@ -8,16 +8,18 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import type { RenderTask } from 'pdfjs-dist';
-import { NotebookPen, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   getHighlightColorMeta,
   HIGHLIGHT_FOCUS_GROUP_OPACITY,
   HIGHLIGHT_GROUP_OPACITY,
 } from '../../utils/highlights';
+import { pointToPinBBox } from '../../utils/notePin';
 import { bindTextLayerSelection } from '../../utils/pdfTextSelection';
 import { cropPdfRegionWithGates } from '../../utils/pdfRegionCrop';
 import { PageTextBoxLayer } from '../PageTextBoxLayer';
 import { bboxToStyle, normalizeHighlightRectsForRender } from './geometry';
+import { PagePinsLayer } from './PagePinsLayer';
 import { pdfjsLib } from './pdfjs';
 import { applySearchHighlightsToTextLayer } from './textLayerSearch';
 import type { DragRect, PageBoxProps, PageSize } from './types';
@@ -40,12 +42,15 @@ export const PdfPageView = memo(function PdfPageView({
   defaultBaseSize,
   selectMode,
   textBoxMode,
+  pinMode = false,
   annotationVisibility,
   noteTags = [],
+  threads = [],
   highlights,
   highlightStyle,
   focusedHighlightId,
   activeNoteTagId = null,
+  activeThreadId = null,
   pendingRegion,
   draftRegionChoice = null,
   visualBBoxes,
@@ -64,6 +69,12 @@ export const PdfPageView = memo(function PdfPageView({
   onPageMeasured,
   onRegionSelected,
   onClickNoteTag,
+  onMoveNotePin,
+  onUnpinNoteTag,
+  onClickThreadPin,
+  onMoveThreadPin,
+  onUnpinThreadPin,
+  onPlacePinAt,
   onDropDraftTextBox,
   onSelectTextBox,
   onStartEditTextBox,
@@ -305,6 +316,18 @@ export const PdfPageView = memo(function PdfPageView({
     const overlay = overlayRef.current;
     if (!overlay) return;
 
+    // 单击落钉模式：点击 PDF 任意位置立即放置图钉
+    if (pinMode) {
+      const rect = overlay.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const xNorm = ((ev.clientX - rect.left) / rect.width) * 1000;
+      const yNorm = ((ev.clientY - rect.top) / rect.height) * 1000;
+      onPlacePinAt?.(pageNum, pointToPinBBox(xNorm, yNorm));
+      return;
+    }
+
     // 添加文字模式：支持单击放置默认宽自由框，或拖拽拉出指定大小草稿框
     if (textBoxMode && !selectMode) {
       // 已有草稿框打开时，点击空白处仅触发失焦提交，不再开启第二个框
@@ -452,14 +475,6 @@ export const PdfPageView = memo(function PdfPageView({
     void ev;
   };
 
-  const pageNoteTags = annotationVisibility.aiAnnotations
-    ? noteTags.filter(
-        (t) =>
-          Number(t.pdf_page) === pageNum &&
-          Array.isArray(t.bbox) &&
-          t.bbox.length === 4
-      )
-    : [];
   const showDraftChoice =
     draftRegionChoice && Number(draftRegionChoice.pdf_page) === pageNum;
   const pageTextHighlights = annotationVisibility.highlights
@@ -579,11 +594,13 @@ export const PdfPageView = memo(function PdfPageView({
         onMouseDown={handleMouseDown}
         onClick={handleOverlayClick}
         className={`absolute inset-0 z-20 ${
-          selectMode
-            ? 'pointer-events-auto cursor-crosshair'
-            : textBoxMode
-              ? 'pointer-events-auto cursor-text'
-              : 'pointer-events-none'
+          pinMode
+            ? 'pointer-events-auto cursor-copy'
+            : selectMode
+              ? 'pointer-events-auto cursor-crosshair'
+              : textBoxMode
+                ? 'pointer-events-auto cursor-text'
+                : 'pointer-events-none'
         }`}
       >
         {/* 0b. 自由文字框批注 */}
@@ -604,44 +621,24 @@ export const PdfPageView = memo(function PdfPageView({
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}
         />
-        {/* 1. 持久化琥珀色精读笔记框：框内保持 pointer-events-none 不遮挡划词（A5），仅左上角小标签可点击定位到左栏笔记卡片 */}
-        {pageNoteTags.map((tag) => {
-          const isActive = tag.id === activeNoteTagId;
-          if (!tag.bbox) return null;
-          return (
-            <div
-              key={`nt-box-${tag.id}`}
-              data-annotation-box
-              style={bboxToStyle(tag.bbox)}
-              className={`pointer-events-none absolute rounded-[8px] border-[1.5px] transition-all duration-150 ${
-                isActive
-                  ? 'border-[#D97706] bg-[rgba(217,119,6,0.05)] shadow-[0_0_0_3px_rgba(217,119,6,0.16)]'
-                  : 'border-[rgba(217,119,6,0.52)] bg-transparent'
-              }`}
-            >
-              <button
-                type="button"
-                data-annotation-trigger
-                title={`精读笔记：${tag.title}（点击在左侧栏定位）`}
-                aria-label={`定位精读笔记 ${tag.title}`}
-                onMouseDown={(e) => e.stopPropagation()}
-                onMouseUp={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClickNoteTag?.(tag.id);
-                }}
-                className={`pointer-events-auto absolute -top-[18px] left-1 px-1.5 py-[1px] rounded-full text-[9.5px] font-medium inline-flex items-center gap-0.5 shadow-xs cursor-pointer transition-colors max-w-[140px] ${
-                  isActive
-                    ? 'bg-[#D97706] text-white'
-                    : 'bg-[#FEF3C7]/95 text-[#92400E] border border-[#FDE68A] hover:bg-[#FDE68A]'
-                }`}
-              >
-                <NotebookPen className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">{tag.title}</span>
-              </button>
-            </div>
-          );
-        })}
+        {/* 1. Zotero 式双类型图钉标记（笔记图钉 + 对话图钉），零遮挡、支持拖拽移位与一键取下 */}
+        <PagePinsLayer
+          pageNum={pageNum}
+          pageWidth={width}
+          pageHeight={height}
+          showNotePins={annotationVisibility.aiAnnotations}
+          showThreadPins={annotationVisibility.threadPins !== false}
+          noteTags={noteTags}
+          threads={threads}
+          activeNoteTagId={activeNoteTagId}
+          activeThreadId={activeThreadId}
+          onClickNoteTag={onClickNoteTag}
+          onMoveNotePin={onMoveNotePin}
+          onUnpinNoteTag={onUnpinNoteTag}
+          onClickThreadPin={onClickThreadPin}
+          onMoveThreadPin={onMoveThreadPin}
+          onUnpinThreadPin={onUnpinThreadPin}
+        />
 
         {/* 1b. 框选双入口待确认选区框 */}
         {showDraftChoice && draftRegionChoice && (

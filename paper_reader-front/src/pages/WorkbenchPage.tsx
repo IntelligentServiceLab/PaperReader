@@ -4,14 +4,22 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { LeftSidebar } from '../components/LeftSidebar';
+import { LeftSidebar, type NotesSubTab } from '../components/LeftSidebar';
 import type { PaperTranslationPaneHandle } from '../components/PaperTranslationPane';
 import type { PdfWorkspaceHandle } from '../components/PdfWorkspace';
 import { RightChatPanel } from '../components/RightChatPanel';
 import { TopToolbar } from '../components/TopToolbar';
 import { useAuth } from '../context/AuthContext';
 import type { NoteEditorSavePayload, NoteEditorTarget } from '../components/sidebar/NoteEditorModal';
-import type { PendingRegion, SaveToNoteDraft, TocItem } from '../types/workbench';
+import type {
+  BBox,
+  NoteTagItem,
+  PendingRegion,
+  SaveToNoteDraft,
+  ThreadItem,
+  TocItem,
+} from '../types/workbench';
+import type { PinPlacementTarget } from '../utils/notePin';
 import { ENABLE_PPT_STUDIO, MAX_ZOOM_SCALE, MIN_ZOOM_SCALE } from './workbench/constants';
 import { computeEffectiveSidebarWidths } from './workbench/helpers';
 import { usePaperConversation } from './workbench/hooks/usePaperConversation';
@@ -48,6 +56,23 @@ export function WorkbenchPage() {
     region: PendingRegion;
     target: NoteEditorTarget;
   } | null>(null);
+  const [notesSubTab, setNotesSubTab] = useState<NotesSubTab>(() => {
+    try {
+      const raw = localStorage.getItem('pr_left_notes_subtab');
+      return raw === 'annotations' || raw === 'notes' ? raw : 'notes';
+    } catch {
+      return 'notes';
+    }
+  });
+  const handleNotesSubTabChange = useCallback((next: NotesSubTab) => {
+    setNotesSubTab(next);
+    try {
+      localStorage.setItem('pr_left_notes_subtab', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const [pinPlacementTarget, setPinPlacementTarget] = useState<PinPlacementTarget | null>(null);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
   const showToastNotice = useCallback((message: string) => {
@@ -326,9 +351,10 @@ export function WorkbenchPage() {
       viewer.setToolMode('select');
       layout.updateLeftCollapsed(false);
       layout.handleLeftTabChange('annotations');
+      handleNotesSubTabChange('notes');
       showToastNotice(`已创建精读笔记「${payload.title}」`);
     },
-    [regionNoteDraft, notes, viewer, layout, showToastNotice]
+    [regionNoteDraft, notes, viewer, layout, handleNotesSubTabChange, showToastNotice]
   );
 
   const handleClickNoteTagOnPdf = useCallback(
@@ -336,44 +362,106 @@ export function WorkbenchPage() {
       notes.setActiveNoteTagId(noteTagId);
       layout.updateLeftCollapsed(false);
       layout.handleLeftTabChange('annotations');
+      handleNotesSubTabChange('notes');
     },
-    [notes, layout]
+    [notes, layout, handleNotesSubTabChange]
   );
 
-  const handleStartBindRegion = useCallback(
-    (noteTagId: number) => {
-      notes.setBindingRegionNoteTagId(noteTagId);
+  const handleClickThreadPinOnPdf = useCallback(
+    (threadId: string) => {
+      void conversation.handleOpenThread(threadId);
+    },
+    [conversation]
+  );
+
+  const handleStartPlaceNotePin = useCallback(
+    (noteTag: NoteTagItem) => {
+      setPinPlacementTarget({ kind: 'note_tag', id: noteTag.id, title: noteTag.title });
       viewer.setAnnotationVisibility((prev) =>
         prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
       );
       viewer.setToolMode('select');
-      showToastNotice('请在 PDF 上拖拽框选需要绑定的区域');
+      showToastNotice('请单击 PDF 任意位置放置笔记图钉');
     },
-    [notes, viewer, showToastNotice]
+    [viewer, showToastNotice]
   );
 
-  const handleCompleteBindRegion = useCallback(
-    async (noteTagId: number, region: PendingRegion) => {
-      notes.setBindingRegionNoteTagId(null);
+  const handleStartPlaceThreadPin = useCallback(
+    (thread: ThreadItem) => {
+      setPinPlacementTarget({
+        kind: 'thread',
+        id: thread.thread_id,
+        title: thread.title || '未命名对话',
+      });
+      viewer.setAnnotationVisibility((prev) =>
+        prev.threadPins === false ? { ...prev, threadPins: true } : prev
+      );
+      viewer.setToolMode('select');
+      showToastNotice('请单击 PDF 任意位置放置对话图钉');
+    },
+    [viewer, showToastNotice]
+  );
+
+  const handleCompletePlacePin = useCallback(
+    async (target: PinPlacementTarget, pdfPage: number, pinBBox: BBox) => {
+      setPinPlacementTarget(null);
+      if (target.kind === 'note_tag') {
+        await notes.moveNotePin(target.id, pdfPage, pinBBox);
+        notes.setActiveNoteTagId(target.id);
+        showToastNotice(`已将笔记「${target.title}」钉在第 ${pdfPage} 页`);
+      } else {
+        try {
+          await conversation.pinThread(target.id, pdfPage, pinBBox);
+          showToastNotice(`已将对话「${target.title}」钉在第 ${pdfPage} 页`);
+        } catch {
+          // 错误横幅已由 pinThread 提示
+        }
+      }
+    },
+    [notes, conversation, showToastNotice]
+  );
+
+  const handleUnpinNoteTag = useCallback(
+    async (noteTagId: number) => {
       try {
-        const updated = await notes.updateNoteTag(noteTagId, {
-          pdf_page: region.pdf_page,
-          bbox: region.bbox,
-          ...(region.selected_text ? { selected_text: region.selected_text } : {}),
-        });
-        notes.setActiveNoteTagId(noteTagId);
-        showToastNotice(`已将「${updated.title}」绑定到第 ${region.pdf_page} 页区域`);
+        await notes.unpinNoteTag(noteTagId);
+        showToastNotice('已取下笔记图钉，转为全篇主题笔记');
       } catch {
-        // 错误横幅已由 updateNoteTag 提示
+        // 错误横幅已由 unpinNoteTag 提示
       }
     },
     [notes, showToastNotice]
   );
 
-  const bindingRegionNoteTag =
-    notes.bindingRegionNoteTagId != null
-      ? notes.noteTags.find((t) => t.id === notes.bindingRegionNoteTagId) ?? null
-      : null;
+  const handleUnpinThread = useCallback(
+    async (threadId: string) => {
+      try {
+        await conversation.unpinThread(threadId);
+        showToastNotice('已取下对话图钉');
+      } catch {
+        // 错误横幅已由 unpinThread 提示
+      }
+    },
+    [conversation, showToastNotice]
+  );
+
+  const handleJumpToThreadPin = useCallback(
+    (thread: ThreadItem) => {
+      if (typeof thread.pin_page === 'number' && thread.pin_page >= 1) {
+        viewer.setAnnotationVisibility((prev) =>
+          prev.threadPins === false ? { ...prev, threadPins: true } : prev
+        );
+        pdfRef.current?.scrollToHighlight(
+          thread.pin_page,
+          thread.pin_bbox ?? undefined
+        );
+      }
+    },
+    [viewer]
+  );
+
+  const activeThreadObj =
+    notes.threads.find((t) => t.thread_id === notes.activeThreadId) ?? null;
 
   const { effectiveLeftWidth, effectiveRightWidth } = computeEffectiveSidebarWidths({
     leftCollapsed: layout.leftCollapsed,
@@ -528,6 +616,8 @@ export function WorkbenchPage() {
               pdfDoc={viewer.pdfDoc}
               activeTab={layout.leftTab}
               onTabChange={layout.handleLeftTabChange}
+              notesSubTab={notesSubTab}
+              onNotesSubTabChange={handleNotesSubTabChange}
               toc={notes.toc}
               viewportAnchor={viewer.viewportAnchor}
               scrollIntentVersion={scrollIntentVersion}
@@ -559,8 +649,9 @@ export function WorkbenchPage() {
               }}
               onCreateNoteTag={notes.createNoteTag}
               onUpdateNoteTag={(id, payload) => notes.updateNoteTag(id, payload)}
+              onUnpinNoteTag={handleUnpinNoteTag}
               onDeleteNoteTag={notes.deleteNoteTag}
-              onStartBindRegion={handleStartBindRegion}
+              onStartPlaceNotePin={handleStartPlaceNotePin}
               onUpdateHighlightContent={(id, patch) =>
                 notes.handleUpdateHighlight(id, patch)
               }
@@ -570,6 +661,9 @@ export function WorkbenchPage() {
               onNewThread={conversation.handleNewThread}
               onRenameThread={conversation.handleRenameThread}
               onDeleteThread={conversation.handleDeleteThread}
+              onStartPlaceThreadPin={handleStartPlaceThreadPin}
+              onUnpinThread={handleUnpinThread}
+              onJumpToThreadPin={handleJumpToThreadPin}
               onExportNotes={(options) => void notes.handleExportNotes(options)}
             />
           </div>
@@ -622,11 +716,13 @@ export function WorkbenchPage() {
           annotationVisibility={viewer.annotationVisibility}
           annotations={notes.annotations}
           noteTags={notes.noteTags}
+          threads={notes.threads}
           highlights={notes.highlights}
           activeHighlightId={notes.activeHighlightId}
           activeAnnotationId={notes.activeAnnotationId}
           activeNoteTagId={notes.activeNoteTagId}
-          bindingRegionNoteTag={bindingRegionNoteTag}
+          activeThreadId={notes.activeThreadId}
+          pinPlacementTarget={pinPlacementTarget}
           pendingRegion={notes.pendingRegion}
           activeHighlights={notes.activeHighlights}
           activeCitationId={notes.activeCitationId}
@@ -651,8 +747,13 @@ export function WorkbenchPage() {
           onRegionSelected={conversation.handleRegionSelected}
           onCreateNoteFromRegion={handleCreateNoteFromRegion}
           onClickNoteTag={handleClickNoteTagOnPdf}
-          onCompleteBindRegion={(id, region) => void handleCompleteBindRegion(id, region)}
-          onCancelBindRegion={() => notes.setBindingRegionNoteTagId(null)}
+          onMoveNotePin={(id, page, bbox) => void notes.moveNotePin(id, page, bbox)}
+          onUnpinNoteTag={(id) => void handleUnpinNoteTag(id)}
+          onClickThreadPin={handleClickThreadPinOnPdf}
+          onMoveThreadPin={(id, page, bbox) => void conversation.pinThread(id, page, bbox)}
+          onUnpinThreadPin={(id) => void handleUnpinThread(id)}
+          onCompletePlacePin={(target, page, bbox) => void handleCompletePlacePin(target, page, bbox)}
+          onCancelPlacePin={() => setPinPlacementTarget(null)}
           onAskTextSelection={conversation.handleRegionSelected}
           onBeforeQuickTranslate={() =>
             shell.requireLlmKey('请先配置个人 LLM API Key，即可使用划词快译功能。')
@@ -756,9 +857,8 @@ export function WorkbenchPage() {
               onReuploadPaper={() => shell.setUploadOpen(true)}
               activeAnnotation={notes.activeAnnotation}
               activeThreadId={notes.activeThreadId}
-              activeThreadTitle={
-                notes.threads.find((t) => t.thread_id === notes.activeThreadId)?.title
-              }
+              activeThreadTitle={activeThreadObj?.title}
+              activeThreadPinPage={activeThreadObj?.pin_page ?? null}
               pendingRegion={notes.pendingRegion}
               messages={conversation.messages}
               latestRun={conversation.latestRun}
@@ -770,6 +870,16 @@ export function WorkbenchPage() {
               onNewThread={conversation.handleNewThread}
               onRenameThread={conversation.handleRenameThread}
               onCompactThread={() => void conversation.handleCompactThread()}
+              onPinActiveThread={
+                activeThreadObj
+                  ? () => handleStartPlaceThreadPin(activeThreadObj)
+                  : undefined
+              }
+              onUnpinActiveThread={
+                activeThreadObj
+                  ? () => void handleUnpinThread(activeThreadObj.thread_id)
+                  : undefined
+              }
               onClearPendingRegion={() => notes.setPendingRegion(null)}
               onClearPendingRegionCrop={conversation.handleClearPendingRegionCrop}
               onSendQuestion={(q, images) =>

@@ -1,11 +1,14 @@
 package com.workbench.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
+import com.workbench.common.PinGeometry;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadPinRequest;
 import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.PaperDoc;
@@ -37,10 +40,16 @@ public class AnnotationService {
     private final UserAiConfigService userAiConfigService;
     private final AiUsageLedgerMapper aiUsageLedgerMapper;
     private NoteTagService noteTagService;
+    private ObjectMapper objectMapper;
 
     @Autowired(required = false)
     public void setNoteTagService(NoteTagService noteTagService) {
         this.noteTagService = noteTagService;
+    }
+
+    @Autowired(required = false)
+    public void setObjectMapper(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
     }
 
     @Autowired
@@ -217,6 +226,7 @@ public class AnnotationService {
                     if (acl != null && StringUtils.hasText(acl.getTitle())) {
                         copy.put("title", acl.getTitle());
                     }
+                    mergeThreadPinMetadata(copy, acl);
                     return copy;
                 })
                 .collect(Collectors.toList());
@@ -235,9 +245,12 @@ public class AnnotationService {
         CropUrlRewriter.rewriteSentImagesInMap(opened);
         CropUrlRewriter.rewriteMessageUserImagesInMap(opened);
         Object thrObj = opened.get("thread");
-        if (thrObj instanceof Map && StringUtils.hasText(acl.getTitle())) {
+        if (thrObj instanceof Map) {
             Map<String, Object> thrCopy = new HashMap<>((Map<String, Object>) thrObj);
-            thrCopy.put("title", acl.getTitle());
+            if (StringUtils.hasText(acl.getTitle())) {
+                thrCopy.put("title", acl.getTitle());
+            }
+            mergeThreadPinMetadata(thrCopy, acl);
             opened.put("thread", thrCopy);
         }
         return opened;
@@ -267,6 +280,61 @@ public class AnnotationService {
         updated.put("paper_id", acl.getPaperId());
         updated.put("title", trimmed);
         return updated;
+    }
+
+    /**
+     * 设置、移动或取下会话在 PDF 页面上的 Zotero 式图钉（复用 user_annotation_acl.pdf_page/bbox_json，零 DDL）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> updateThreadPin(Long userId, String threadId, UpdateThreadPinRequest request) {
+        UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+        if (request == null) {
+            throw BizException.badRequest("请求体不能为空");
+        }
+
+        boolean clearPin = Boolean.TRUE.equals(request.getClearPin());
+        LocalDateTime now = LocalDateTime.now();
+        Integer nextPage = null;
+        List<Double> nextBbox = null;
+
+        if (clearPin) {
+            // 若为带非空手写笔记且尚未迁入 user_note_tag 的历史旧标签会话，取下对话图钉前先保底迁入精读笔记。
+            if (noteTagService != null && StringUtils.hasText(acl.getAnnotationId()) && StringUtils.hasText(acl.getNote())) {
+                noteTagService.migrateSingleLegacyAclIfNeeded(acl);
+            }
+            userAnnotationAclMapper.update(
+                    null,
+                    Wrappers.<UserAnnotationAcl>lambdaUpdate()
+                            .eq(UserAnnotationAcl::getId, acl.getId())
+                            .set(UserAnnotationAcl::getPdfPage, null)
+                            .set(UserAnnotationAcl::getBboxJson, null)
+                            .set(UserAnnotationAcl::getUpdatedAt, now)
+            );
+        } else {
+            if (request.getPdfPage() == null || request.getBbox() == null) {
+                throw BizException.badRequest("放置图钉时 pdf_page 与 bbox 必须成对提供");
+            }
+            PinGeometry.validateRegionOrPinPair(request.getPdfPage(), request.getBbox());
+            String bboxJson = PinGeometry.serializeBbox(objectMapper, request.getBbox());
+            userAnnotationAclMapper.update(
+                    null,
+                    Wrappers.<UserAnnotationAcl>lambdaUpdate()
+                            .eq(UserAnnotationAcl::getId, acl.getId())
+                            .set(UserAnnotationAcl::getPdfPage, request.getPdfPage())
+                            .set(UserAnnotationAcl::getBboxJson, bboxJson)
+                            .set(UserAnnotationAcl::getUpdatedAt, now)
+            );
+            nextPage = request.getPdfPage();
+            nextBbox = request.getBbox();
+        }
+
+        Map<String, Object> resp = new HashMap<>();
+        resp.put("thread_id", threadId);
+        resp.put("paper_id", acl.getPaperId());
+        resp.put("pin_page", nextPage);
+        resp.put("pin_bbox", nextBbox);
+        return resp;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -405,6 +473,26 @@ public class AnnotationService {
         if (acl.getNote() != null) {
             target.put("note", acl.getNote());
         }
+    }
+
+    /**
+     * 将 user_annotation_acl 上的图钉位置透出为 pin_page / pin_bbox；
+     * 对于带 annotation_id 的历史旧标签记录，仅当 bbox 为显式图钉点时才透出，避免升级后旧框自动冒出多余对话图钉。
+     */
+    private void mergeThreadPinMetadata(Map<String, Object> target, UserAnnotationAcl acl) {
+        if (acl == null || acl.getPdfPage() == null || acl.getPdfPage() < 1) {
+            return;
+        }
+        List<Double> parsed = PinGeometry.deserializeBbox(objectMapper, acl.getBboxJson());
+        if (!PinGeometry.isValidPinOrRegionBbox(parsed)) {
+            return;
+        }
+        boolean isLegacyRect = StringUtils.hasText(acl.getAnnotationId()) && !PinGeometry.isPinPointBbox(parsed);
+        if (isLegacyRect) {
+            return;
+        }
+        target.put("pin_page", acl.getPdfPage());
+        target.put("pin_bbox", parsed);
     }
 
     @SuppressWarnings("unchecked")

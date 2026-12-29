@@ -336,6 +336,69 @@ export function usePaperNotes({
     [pdfRef]
   );
 
+  const moveNotePin = useCallback(
+    async (id: number, pdfPage: number, pinBBox: BBox): Promise<void> => {
+      setBannerError(null);
+      let snapshot: NoteTagItem | null = null;
+      setNoteTags((prev) =>
+        sortNoteTagsList(
+          prev.map((t) => {
+            if (t.id !== id) return t;
+            snapshot = t;
+            return { ...t, pdf_page: pdfPage, bbox: pinBBox };
+          })
+        )
+      );
+      try {
+        const updated = await updateNoteTagApi(id, { pdf_page: pdfPage, bbox: pinBBox });
+        setNoteTags((prev) =>
+          sortNoteTagsList(prev.map((t) => (t.id === id ? updated : t)))
+        );
+      } catch (err) {
+        if (snapshot) {
+          const rollback = snapshot;
+          setNoteTags((prev) =>
+            sortNoteTagsList(prev.map((t) => (t.id === id ? rollback : t)))
+          );
+        }
+        setBannerError(formatClientError(err, '移动笔记图钉失败'));
+      }
+    },
+    [setBannerError]
+  );
+
+  const unpinNoteTag = useCallback(
+    async (id: number): Promise<void> => {
+      setBannerError(null);
+      let snapshot: NoteTagItem | null = null;
+      setNoteTags((prev) =>
+        sortNoteTagsList(
+          prev.map((t) => {
+            if (t.id !== id) return t;
+            snapshot = t;
+            return { ...t, pdf_page: null, bbox: null };
+          })
+        )
+      );
+      try {
+        const updated = await updateNoteTagApi(id, { clear_region: true });
+        setNoteTags((prev) =>
+          sortNoteTagsList(prev.map((t) => (t.id === id ? updated : t)))
+        );
+      } catch (err) {
+        if (snapshot) {
+          const rollback = snapshot;
+          setNoteTags((prev) =>
+            sortNoteTagsList(prev.map((t) => (t.id === id ? rollback : t)))
+          );
+        }
+        setBannerError(formatClientError(err, '取下笔记图钉失败'));
+        throw err;
+      }
+    },
+    [setBannerError]
+  );
+
   // ---- 历史旧标签兼容 ----
 
   const handleUpdateAnnotation = async (
@@ -565,6 +628,8 @@ export function usePaperNotes({
     resetPaperNotes,
     createNoteTag,
     updateNoteTag,
+    moveNotePin,
+    unpinNoteTag,
     appendNoteTag,
     deleteNoteTag,
     organizeNotePreview,

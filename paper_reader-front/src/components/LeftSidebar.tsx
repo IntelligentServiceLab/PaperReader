@@ -1,10 +1,11 @@
 /**
- * 左侧栏入口组件：编排 ./sidebar 下的目录大纲、页面缩略图、精读笔记/批注面板与统一对话面板。
+ * 左侧栏入口组件：编排 ./sidebar 下的目录大纲、页面缩略图、批注（高亮/文字框）、精读笔记与统一对话面板。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TocItem, ViewportAnchor } from '../types/workbench';
 import {
   isCommentedHighlight,
+  isGlobalNoteTag,
   isPlainHighlight,
   isTextBoxHighlight,
 } from '../utils/exportNotes';
@@ -19,11 +20,18 @@ import { OutlinePanel } from './sidebar/OutlinePanel';
 import { SidebarTabs } from './sidebar/SidebarTabs';
 import { ThumbnailsPanel } from './sidebar/ThumbnailsPanel';
 import { ThreadsPanel } from './sidebar/ThreadsPanel';
-import type { AnnotationFilter, LeftSidebarProps, TocSubTab } from './sidebar/types';
+import type {
+  AnnotationSubFilter,
+  LeftSidebarProps,
+  NotesSubTab,
+  NoteTagSubFilter,
+  TocSubTab,
+} from './sidebar/types';
 
-export type { LeftTabKey } from './sidebar/types';
+export type { LeftTabKey, NotesSubTab } from './sidebar/types';
 
 const LEFT_TOC_SUBTAB_KEY = 'pr_left_toc_subtab';
+const LEFT_NOTES_SUBTAB_KEY = 'pr_left_notes_subtab';
 
 function sameAnchor(
   a: ViewportAnchor | null | undefined,
@@ -53,6 +61,18 @@ function readStoredTocSubTab(): TocSubTab {
   return 'outline';
 }
 
+function readStoredNotesSubTab(): NotesSubTab {
+  try {
+    const raw = localStorage.getItem(LEFT_NOTES_SUBTAB_KEY);
+    if (raw === 'annotations' || raw === 'notes') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'notes';
+}
+
 export function LeftSidebar({
   collapsed,
   width,
@@ -61,6 +81,8 @@ export function LeftSidebar({
   pdfDoc,
   activeTab,
   onTabChange,
+  notesSubTab: controlledNotesSubTab,
+  onNotesSubTabChange,
   toc,
   viewportAnchor = null,
   scrollIntentVersion = 0,
@@ -78,8 +100,9 @@ export function LeftSidebar({
   onJumpToNoteTag,
   onCreateNoteTag,
   onUpdateNoteTag,
+  onUnpinNoteTag,
   onDeleteNoteTag,
-  onStartBindRegion,
+  onStartPlaceNotePin,
   onUpdateHighlightContent,
   onChangeHighlightColor,
   onDeleteHighlight,
@@ -87,9 +110,17 @@ export function LeftSidebar({
   onNewThread,
   onRenameThread,
   onDeleteThread,
+  onStartPlaceThreadPin,
+  onUnpinThread,
+  onJumpToThreadPin,
   onExportNotes,
 }: LeftSidebarProps) {
   const [tocSubTab, setTocSubTab] = useState<TocSubTab>(() => readStoredTocSubTab());
+  const [localNotesSubTab, setLocalNotesSubTab] = useState<NotesSubTab>(() =>
+    readStoredNotesSubTab()
+  );
+  const notesSubTab = controlledNotesSubTab ?? localNotesSubTab;
+
   const updateTocSubTab = (next: TocSubTab) => {
     setTocSubTab(next);
     try {
@@ -99,7 +130,21 @@ export function LeftSidebar({
     }
   };
 
-  const [annFilter, setAnnFilter] = useState<AnnotationFilter>('commented');
+  const updateNotesSubTab = (next: NotesSubTab) => {
+    if (onNotesSubTabChange) {
+      onNotesSubTabChange(next);
+    } else {
+      setLocalNotesSubTab(next);
+    }
+    try {
+      localStorage.setItem(LEFT_NOTES_SUBTAB_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const [annFilter, setAnnFilter] = useState<AnnotationSubFilter>('all');
+  const [noteFilter, setNoteFilter] = useState<NoteTagSubFilter>('all');
   const [filterText, setFilterText] = useState('');
   const [editingState, setEditingState] = useState<{
     target: NoteEditorTarget;
@@ -110,22 +155,24 @@ export function LeftSidebar({
 
   const totalNotesCount = highlights.length + noteTags.length;
 
-  const { commentedCount, plainHighlightsCount, visibleNotesCount } = useMemo(() => {
+  const counts = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    let commented = 0;
-    let plain = 0;
-    let visible = 0;
+    let commentedHighlights = 0;
+    let plainHighlights = 0;
+    let textboxes = 0;
+    let visibleHighlights = 0;
 
     for (const hl of highlights) {
       const isCommented = isCommentedHighlight(hl);
       const isPlain = isPlainHighlight(hl);
-      if (isCommented) commented += 1;
-      if (isPlain) plain += 1;
+      const isBox = isTextBoxHighlight(hl);
+      if (isCommented) commentedHighlights += 1;
+      if (isPlain) plainHighlights += 1;
+      if (isBox) textboxes += 1;
 
-      if (annFilter === 'note_tag') continue;
       if (annFilter === 'commented' && !isCommented) continue;
       if (annFilter === 'highlight_only' && !isPlain) continue;
-      if (annFilter === 'textbox' && !isTextBoxHighlight(hl)) continue;
+      if (annFilter === 'textbox' && !isBox) continue;
       if (
         annFilter !== 'all' &&
         annFilter !== 'commented' &&
@@ -141,14 +188,24 @@ export function LeftSidebar({
         const pageMatch = `p.${hl.pdf_page} 第${hl.pdf_page}页`.toLowerCase().includes(q);
         if (!textMatch && !commentMatch && !pageMatch) continue;
       }
-      visible += 1;
+      visibleHighlights += 1;
     }
 
-    for (const tag of noteTags) {
-      // 精读笔记始终计入「批注」总数
-      commented += 1;
+    let pinnedNotes = 0;
+    let globalNotes = 0;
+    let fromChatNotes = 0;
+    let visibleNotes = 0;
 
-      if (annFilter !== 'all' && annFilter !== 'note_tag' && annFilter !== 'commented') continue;
+    for (const tag of noteTags) {
+      const isGlobal = isGlobalNoteTag(tag);
+      const hasChatSource = (tag.source_refs ?? []).some((r) => Boolean(r?.thread_id));
+      if (isGlobal) globalNotes += 1;
+      else pinnedNotes += 1;
+      if (hasChatSource) fromChatNotes += 1;
+
+      if (noteFilter === 'pinned' && isGlobal) continue;
+      if (noteFilter === 'global' && !isGlobal) continue;
+      if (noteFilter === 'from_chat' && !hasChatSource) continue;
       if (q) {
         const textMatch = (tag.selected_text ?? '').toLowerCase().includes(q);
         const noteMatch = (tag.content_md ?? '').toLowerCase().includes(q);
@@ -158,15 +215,20 @@ export function LeftSidebar({
           : '全篇主题'.includes(q);
         if (!textMatch && !noteMatch && !titleMatch && !pageMatch) continue;
       }
-      visible += 1;
+      visibleNotes += 1;
     }
 
     return {
-      commentedCount: commented,
-      plainHighlightsCount: plain,
-      visibleNotesCount: visible,
+      commentedHighlights,
+      plainHighlights,
+      textboxes,
+      visibleHighlights,
+      pinnedNotes,
+      globalNotes,
+      fromChatNotes,
+      visibleNotes,
     };
-  }, [highlights, noteTags, annFilter, filterText]);
+  }, [highlights, noteTags, annFilter, noteFilter, filterText]);
 
   const handleOpenCreateGlobalNote = () => {
     setEditingState({
@@ -281,103 +343,120 @@ export function LeftSidebar({
       style={{ width }}
       className="shrink-0 bg-white border-r border-[#E6E4DD] flex flex-col min-h-0"
     >
-      {/* iOS Segmented Top Tabs */}
+      {/* iOS Segmented Top Tabs + Sub-tabs */}
       <SidebarTabs
         activeTab={activeTab}
         onTabChange={onTabChange}
         tocSubTab={tocSubTab}
         onTocSubTabChange={updateTocSubTab}
+        notesSubTab={notesSubTab}
+        onNotesSubTabChange={updateNotesSubTab}
+        highlightsCount={highlights.length}
+        noteTagsCount={noteTags.length}
         totalNotesCount={totalNotesCount}
         freeThreadsCount={threads.length}
       />
 
-      {/* Annotations Search + Color Filter + Export Bar */}
+      {/* Separated Annotations / Notes Toolbar */}
       {activeTab === 'annotations' && (
         <AnnotationsToolbar
+          notesSubTab={notesSubTab}
           filterText={filterText}
           onFilterTextChange={setFilterText}
           annFilter={annFilter}
           onAnnFilterChange={setAnnFilter}
+          noteFilter={noteFilter}
+          onNoteFilterChange={setNoteFilter}
           noteTags={noteTags}
           highlights={highlights}
           threads={threads}
-          commentedCount={commentedCount}
-          plainHighlightsCount={plainHighlightsCount}
-          noteTagsCount={noteTags.length}
-          visibleCount={visibleNotesCount}
-          totalNotesCount={totalNotesCount}
+          commentedHighlightsCount={counts.commentedHighlights}
+          plainHighlightsCount={counts.plainHighlights}
+          textboxCount={counts.textboxes}
+          pinnedNotesCount={counts.pinnedNotes}
+          globalNotesCount={counts.globalNotes}
+          fromChatNotesCount={counts.fromChatNotes}
+          visibleCount={
+            notesSubTab === 'annotations' ? counts.visibleHighlights : counts.visibleNotes
+          }
+          totalInSubTab={notesSubTab === 'annotations' ? highlights.length : noteTags.length}
           exportingNotes={exportingNotes}
-          exportDisabled={(!noteTags.length && !highlights.length && !threads.length) || exportingNotes}
+          exportDisabled={
+            (!noteTags.length && !highlights.length && !threads.length) || exportingNotes
+          }
           onCreateGlobalNote={handleOpenCreateGlobalNote}
           onExportNotes={onExportNotes}
         />
       )}
 
       {/* Scrollable Tab Content */}
-      <div
-        ref={thumbScrollRef}
-        className="flex-1 overflow-y-auto p-2.5"
-      >
+      <div ref={thumbScrollRef} className="flex-1 overflow-y-auto p-2.5">
         <div
-          key={`${activeTab}-${activeTab === 'toc' ? tocSubTab : ''}`}
+          key={`${activeTab}-${activeTab === 'toc' ? tocSubTab : activeTab === 'annotations' ? notesSubTab : ''}`}
           className="ios-tab-enter space-y-1.5"
         >
-        {activeTab === 'toc' && tocSubTab === 'outline' && (
-          <OutlinePanel
-            toc={toc}
-            activeTocIndex={activeTocIndex}
-            onJumpToTocItem={handleJumpToToc}
-          />
-        )}
+          {activeTab === 'toc' && tocSubTab === 'outline' && (
+            <OutlinePanel
+              toc={toc}
+              activeTocIndex={activeTocIndex}
+              onJumpToTocItem={handleJumpToToc}
+            />
+          )}
 
-        {activeTab === 'toc' && tocSubTab === 'thumbnails' && (
-          <ThumbnailsPanel
-            pdfDoc={pdfDoc}
-            pageNumbers={pageNumbers}
-            currentPage={currentPage}
-            scrollContainerRef={thumbScrollRef}
-            onJumpToPage={onJumpToPage}
-          />
-        )}
+          {activeTab === 'toc' && tocSubTab === 'thumbnails' && (
+            <ThumbnailsPanel
+              pdfDoc={pdfDoc}
+              pageNumbers={pageNumbers}
+              currentPage={currentPage}
+              scrollContainerRef={thumbScrollRef}
+              onJumpToPage={onJumpToPage}
+            />
+          )}
 
-        {activeTab === 'annotations' && (
-          <AnnotationsPanel
-            noteTags={noteTags}
-            highlights={highlights}
-            threads={threads}
-            totalNotesCount={totalNotesCount}
-            plainHighlightsCount={plainHighlightsCount}
-            activeNoteTagId={activeNoteTagId}
-            activeHighlightId={activeHighlightId}
-            busy={busy}
-            annFilter={annFilter}
-            onAnnFilterChange={setAnnFilter}
-            filterText={filterText}
-            onJumpToHighlightRect={onJumpToHighlightRect}
-            onJumpToNoteTag={onJumpToNoteTag}
-            onOpenEditor={(target, onSave) => setEditingState({ target, onSave })}
-            onCreateGlobalNote={handleOpenCreateGlobalNote}
-            onUpdateNoteTag={onUpdateNoteTag}
-            onDeleteNoteTag={onDeleteNoteTag}
-            onStartBindRegion={onStartBindRegion}
-            onOpenSourceThread={onOpenThread}
-            onUpdateHighlightContent={onUpdateHighlightContent}
-            onChangeHighlightColor={onChangeHighlightColor}
-            onDeleteHighlight={onDeleteHighlight}
-          />
-        )}
+          {activeTab === 'annotations' && (
+            <AnnotationsPanel
+              notesSubTab={notesSubTab}
+              noteTags={noteTags}
+              highlights={highlights}
+              threads={threads}
+              plainHighlightsCount={counts.plainHighlights}
+              activeNoteTagId={activeNoteTagId}
+              activeHighlightId={activeHighlightId}
+              busy={busy}
+              annFilter={annFilter}
+              onAnnFilterChange={setAnnFilter}
+              noteFilter={noteFilter}
+              onNoteFilterChange={setNoteFilter}
+              filterText={filterText}
+              onJumpToHighlightRect={onJumpToHighlightRect}
+              onJumpToNoteTag={onJumpToNoteTag}
+              onOpenEditor={(target, onSave) => setEditingState({ target, onSave })}
+              onCreateGlobalNote={handleOpenCreateGlobalNote}
+              onUpdateNoteTag={onUpdateNoteTag}
+              onUnpinNoteTag={onUnpinNoteTag}
+              onDeleteNoteTag={onDeleteNoteTag}
+              onStartPlaceNotePin={onStartPlaceNotePin}
+              onOpenSourceThread={onOpenThread}
+              onUpdateHighlightContent={onUpdateHighlightContent}
+              onChangeHighlightColor={onChangeHighlightColor}
+              onDeleteHighlight={onDeleteHighlight}
+            />
+          )}
 
-        {activeTab === 'threads' && (
-          <ThreadsPanel
-            threads={threads}
-            activeThreadId={activeThreadId}
-            busy={busy}
-            onOpenThread={onOpenThread}
-            onNewThread={onNewThread}
-            onRenameThread={onRenameThread}
-            onDeleteThread={onDeleteThread}
-          />
-        )}
+          {activeTab === 'threads' && (
+            <ThreadsPanel
+              threads={threads}
+              activeThreadId={activeThreadId}
+              busy={busy}
+              onOpenThread={onOpenThread}
+              onNewThread={onNewThread}
+              onRenameThread={onRenameThread}
+              onDeleteThread={onDeleteThread}
+              onStartPlaceThreadPin={onStartPlaceThreadPin}
+              onUnpinThread={onUnpinThread}
+              onJumpToThreadPin={onJumpToThreadPin}
+            />
+          )}
         </div>
       </div>
 

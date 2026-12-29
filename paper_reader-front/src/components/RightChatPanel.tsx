@@ -27,6 +27,8 @@ import {
   MessageSquareQuote,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Send,
@@ -88,6 +90,7 @@ interface RightChatPanelProps {
   activeAnnotation: AnnotationItem | null;
   activeThreadId: string | null;
   activeThreadTitle?: string;
+  activeThreadPinPage?: number | null;
   pendingRegion: PendingRegion | null;
   messages: ChatMessage[];
   latestRun: RunMeta | null;
@@ -99,6 +102,8 @@ interface RightChatPanelProps {
   onNewThread: () => void;
   onRenameThread?: (threadId: string, title: string) => Promise<void>;
   onCompactThread: () => void;
+  onPinActiveThread?: () => void;
+  onUnpinActiveThread?: () => void;
   onClearPendingRegion: () => void;
   onClearPendingRegionCrop?: () => void;
   onSendQuestion: (question: string, images?: PendingChatImage[]) => void;
@@ -430,6 +435,7 @@ export function RightChatPanel({
   activeAnnotation,
   activeThreadId,
   activeThreadTitle,
+  activeThreadPinPage = null,
   pendingRegion,
   messages,
   latestRun,
@@ -441,6 +447,8 @@ export function RightChatPanel({
   onNewThread,
   onRenameThread,
   onCompactThread,
+  onPinActiveThread,
+  onUnpinActiveThread,
   onClearPendingRegion,
   onClearPendingRegionCrop,
   onSendQuestion,
@@ -1056,6 +1064,43 @@ export function RightChatPanel({
                   <span>压缩上下文</span>
                 </button>
 
+                {activeThreadId && (onPinActiveThread || onUnpinActiveThread) && (
+                  <>
+                    {onPinActiveThread && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onPinActiveThread();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#CCFBF1]/60 disabled:opacity-45 text-[12px] text-[#0F766E] flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        <Pin className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {activeThreadPinPage && activeThreadPinPage >= 1
+                            ? `移动对话图钉 (P.${activeThreadPinPage})`
+                            : '将对话钉到 PDF'}
+                        </span>
+                      </button>
+                    )}
+                    {activeThreadPinPage && activeThreadPinPage >= 1 && onUnpinActiveThread && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onUnpinActiveThread();
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FEF2F2] disabled:opacity-45 text-[12px] text-[#DC2626] flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                      >
+                        <PinOff className="w-3.5 h-3.5 shrink-0" />
+                        <span>取下对话图钉</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
                 <div className="h-px bg-[#E6E4DD] mx-1" />
 
                 <div className="px-2.5 py-1 flex items-center justify-between gap-2">
@@ -1129,7 +1174,7 @@ export function RightChatPanel({
                   配置 API Key 解锁 AI 学术助手
                 </h3>
                 <p className="text-[12px] text-[#57606A] leading-relaxed">
-                  填写个人 OpenAI 兼容多模态密钥（支持百炼 / DeepSeek / 硅基流动 / OpenAI），即时解锁：
+                  填写个人 OpenAI 兼容多模态密钥（支持百炼 / Command Code / DeepSeek / 硅基流动），即时解锁：
                 </p>
               </div>
             </div>
@@ -1312,8 +1357,8 @@ export function RightChatPanel({
           </div>
         ) : !messages.length ? (
           <div className="ios-card mt-3 p-4 space-y-3">
-            <div className="flex items-center gap-2 text-[12.5px] font-medium text-[#1F2328]">
-              <Sparkles className="w-4 h-4 text-[#D97706]" />
+            <div className="chat-empty-state-title flex items-center gap-2 font-medium text-[#1F2328]">
+              <Sparkles className="w-4 h-4 text-[#D97706] shrink-0" />
               <span>
                 {pendingRegion
                   ? `已锚定第 ${pendingRegion.pdf_page} 页选区，点击快捷提问或自由输入`
@@ -1327,7 +1372,7 @@ export function RightChatPanel({
                   type="button"
                   disabled={!paperId || busy}
                   onClick={() => onSendQuestion(prompt)}
-                  className="ios-press w-full text-left px-3 py-2 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FFFBEB] hover:border-[#F59E0B]/70 text-[12px] text-[#57606A] hover:text-[#1F2328] transition-colors cursor-pointer disabled:opacity-50"
+                  className="chat-empty-state-prompt ios-press w-full text-left px-3 py-2 rounded-xl border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FFFBEB] hover:border-[#F59E0B]/70 text-[#57606A] hover:text-[#1F2328] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {prompt}
                 </button>
@@ -1464,21 +1509,6 @@ export function RightChatPanel({
                   )}
                   <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
                   </div>
-                  {!busy && !aiLocked && msg.content.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInput(msg.content);
-                        inputRef.current?.focus();
-                      }}
-                      title="重新编辑并填入输入框"
-                      aria-label="重新编辑并填入输入框"
-                      className="opacity-0 group-hover/usr:opacity-100 focus-visible:opacity-100 h-5.5 px-1.5 rounded-md border border-[#E6E4DD] bg-white hover:bg-[#FAF9F6] text-[10.5px] text-[#8C959F] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer transition-opacity"
-                    >
-                      <Pencil className="w-2.5 h-2.5" />
-                      <span>编辑重发</span>
-                    </button>
-                  )}
                 </div>
               );
             }

@@ -11,10 +11,12 @@ import type {
   PdfHighlightItem,
   PendingRegion,
   TextBoxStyle,
+  ThreadItem,
   TocHighlightTarget,
   TranslationBlock,
   ViewportAnchor,
 } from '../../types/workbench';
+import type { PinPlacementTarget } from '../../utils/notePin';
 import type { DraftTextBoxState } from '../PageTextBoxLayer';
 import type { HighlightDisplayStyle } from '../../utils/highlights';
 
@@ -51,6 +53,7 @@ export interface PdfWorkspaceProps {
   annotationVisibility: AnnotationLayerVisibility;
   annotations?: AnnotationItem[];
   noteTags?: NoteTagItem[];
+  threads?: ThreadItem[];
   highlights: PdfHighlightItem[];
   equationBBoxesByPage?: Record<number, BBox[]>;
   textBBoxesByPage?: Record<number, BBox[]>;
@@ -58,7 +61,8 @@ export interface PdfWorkspaceProps {
   activeHighlightId?: number | null;
   activeAnnotationId?: string | null;
   activeNoteTagId?: number | null;
-  bindingRegionNoteTag?: NoteTagItem | null;
+  activeThreadId?: string | null;
+  pinPlacementTarget?: PinPlacementTarget | null;
   pendingRegion: PendingRegion | null;
   visualBBoxes?: BBox[];
   textBBoxes?: BBox[];
@@ -83,8 +87,13 @@ export interface PdfWorkspaceProps {
   onRegionSelected: (region: PendingRegion) => void;
   onCreateNoteFromRegion?: (region: PendingRegion) => void;
   onClickNoteTag?: (noteTagId: number) => void;
-  onCompleteBindRegion?: (noteTagId: number, region: PendingRegion) => void;
-  onCancelBindRegion?: () => void;
+  onMoveNotePin?: (noteTagId: number, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinNoteTag?: (noteTagId: number) => void;
+  onClickThreadPin?: (threadId: string) => void;
+  onMoveThreadPin?: (threadId: string, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinThreadPin?: (threadId: string) => void;
+  onCompletePlacePin?: (target: PinPlacementTarget, pdfPage: number, pinBBox: BBox) => void;
+  onCancelPlacePin?: () => void;
   onAskTextSelection: (region: PendingRegion) => void;
   onBeforeQuickTranslate?: () => boolean;
   onPromoteQuickTranslate?: (region: PendingRegion, translatedText: string) => void;
@@ -137,14 +146,17 @@ export interface PageBoxProps {
   defaultBaseSize: PageSize;
   selectMode: boolean;
   textBoxMode: boolean;
+  pinMode?: boolean;
   annotationVisibility: AnnotationLayerVisibility;
   annotations?: AnnotationItem[];
   noteTags?: NoteTagItem[];
+  threads?: ThreadItem[];
   highlights: PdfHighlightItem[];
   highlightStyle: HighlightDisplayStyle;
   focusedHighlightId: number | null;
   activeAnnotationId?: string | null;
   activeNoteTagId?: number | null;
+  activeThreadId?: string | null;
   pendingRegion: PendingRegion | null;
   draftRegionChoice?: PendingRegion | null;
   visualBBoxes?: BBox[];
@@ -163,6 +175,12 @@ export interface PageBoxProps {
   onPageMeasured: (pageNum: number, node: HTMLDivElement | null) => void;
   onRegionSelected: (region: PendingRegion) => void;
   onClickNoteTag?: (noteTagId: number) => void;
+  onMoveNotePin?: (noteTagId: number, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinNoteTag?: (noteTagId: number) => void;
+  onClickThreadPin?: (threadId: string) => void;
+  onMoveThreadPin?: (threadId: string, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinThreadPin?: (threadId: string) => void;
+  onPlacePinAt?: (pdfPage: number, pinBBox: BBox) => void;
   onDropDraftTextBox: (
     pageNum: number,
     x0: number,

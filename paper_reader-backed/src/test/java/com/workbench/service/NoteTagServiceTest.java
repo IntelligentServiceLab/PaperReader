@@ -324,4 +324,39 @@ class NoteTagServiceTest {
         noteTagService.migrateSingleLegacyAclIfNeeded(legacy);
         verify(userNoteTagMapper).insert(any(UserNoteTag.class));
     }
+
+    @Test
+    void updateSupportsZeroAreaPinPointAndClearRegion() {
+        UserNoteTag existing = new UserNoteTag();
+        existing.setId(601L);
+        existing.setUserId(1L);
+        existing.setPaperId("p1");
+        existing.setTitle("公式笔记");
+        existing.setContentMd("内容");
+        existing.setPdfPage(2);
+        existing.setBboxJson("[100,200,300,400]");
+        when(userNoteTagMapper.selectById(601L)).thenReturn(existing);
+
+        // 允许零面积图钉点坐标 [x, y, x, y]
+        UpdateNoteTagRequest pinReq = new UpdateNoteTagRequest();
+        pinReq.setPdfPage(5);
+        pinReq.setBbox(Arrays.asList(240.5, 380.25, 240.5, 380.25));
+        NoteTagResp pinned = noteTagService.updateNoteTag(1L, 601L, pinReq);
+        assertEquals(Integer.valueOf(5), pinned.getPdfPage());
+        assertEquals(Arrays.asList(240.5, 380.25, 240.5, 380.25), pinned.getBbox());
+
+        // 非法倒序坐标依然抛出 400
+        UpdateNoteTagRequest badReq = new UpdateNoteTagRequest();
+        badReq.setPdfPage(5);
+        badReq.setBbox(Arrays.asList(300.0, 200.0, 100.0, 400.0));
+        assertEquals(400, assertThrows(BizException.class,
+                () -> noteTagService.updateNoteTag(1L, 601L, badReq)).getCode());
+
+        // clear_region=true 显式解除图钉绑定，转为全篇主题笔记
+        UpdateNoteTagRequest clearReq = new UpdateNoteTagRequest();
+        clearReq.setClearRegion(Boolean.TRUE);
+        NoteTagResp cleared = noteTagService.updateNoteTag(1L, 601L, clearReq);
+        assertNull(cleared.getPdfPage());
+        assertNull(cleared.getBbox());
+    }
 }

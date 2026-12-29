@@ -16,6 +16,7 @@ import {
   openAnnotationApi,
   openThreadApi,
   renameThreadApi,
+  updateThreadPinApi,
 } from '../../../api/papers';
 import { streamAskPaperApi } from '../../../api/stream';
 import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
@@ -664,6 +665,70 @@ export function usePaperConversation({
     setChatFocusTrigger((v) => v + 1);
   };
 
+  const pinThread = useCallback(
+    async (threadId: string, pdfPage: number, pinBBox: BBox): Promise<void> => {
+      setBannerError(null);
+      let snapshot: ThreadItem | null = null;
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.thread_id !== threadId) return t;
+          snapshot = t;
+          return { ...t, pin_page: pdfPage, pin_bbox: pinBBox };
+        })
+      );
+      try {
+        const resp = await updateThreadPinApi(threadId, {
+          pdf_page: pdfPage,
+          bbox: pinBBox,
+        });
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.thread_id === threadId
+              ? { ...t, pin_page: resp.pin_page, pin_bbox: resp.pin_bbox }
+              : t
+          )
+        );
+      } catch (err) {
+        if (snapshot) {
+          const rollback = snapshot;
+          setThreads((prev) =>
+            prev.map((t) => (t.thread_id === threadId ? rollback : t))
+          );
+        }
+        setBannerError(formatClientError(err, '放置对话图钉失败'));
+        throw err;
+      }
+    },
+    [setBannerError, setThreads]
+  );
+
+  const unpinThread = useCallback(
+    async (threadId: string): Promise<void> => {
+      setBannerError(null);
+      let snapshot: ThreadItem | null = null;
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.thread_id !== threadId) return t;
+          snapshot = t;
+          return { ...t, pin_page: null, pin_bbox: null };
+        })
+      );
+      try {
+        await updateThreadPinApi(threadId, { clear_pin: true });
+      } catch (err) {
+        if (snapshot) {
+          const rollback = snapshot;
+          setThreads((prev) =>
+            prev.map((t) => (t.thread_id === threadId ? rollback : t))
+          );
+        }
+        setBannerError(formatClientError(err, '取下对话图钉失败'));
+        throw err;
+      }
+    },
+    [setBannerError, setThreads]
+  );
+
   return {
     messages,
     latestRun,
@@ -680,6 +745,8 @@ export function usePaperConversation({
     handleNewThread,
     handleRenameThread,
     handleDeleteThread,
+    pinThread,
+    unpinThread,
     handleJumpToRegion,
     handleCompactThread,
     handleRegionSelected,

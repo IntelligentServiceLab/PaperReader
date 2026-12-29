@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BookOpen, FileUp, MapPin, NotebookPen, Sparkles, X } from 'lucide-react';
+import { BookOpen, FileUp, NotebookPen, Pin, Sparkles, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
   DEFAULT_NEW_TEXTBOX_STYLE,
@@ -66,6 +66,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     annotationVisibility,
     annotations = [],
     noteTags = [],
+    threads = [],
     highlights,
     equationBBoxesByPage,
     textBBoxesByPage,
@@ -73,7 +74,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeHighlightId = null,
     activeAnnotationId = null,
     activeNoteTagId = null,
-    bindingRegionNoteTag = null,
+    activeThreadId = null,
+    pinPlacementTarget = null,
     pendingRegion,
     tocHighlight = null,
     activeHighlights,
@@ -96,8 +98,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onRegionSelected,
     onCreateNoteFromRegion,
     onClickNoteTag,
-    onCompleteBindRegion,
-    onCancelBindRegion,
+    onMoveNotePin,
+    onUnpinNoteTag,
+    onClickThreadPin,
+    onMoveThreadPin,
+    onUnpinThreadPin,
+    onCompletePlacePin,
+    onCancelPlacePin,
     onAskTextSelection,
     onBeforeQuickTranslate,
     onPromoteQuickTranslate,
@@ -265,7 +272,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onSaveProgress,
   });
 
-  const effectiveSelectMode = selectMode || Boolean(bindingRegionNoteTag);
+  const effectiveSelectMode = selectMode && !pinPlacementTarget;
 
   const {
     textSelection,
@@ -372,27 +379,30 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   }, [paperId, resetInteraction, setSearchMatches]);
 
   useEffect(() => {
-    if (!regionChoice && !bindingRegionNoteTag) return;
+    if (!regionChoice && !pinPlacementTarget) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape' && !hasOpenModal) {
         if (regionChoice) {
           setRegionChoice(null);
-        } else if (bindingRegionNoteTag) {
-          onCancelBindRegion?.();
+        } else if (pinPlacementTarget) {
+          onCancelPlacePin?.();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [regionChoice, bindingRegionNoteTag, hasOpenModal, onCancelBindRegion]);
+  }, [regionChoice, pinPlacementTarget, hasOpenModal, onCancelPlacePin]);
+
+  const handlePlacePinAt = useCallback(
+    (pdfPage: number, pinBBox: BBox) => {
+      if (!pinPlacementTarget) return;
+      onCompletePlacePin?.(pinPlacementTarget, pdfPage, pinBBox);
+    },
+    [pinPlacementTarget, onCompletePlacePin]
+  );
 
   const handleRegionBoxCompleted = useCallback(
     (region: PendingRegion) => {
-      if (bindingRegionNoteTag && onCompleteBindRegion) {
-        setRegionChoice(null);
-        onCompleteBindRegion(bindingRegionNoteTag.id, region);
-        return;
-      }
       if (!onCreateNoteFromRegion) {
         onRegionSelected(region);
         return;
@@ -421,7 +431,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
         : Math.min(Math.max(56, rootRect.height - 56), Math.max(56, boxTop));
       setRegionChoice({ region, left: clampedLeft, top, placeBelow });
     },
-    [bindingRegionNoteTag, onCompleteBindRegion, onCreateNoteFromRegion, onRegionSelected, pageNodesRef]
+    [onCreateNoteFromRegion, onRegionSelected, pageNodesRef]
   );
 
   useImperativeHandle(
@@ -491,17 +501,24 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       ref={containerRef}
       className="relative flex-1 min-w-0 bg-[#F3F1EC] flex flex-col overflow-hidden"
     >
-      {/* One-shot Region Binding Mode Banner */}
-      {bindingRegionNoteTag && !loading && !error && (
-        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-30 pl-3 pr-1.5 py-1.5 rounded-full bg-[#B45309]/95 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs max-w-[92%]">
-          <MapPin className="w-3.5 h-3.5 shrink-0" />
+      {/* One-shot Zotero-style Pin Placement Banner (note_tag or thread) */}
+      {pinPlacementTarget && !loading && !error && (
+        <div
+          className={`ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-30 pl-3 pr-1.5 py-1.5 rounded-full text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs max-w-[92%] ${
+            pinPlacementTarget.kind === 'thread'
+              ? 'bg-[#0F766E]/95'
+              : 'bg-[#B45309]/95'
+          }`}
+        >
+          <Pin className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">
-            正在为「{bindingRegionNoteTag.title}」绑定 PDF 区域 · 拖拽框选即可完成 · Esc 取消
+            正在为{pinPlacementTarget.kind === 'thread' ? '对话' : '笔记'}「
+            {pinPlacementTarget.title}」放置图钉 · 单击 PDF 任意位置钉放 · Esc 取消
           </span>
           <button
             type="button"
-            onClick={() => onCancelBindRegion?.()}
-            aria-label="取消绑定区域"
+            onClick={() => onCancelPlacePin?.()}
+            aria-label="取消放置图钉"
             className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
@@ -510,7 +527,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       )}
 
       {/* Dual-action Floating Bar after Box Selection */}
-      {regionChoice && !bindingRegionNoteTag && (
+      {regionChoice && !pinPlacementTarget && (
         <div
           data-region-choice-popover
           style={{
@@ -787,15 +804,18 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 isVisible={visiblePages.has(pageNum)}
                 defaultBaseSize={defaultBaseSize}
                 selectMode={effectiveSelectMode}
-                textBoxMode={textBoxMode}
+                textBoxMode={textBoxMode && !pinPlacementTarget}
+                pinMode={Boolean(pinPlacementTarget)}
                 annotationVisibility={annotationVisibility}
                 annotations={annotations}
                 noteTags={noteTags}
+                threads={threads}
                 highlights={highlights}
                 highlightStyle={highlightStyle}
                 focusedHighlightId={focusedHighlightId}
                 activeAnnotationId={activeAnnotationId}
                 activeNoteTagId={activeNoteTagId}
+                activeThreadId={activeThreadId}
                 pendingRegion={pendingRegion}
                 draftRegionChoice={regionChoice?.region ?? null}
                 visualBBoxes={visualBBoxesByPage?.[pageNum]}
@@ -820,6 +840,12 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 onPageMeasured={registerPageNode}
                 onRegionSelected={handleRegionBoxCompleted}
                 onClickNoteTag={onClickNoteTag}
+                onMoveNotePin={onMoveNotePin}
+                onUnpinNoteTag={onUnpinNoteTag}
+                onClickThreadPin={onClickThreadPin}
+                onMoveThreadPin={onMoveThreadPin}
+                onUnpinThreadPin={onUnpinThreadPin}
+                onPlacePinAt={handlePlacePinAt}
                 onDropDraftTextBox={(pNum, x0, y0, widthNorm = 240, minHeightNorm) => {
                   setSelectedTextBoxId(null);
                   setEditingTextBoxId(null);

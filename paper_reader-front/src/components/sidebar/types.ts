@@ -15,17 +15,14 @@ import type { ExportNotesOptions } from '../../utils/exportNotes';
 
 export type LeftTabKey = 'toc' | 'annotations' | 'threads';
 export type TocSubTab = 'outline' | 'thumbnails';
-export type AnnotationFilter =
+export type NotesSubTab = 'annotations' | 'notes';
+export type AnnotationSubFilter =
   | 'all'
   | 'commented'
   | 'highlight_only'
-  | 'note_tag'
   | 'textbox'
   | HighlightColor;
-
-export type MergedNoteItem =
-  | { kind: 'highlight'; page: number; item: PdfHighlightItem }
-  | { kind: 'note_tag'; page: number; item: NoteTagItem };
+export type NoteTagSubFilter = 'all' | 'pinned' | 'global' | 'from_chat';
 
 export interface LeftSidebarProps {
   collapsed: boolean;
@@ -35,6 +32,8 @@ export interface LeftSidebarProps {
   pdfDoc: PDFDocumentProxy | null;
   activeTab: LeftTabKey;
   onTabChange: (tab: LeftTabKey) => void;
+  notesSubTab?: NotesSubTab;
+  onNotesSubTabChange?: (subTab: NotesSubTab) => void;
   toc: TocItem[];
   viewportAnchor?: ViewportAnchor | null;
   scrollIntentVersion?: number;
@@ -54,8 +53,9 @@ export interface LeftSidebarProps {
   onJumpToNoteTag: (noteTag: NoteTagItem) => void;
   onCreateNoteTag: (payload: CreateNoteTagPayload) => Promise<NoteTagItem>;
   onUpdateNoteTag: (id: number, payload: UpdateNoteTagPayload) => Promise<NoteTagItem>;
+  onUnpinNoteTag: (id: number) => Promise<void>;
   onDeleteNoteTag: (id: number) => Promise<void>;
-  onStartBindRegion: (noteTagId: number) => void;
+  onStartPlaceNotePin: (noteTag: NoteTagItem) => void;
   onUpdateHighlightContent: (
     id: number,
     patch: { selected_text?: string; comment?: string }
@@ -66,5 +66,8 @@ export interface LeftSidebarProps {
   onNewThread: () => void;
   onRenameThread: (threadId: string, title: string) => Promise<void>;
   onDeleteThread: (threadId: string) => Promise<void>;
+  onStartPlaceThreadPin: (thread: ThreadItem) => void;
+  onUnpinThread: (threadId: string) => Promise<void>;
+  onJumpToThreadPin?: (thread: ThreadItem) => void;
   onExportNotes: (options: ExportNotesOptions) => void;
 }

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
+import com.workbench.common.PinGeometry;
 import com.workbench.dto.AppendNoteTagRequest;
 import com.workbench.dto.CreateNoteTagRequest;
 import com.workbench.dto.DecryptedLlmConfig;
@@ -532,33 +533,11 @@ public class NoteTagService {
     }
 
     private void validateRegionPair(Integer pdfPage, List<Double> bbox) {
-        if (pdfPage == null && bbox == null) {
-            return;
-        }
-        if (pdfPage == null || pdfPage < 1) {
-            throw BizException.badRequest("绑定区域时 pdf_page 必须大于等于 1 且与 bbox 成对提供");
-        }
-        if (!isValidBbox(bbox)) {
-            throw BizException.badRequest("bbox 需为 4 元数组且满足 0 <= x0 < x1 <= 1000、0 <= y0 < y1 <= 1000");
-        }
+        PinGeometry.validateRegionOrPinPair(pdfPage, bbox);
     }
 
     private boolean isValidBbox(List<Double> bbox) {
-        if (bbox == null || bbox.size() != 4) {
-            return false;
-        }
-        Double x0 = bbox.get(0);
-        Double y0 = bbox.get(1);
-        Double x1 = bbox.get(2);
-        Double y1 = bbox.get(3);
-        if (!isFinite(x0) || !isFinite(y0) || !isFinite(x1) || !isFinite(y1)) {
-            return false;
-        }
-        return x0 >= 0.0 && x0 < x1 && x1 <= 1000.0 && y0 >= 0.0 && y0 < y1 && y1 <= 1000.0;
-    }
-
-    private boolean isFinite(Double val) {
-        return val != null && !val.isNaN() && !val.isInfinite();
+        return PinGeometry.isValidPinOrRegionBbox(bbox);
     }
 
     private List<NoteTagSourceRefDto> mergeSourceRefs(List<NoteTagSourceRefDto> existing,

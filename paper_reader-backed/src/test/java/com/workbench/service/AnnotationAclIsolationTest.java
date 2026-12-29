@@ -4,6 +4,7 @@ import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadPinRequest;
 import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
@@ -369,5 +370,92 @@ class AnnotationAclIsolationTest {
         assertEquals(true, deleted.get("deleted"));
         verify(pythonAiClient).deleteThread("thr_owner");
         verify(userAnnotationAclMapper).deleteById(77L);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void threadPinSupportsPlaceClearAclIsolationAndSuppressesLegacyRects() {
+        org.apache.ibatis.builder.MapperBuilderAssistant assistant =
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "");
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                assistant, UserAnnotationAcl.class);
+
+        PaperService paperService = new PaperService(
+                paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, pythonAiClient);
+        AnnotationService annotationService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient);
+        NoteTagService noteTagService = mock(NoteTagService.class);
+        annotationService.setNoteTagService(noteTagService);
+
+        PaperDoc doc = new PaperDoc();
+        doc.setPaperId("paper-1");
+        doc.setParseStatus("READY");
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(1L);
+        rel.setPaperId("paper-1");
+        when(paperDocMapper.selectOne(any())).thenReturn(doc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+
+        UserAnnotationAcl globalPinned = new UserAnnotationAcl();
+        globalPinned.setId(88L);
+        globalPinned.setUserId(1L);
+        globalPinned.setPaperId("paper-1");
+        globalPinned.setThreadId("thr_global");
+        globalPinned.setPdfPage(3);
+        globalPinned.setBboxJson("[150,250,150,250]");
+
+        UserAnnotationAcl legacyRect = new UserAnnotationAcl();
+        legacyRect.setId(89L);
+        legacyRect.setUserId(1L);
+        legacyRect.setPaperId("paper-1");
+        legacyRect.setThreadId("thr_legacy_rect");
+        legacyRect.setAnnotationId("ann_legacy_1");
+        legacyRect.setNote("旧手写笔记");
+        legacyRect.setPdfPage(4);
+        legacyRect.setBboxJson("[100,200,500,600]");
+
+        when(userAnnotationAclMapper.selectList(any())).thenReturn(Arrays.asList(globalPinned, legacyRect));
+        Map<String, Object> t1 = new HashMap<>();
+        t1.put("thread_id", "thr_global");
+        t1.put("title", "全局对话");
+        Map<String, Object> t2 = new HashMap<>();
+        t2.put("thread_id", "thr_legacy_rect");
+        t2.put("annotation_id", "ann_legacy_1");
+        t2.put("title", "旧标签对话");
+        Map<String, Object> pyList = new HashMap<>();
+        pyList.put("threads", Arrays.asList(t1, t2));
+        when(pythonAiClient.getPaperThreads("paper-1")).thenReturn(pyList);
+
+        Map<String, Object> listRes = annotationService.listPaperThreads(1L, "paper-1");
+        List<Map<String, Object>> threads = (List<Map<String, Object>>) listRes.get("threads");
+        assertEquals(2, threads.size());
+        assertEquals(3, threads.get(0).get("pin_page"));
+        assertEquals(Arrays.asList(150.0, 250.0, 150.0, 250.0), threads.get(0).get("pin_bbox"));
+        // 历史矩形选区不自动暴露为对话图钉
+        assertEquals(null, threads.get(1).get("pin_page"));
+        assertEquals(null, threads.get(1).get("pin_bbox"));
+
+        // 跨用户禁止放置或取下图钉
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(globalPinned);
+        UpdateThreadPinRequest placeReq = new UpdateThreadPinRequest();
+        placeReq.setPdfPage(2);
+        placeReq.setBbox(Arrays.asList(120.0, 340.0, 120.0, 340.0));
+        assertEquals(403, assertThrows(BizException.class,
+                () -> annotationService.updateThreadPin(2L, "thr_global", placeReq)).getCode());
+
+        // 本人落钉成功
+        Map<String, Object> placed = annotationService.updateThreadPin(1L, "thr_global", placeReq);
+        assertEquals(2, placed.get("pin_page"));
+        assertEquals(Arrays.asList(120.0, 340.0, 120.0, 340.0), placed.get("pin_bbox"));
+
+        // 历史旧标签会话取下图钉前会先保底迁移手写笔记
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(legacyRect);
+        UpdateThreadPinRequest clearReq = new UpdateThreadPinRequest();
+        clearReq.setClearPin(Boolean.TRUE);
+        Map<String, Object> cleared = annotationService.updateThreadPin(1L, "thr_legacy_rect", clearReq);
+        assertEquals(null, cleared.get("pin_page"));
+        assertEquals(null, cleared.get("pin_bbox"));
+        verify(noteTagService).migrateSingleLegacyAclIfNeeded(legacyRect);
     }
 }

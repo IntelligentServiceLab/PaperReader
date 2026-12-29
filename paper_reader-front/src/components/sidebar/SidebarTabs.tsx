@@ -1,11 +1,15 @@
 import { Bookmark, ListTree, MessageSquare } from 'lucide-react';
-import type { LeftTabKey, TocSubTab } from './types';
+import type { LeftTabKey, NotesSubTab, TocSubTab } from './types';
 
 interface SidebarTabsProps {
   activeTab: LeftTabKey;
   onTabChange: (tab: LeftTabKey) => void;
   tocSubTab: TocSubTab;
   onTocSubTabChange: (subTab: TocSubTab) => void;
+  notesSubTab: NotesSubTab;
+  onNotesSubTabChange: (subTab: NotesSubTab) => void;
+  highlightsCount: number;
+  noteTagsCount: number;
   totalNotesCount: number;
   freeThreadsCount: number;
 }
@@ -15,6 +19,10 @@ export function SidebarTabs({
   onTabChange,
   tocSubTab,
   onTocSubTabChange,
+  notesSubTab,
+  onNotesSubTabChange,
+  highlightsCount,
+  noteTagsCount,
   totalNotesCount,
   freeThreadsCount,
 }: SidebarTabsProps) {
@@ -52,7 +60,7 @@ export function SidebarTabs({
           }`}
         >
           <Bookmark className="w-3.5 h-3.5 shrink-0" />
-          <span>笔记</span>
+          <span>标注</span>
           {totalNotesCount > 0 && (
             <span className="px-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10px] font-mono tabular-nums">
               {totalNotesCount}
@@ -113,6 +121,52 @@ export function SidebarTabs({
             }`}
           >
             页面缩略图
+          </button>
+        </div>
+      )}
+
+      {/* Annotations/Notes Sub-tabs: 批注 | 笔记 */}
+      {activeTab === 'annotations' && (
+        <div
+          role="tablist"
+          aria-label="批注与笔记视图"
+          className="ios-segment grid grid-cols-2 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={notesSubTab === 'annotations'}
+            onClick={() => onNotesSubTabChange('annotations')}
+            className={`py-1 px-1 text-[11px] font-medium rounded-[8px] inline-flex items-center justify-center gap-1 cursor-pointer transition-all ${
+              notesSubTab === 'annotations'
+                ? 'ios-segment-active text-[#1F2328]'
+                : 'text-[#57606A] hover:text-[#1F2328]'
+            }`}
+          >
+            <span>批注</span>
+            {highlightsCount > 0 && (
+              <span className="font-mono tabular-nums text-[9.5px] opacity-75">
+                {highlightsCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={notesSubTab === 'notes'}
+            onClick={() => onNotesSubTabChange('notes')}
+            className={`py-1 px-1 text-[11px] font-medium rounded-[8px] inline-flex items-center justify-center gap-1 cursor-pointer transition-all ${
+              notesSubTab === 'notes'
+                ? 'ios-segment-active text-[#1F2328]'
+                : 'text-[#57606A] hover:text-[#1F2328]'
+            }`}
+          >
+            <span>笔记</span>
+            {noteTagsCount > 0 && (
+              <span className="font-mono tabular-nums text-[9.5px] opacity-75">
+                {noteTagsCount}
+              </span>
+            )}
           </button>
         </div>
       )}

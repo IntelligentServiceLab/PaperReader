@@ -19,11 +19,13 @@ import type {
   PaperTranslationState,
   PdfHighlightItem,
   PendingRegion,
+  ThreadItem,
   TocHighlightTarget,
   TranslationBlock,
   TranslationViewMode,
   ViewportAnchor,
 } from '../../types/workbench';
+import type { PinPlacementTarget } from '../../utils/notePin';
 
 interface WorkbenchCenterPaneProps {
   centerSplitAreaRef: RefObject<HTMLDivElement | null>;
@@ -61,11 +63,13 @@ interface WorkbenchCenterPaneProps {
   annotationVisibility: AnnotationLayerVisibility;
   annotations: AnnotationItem[];
   noteTags: NoteTagItem[];
+  threads: ThreadItem[];
   highlights: PdfHighlightItem[];
   activeHighlightId: number | null;
   activeAnnotationId: string | null;
   activeNoteTagId: number | null;
-  bindingRegionNoteTag: NoteTagItem | null;
+  activeThreadId: string | null;
+  pinPlacementTarget: PinPlacementTarget | null;
   pendingRegion: PendingRegion | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
@@ -87,8 +91,13 @@ interface WorkbenchCenterPaneProps {
   onRegionSelected: (region: PendingRegion) => void;
   onCreateNoteFromRegion?: (region: PendingRegion) => void;
   onClickNoteTag?: (noteTagId: number) => void;
-  onCompleteBindRegion?: (noteTagId: number, region: PendingRegion) => void;
-  onCancelBindRegion?: () => void;
+  onMoveNotePin?: (noteTagId: number, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinNoteTag?: (noteTagId: number) => void;
+  onClickThreadPin?: (threadId: string) => void;
+  onMoveThreadPin?: (threadId: string, pdfPage: number, pinBBox: BBox) => void;
+  onUnpinThreadPin?: (threadId: string) => void;
+  onCompletePlacePin?: (target: PinPlacementTarget, pdfPage: number, pinBBox: BBox) => void;
+  onCancelPlacePin?: () => void;
   onAskTextSelection: (region: PendingRegion) => void;
   onBeforeQuickTranslate?: () => boolean;
   onPromoteQuickTranslate?: (region: PendingRegion, translatedText: string) => void;
@@ -184,11 +193,13 @@ export function WorkbenchCenterPane({
   annotationVisibility,
   annotations,
   noteTags,
+  threads,
   highlights,
   activeHighlightId,
   activeAnnotationId,
   activeNoteTagId,
-  bindingRegionNoteTag,
+  activeThreadId,
+  pinPlacementTarget,
   pendingRegion,
   activeHighlights,
   activeCitationId,
@@ -210,8 +221,13 @@ export function WorkbenchCenterPane({
   onRegionSelected,
   onCreateNoteFromRegion,
   onClickNoteTag,
-  onCompleteBindRegion,
-  onCancelBindRegion,
+  onMoveNotePin,
+  onUnpinNoteTag,
+  onClickThreadPin,
+  onMoveThreadPin,
+  onUnpinThreadPin,
+  onCompletePlacePin,
+  onCancelPlacePin,
   onAskTextSelection,
   onBeforeQuickTranslate,
   onPromoteQuickTranslate,
@@ -479,6 +495,7 @@ export function WorkbenchCenterPane({
             annotationVisibility={annotationVisibility}
             annotations={annotations}
             noteTags={noteTags}
+            threads={threads}
             highlights={highlights}
             equationBBoxesByPage={equationBBoxesByPage}
             textBBoxesByPage={textBBoxesByPage}
@@ -486,7 +503,8 @@ export function WorkbenchCenterPane({
             activeHighlightId={activeHighlightId}
             activeAnnotationId={activeAnnotationId}
             activeNoteTagId={activeNoteTagId}
-            bindingRegionNoteTag={bindingRegionNoteTag}
+            activeThreadId={activeThreadId}
+            pinPlacementTarget={pinPlacementTarget}
             pendingRegion={pendingRegion}
             activeHighlights={activeHighlights}
             activeCitationId={activeCitationId}
@@ -508,8 +526,13 @@ export function WorkbenchCenterPane({
             onRegionSelected={onRegionSelected}
             onCreateNoteFromRegion={onCreateNoteFromRegion}
             onClickNoteTag={onClickNoteTag}
-            onCompleteBindRegion={onCompleteBindRegion}
-            onCancelBindRegion={onCancelBindRegion}
+            onMoveNotePin={onMoveNotePin}
+            onUnpinNoteTag={onUnpinNoteTag}
+            onClickThreadPin={onClickThreadPin}
+            onMoveThreadPin={onMoveThreadPin}
+            onUnpinThreadPin={onUnpinThreadPin}
+            onCompletePlacePin={onCompletePlacePin}
+            onCancelPlacePin={onCancelPlacePin}
             onAskTextSelection={onAskTextSelection}
             onBeforeQuickTranslate={onBeforeQuickTranslate}
             onPromoteQuickTranslate={onPromoteQuickTranslate}

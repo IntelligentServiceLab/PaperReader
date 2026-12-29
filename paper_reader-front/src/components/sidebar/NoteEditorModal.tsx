@@ -16,6 +16,8 @@ import {
   Loader2,
   NotebookPen,
   PenLine,
+  Pin,
+  PinOff,
   Quote,
   Sigma,
   SquareSigma,
@@ -412,27 +414,30 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
                   {target.modalTitle}
                 </h2>
                 {target.page && target.page >= 1 && !regionCleared ? (
-                  <span
-                    style={
-                      target.badgeBg || target.badgeColor
-                        ? { backgroundColor: target.badgeBg, color: target.badgeColor }
-                        : undefined
-                    }
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums"
-                  >
-                    <span>P.{target.page}</span>
+                  <>
+                    <span
+                      style={
+                        target.badgeBg || target.badgeColor
+                          ? { backgroundColor: target.badgeBg, color: target.badgeColor }
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums"
+                    >
+                      <Pin className="w-2.5 h-2.5 shrink-0" />
+                      <span>P.{target.page}</span>
+                    </span>
                     {target.allowClearRegion && (
                       <button
                         type="button"
                         onClick={() => setRegionCleared(true)}
-                        title="解除 PDF 区域绑定，转为全篇主题笔记"
-                        aria-label="解除区域绑定"
-                        className="p-0.5 -mr-0.5 rounded hover:bg-[#FDE68A] cursor-pointer"
+                        title="取下图钉，转为全篇主题笔记"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FEF2F2] hover:border-[#FECACA] text-[10.5px] text-[#57606A] hover:text-[#DC2626] cursor-pointer transition-colors"
                       >
-                        <X className="w-2.5 h-2.5" />
+                        <PinOff className="w-2.5 h-2.5" />
+                        <span>取下图钉</span>
                       </button>
                     )}
-                  </span>
+                  </>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] text-[#57606A] text-[10.5px] font-medium">
                     <span>全篇主题</span>
@@ -442,7 +447,7 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
                         onClick={() => setRegionCleared(false)}
                         className="text-[#B45309] hover:underline cursor-pointer"
                       >
-                        恢复 P.{target.page}
+                        撤销取下
                       </button>
                     )}
                   </span>
