@@ -9,6 +9,8 @@ import com.workbench.config.MyBatisConfig;
 import com.workbench.config.SecurityConfig;
 import com.workbench.dto.AiConfigResp;
 import com.workbench.dto.AiModelsResp;
+import com.workbench.dto.LlmProfileResp;
+import com.workbench.dto.ProviderQuotaResp;
 import com.workbench.dto.TestAiConfigResp;
 import com.workbench.service.UserAiConfigService;
 import org.junit.jupiter.api.Test;
@@ -166,5 +168,56 @@ class AiConfigControllerWebTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.llm_configured").value(false));
+
+        // 多供应商档案 CRUD、激活与额度查询端点
+        AiConfigResp profileConfig = AiConfigResp.builder()
+                .llmConfigured(true)
+                .activeProfileId(11L)
+                .activeProfileName("Command Code")
+                .profiles(Arrays.asList(LlmProfileResp.builder()
+                        .id(11L)
+                        .displayName("Command Code")
+                        .providerName("commandcode")
+                        .baseUrl("https://api.commandcode.ai/provider/v1")
+                        .modelName("claude-sonnet-4-5")
+                        .active(true)
+                        .quotaSupported(true)
+                        .build()))
+                .build();
+        when(userAiConfigService.createProfile(eq(7L), any())).thenReturn(profileConfig);
+        when(userAiConfigService.activateProfile(eq(7L), eq(11L), any())).thenReturn(profileConfig);
+        when(userAiConfigService.duplicateProfile(7L, 11L)).thenReturn(profileConfig);
+        when(userAiConfigService.queryProfileQuota(7L, 11L, true)).thenReturn(
+                ProviderQuotaResp.builder()
+                        .profileId(11L)
+                        .providerName("commandcode")
+                        .supported(true)
+                        .status("ok")
+                        .kind("windows")
+                        .build()
+        );
+
+        mockMvc.perform(post("/api/v1/ai-config/profiles")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"display_name\":\"Command Code\",\"provider_name\":\"commandcode\",\"base_url\":\"https://api.commandcode.ai/provider/v1\",\"model_name\":\"claude-sonnet-4-5\",\"api_key\":\"sk-cc\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active_profile_id").value(11))
+                .andExpect(jsonPath("$.data.profiles[0].quota_supported").value(true));
+
+        mockMvc.perform(post("/api/v1/ai-config/profiles/11/activate")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active_profile_name").value("Command Code"));
+
+        mockMvc.perform(post("/api/v1/ai-config/profiles/11/duplicate")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/ai-config/profiles/11/quota?refresh=true")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ok"))
+                .andExpect(jsonPath("$.data.kind").value("windows"));
     }
 }

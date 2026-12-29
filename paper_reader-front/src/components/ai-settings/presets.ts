@@ -53,16 +53,6 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     supportsQuota: true,
   },
   {
-    id: 'openai',
-    label: 'OpenAI',
-    shortBadge: 'OA',
-    badgeClass: 'bg-[#F3F4F6] border-[#D1D5DB] text-[#374151]',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    modelPlaceholder: '例如 gpt-4o / gpt-4o-mini',
-    supportsQuota: false,
-  },
-  {
     id: 'openrouter',
     label: 'OpenRouter',
     shortBadge: 'OR',
@@ -151,16 +141,27 @@ export function getPresetById(providerName?: string | null): ProviderPreset {
 }
 
 export function matchPresetId(providerName?: string | null, baseUrl?: string | null): string {
-  const byName = PROVIDER_PRESETS.find((p) => p.id === providerName);
-  if (byName) return byName.id;
+  const cleanedName = providerName?.trim().toLowerCase() ?? '';
+  // 当 provider_name 非 custom 且命中预设时直接返回；否则继续按 Base URL 域名智能识别（避免历史 custom 遮蔽官方预设）
+  if (cleanedName && cleanedName !== 'custom') {
+    const byName = PROVIDER_PRESETS.find((p) => p.id === cleanedName);
+    if (byName) return byName.id;
+  }
   if (baseUrl) {
     const lower = baseUrl.trim().toLowerCase();
     const byUrl = PROVIDER_PRESETS.find(
       (p) => p.baseUrl && lower.startsWith(p.baseUrl.toLowerCase())
     );
     if (byUrl) return byUrl.id;
+    if (lower.includes('api.commandcode.ai')) return 'commandcode';
+    if (lower.includes('dashscope.aliyuncs.com')) return 'aliyun-bailian';
+    if (lower.includes('api.deepseek.com')) return 'deepseek';
+    if (lower.includes('api.siliconflow.cn') || lower.includes('api.siliconflow.com')) {
+      return 'siliconflow';
+    }
+    if (lower.includes('openrouter.ai')) return 'openrouter';
   }
-  return providerName || baseUrl ? 'custom' : 'aliyun-bailian';
+  return cleanedName || baseUrl ? 'custom' : 'aliyun-bailian';
 }
 
 export function isMultimodalModel(modelId: string): boolean {

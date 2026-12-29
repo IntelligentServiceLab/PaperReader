@@ -159,16 +159,22 @@ export function UserGuideModal({
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">2. 填写 LLM 与 MinerU 密钥（两套额度相互独立）</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">2. 配置大模型供应商与 MinerU（两套额度相互独立）</div>
                     <ul className="list-disc pl-4 space-y-1 text-[#57534E] text-[12.5px]">
                       <li>
-                        <strong>大模型（LLM / VLM）API Key（必填）</strong>：仅用于 AI 问答与全文翻译。填写后可点<strong>「获取模型」</strong>拉取账号可用列表，如需看图框选或粘贴截图提问推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
+                        <strong>多套大模型供应商并存（直连一键切换）</strong>：可同时保存阿里云百炼、Command Code、DeepSeek、硅基流动、OpenRouter 或自定义 OpenAI 兼容接口（最多 20 套），点击卡片「启用」即可直连切换；填写后可点<strong>「获取模型」</strong>拉取可用列表，看图框选或粘贴截图推荐多模态视觉模型（如 Qwen-VL / GPT-4o）。
                       </li>
                       <li>
-                        <strong>在读书架自动预热图表增强</strong>：默认开启，后台无感渐进增强图表语义（不阻塞入库阅读）；关闭后仅在打开论文时按需增强，更省 API 费用。
+                        <strong>额度 / 余额展示说明</strong>：DeepSeek、硅基流动与 Command Code 支持仅凭 API Key 直查账户余额或滚动窗口额度（5 小时 / 每周 / 每月）；阿里云百炼等暂不提供仅凭 Key 查余额的公开接口，卡片会安静展示最近测通延迟与上下文窗口。
                       </li>
                       <li>
-                        <strong>MinerU Token（选填，与大模型 Key 独立）</strong>：专门用于新论文 PDF 深度解析。未填写时新解析消耗平台免费额度（秒传不扣次）；前往{' '}
+                        <strong>高级设置（上下文窗口与自定义请求头）</strong>：上下文窗口留空会自动识别/探测，也可手动覆盖（8,192–2,000,000）；自定义请求头最多 8 条，支持模板变量 <code>{'{{session_id}}'}</code>（同对话稳定 ID）与 <code>{'{{request_id}}'}</code>（每次请求唯一 ID），例如 Command Code 会话头与 OpenRouter 标识头；出于安全考虑禁止覆盖 Authorization、Cookie、Host 等受保护请求头。
+                      </li>
+                      <li>
+                        <strong>在读书架自动预热图表增强</strong>：全局生效，默认开启，后台无感渐进增强图表语义（不阻塞入库阅读）；关闭后仅在打开论文阅读时按需增强，更省 API 费用。
+                      </li>
+                      <li>
+                        <strong>MinerU Token（选填，与大模型 Key 独立计费）</strong>：专门用于新论文 PDF 公式、图表与排版深度解析。未填写时新解析消耗平台免费额度（全站 SHA-256 秒传论文不扣次）；前往{' '}
                         <a
                           href="https://mineru.net/apiManage"
                           target="_blank"
@@ -182,9 +188,9 @@ export function UserGuideModal({
                     </ul>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#ECEAE4]">
-                    <div className="font-semibold text-[#1C1917] mb-1">3. 测试连接并保存</div>
+                    <div className="font-semibold text-[#1C1917] mb-1">3. 测试连接与保存</div>
                     <p className="text-[#57534E] text-[12.5px]">
-                      保存前可点击连通性测试，确认返回成功后即可开始上传论文、全文翻译与 AI 问答。
+                      新增或编辑时可在表单内直接「测试连接」（支持未保存草稿实时测通，并同步携带自定义请求头），也可在卡片右上角「⋯ → 测试连接」一键复测；为防止误触，AI 供应商配置弹窗仅支持点击右上角「×」关闭。
                     </p>
                   </div>
                 </div>

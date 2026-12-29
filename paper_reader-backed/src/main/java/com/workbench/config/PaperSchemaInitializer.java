@@ -374,6 +374,7 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                     "ALTER TABLE user_ai_config ADD COLUMN active_llm_profile_id BIGINT DEFAULT NULL COMMENT '当前激活的 user_llm_profile.id'"
             );
             migrateLegacyAiConfigToProfiles(conn);
+            healCustomProfilesByBaseUrl(conn);
         } catch (SQLException ex) {
             log.warn("Skipped MySQL schema auto-migration: {}", ex.getMessage());
         }
@@ -421,16 +422,15 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                 }
 
                 if (targetProfileId <= 0) {
-                    String providerName = rs.getString("provider_name");
-                    if (providerName == null || providerName.trim().isEmpty()) {
-                        providerName = "custom";
-                    }
-                    String displayName = resolveDefaultDisplayName(providerName, rs.getString("model_name"));
+                    String baseUrl = rs.getString("base_url");
+                    String modelName = rs.getString("model_name");
+                    String providerName = normalizeProviderByBaseUrl(rs.getString("provider_name"), baseUrl);
+                    String displayName = resolveDefaultDisplayName(providerName, modelName);
                     insertPs.setLong(1, userId);
                     insertPs.setString(2, displayName);
                     insertPs.setString(3, providerName);
-                    insertPs.setString(4, rs.getString("base_url"));
-                    insertPs.setString(5, rs.getString("model_name"));
+                    insertPs.setString(4, baseUrl);
+                    insertPs.setString(5, modelName);
                     insertPs.setString(6, rs.getString("api_key_encrypted"));
                     insertPs.setString(7, rs.getString("api_key_masked"));
                     int ctxWin = rs.getInt("context_window_tokens");
@@ -468,6 +468,77 @@ public class PaperSchemaInitializer implements ApplicationRunner {
         if (migrated > 0) {
             log.info("Migrated {} legacy user_ai_config rows to user_llm_profile", migrated);
         }
+    }
+
+    /**
+     * 幂等自愈：将历史上以 provider_name='custom' 保存但 Base URL 明确指向官方服务商的档案修正为对应预设标识；
+     * 若展示名仍是迁移时自动兜底的 model_name，也同步修正为更直观的服务商中文/英文名。
+     */
+    private void healCustomProfilesByBaseUrl(Connection conn) throws SQLException {
+        if (!tableExists(conn, "user_llm_profile")) {
+            return;
+        }
+        String selectSql =
+                "SELECT id, provider_name, display_name, base_url, model_name FROM user_llm_profile " +
+                "WHERE provider_name IS NULL OR provider_name = '' OR provider_name = 'custom'";
+        String updateSql = "UPDATE user_llm_profile SET provider_name = ?, display_name = ? WHERE id = ?";
+        int healed = 0;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(selectSql);
+             PreparedStatement ps = conn.prepareStatement(updateSql)) {
+            while (rs.next()) {
+                long id = rs.getLong("id");
+                String rawProvider = rs.getString("provider_name");
+                String displayName = rs.getString("display_name");
+                String baseUrl = rs.getString("base_url");
+                String modelName = rs.getString("model_name");
+                String inferred = normalizeProviderByBaseUrl(rawProvider, baseUrl);
+                if ("custom".equals(inferred)) {
+                    continue;
+                }
+                String nextDisplayName = displayName;
+                if (displayName == null || displayName.trim().isEmpty()
+                        || (modelName != null && displayName.trim().equals(modelName.trim()))) {
+                    nextDisplayName = resolveDefaultDisplayName(inferred, modelName);
+                }
+                ps.setString(1, inferred);
+                ps.setString(2, nextDisplayName);
+                ps.setLong(3, id);
+                ps.addBatch();
+                healed++;
+            }
+            if (healed > 0) {
+                ps.executeBatch();
+                log.info("Healed {} custom user_llm_profile rows to known providers by base_url", healed);
+            }
+        }
+    }
+
+    private String normalizeProviderByBaseUrl(String providerName, String baseUrl) {
+        String cleaned = providerName != null ? providerName.trim().toLowerCase() : "";
+        if (!cleaned.isEmpty() && !"custom".equals(cleaned)) {
+            return cleaned;
+        }
+        String url = baseUrl != null ? baseUrl.trim().toLowerCase() : "";
+        if (url.contains("api.commandcode.ai")) {
+            return "commandcode";
+        }
+        if (url.contains("dashscope.aliyuncs.com")) {
+            return "aliyun-bailian";
+        }
+        if (url.contains("api.deepseek.com")) {
+            return "deepseek";
+        }
+        if (url.contains("api.siliconflow.cn") || url.contains("api.siliconflow.com")) {
+            return "siliconflow";
+        }
+        if (url.contains("api.openai.com")) {
+            return "openai";
+        }
+        if (url.contains("openrouter.ai")) {
+            return "openrouter";
+        }
+        return "custom";
     }
 
     private String resolveDefaultDisplayName(String providerName, String modelName) {

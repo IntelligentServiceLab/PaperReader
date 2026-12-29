@@ -433,9 +433,8 @@ public class UserAiConfigService {
             throw BizException.badRequest("最多支持保存 " + MAX_LLM_PROFILES_PER_USER + " 个供应商配置档案");
         }
 
-        String providerName = StringUtils.hasText(request.getProviderName())
-                ? truncate(request.getProviderName().trim(), 64) : "custom";
         String baseUrl = validateAndNormalizeBaseUrl(request.getBaseUrl());
+        String providerName = inferProviderName(request.getProviderName(), baseUrl);
         if (!StringUtils.hasText(request.getModelName())) {
             throw BizException.badRequest("模型名称不能为空");
         }
@@ -504,12 +503,13 @@ public class UserAiConfigService {
         }
         UserLlmProfile existing = requireOwnedProfile(userId, profileId);
 
-        String providerName = StringUtils.hasText(request.getProviderName())
-                ? truncate(request.getProviderName().trim(), 64)
-                : (StringUtils.hasText(existing.getProviderName()) ? existing.getProviderName() : "custom");
         String baseUrl = StringUtils.hasText(request.getBaseUrl())
                 ? validateAndNormalizeBaseUrl(request.getBaseUrl())
                 : existing.getBaseUrl();
+        String providerName = inferProviderName(
+                StringUtils.hasText(request.getProviderName())
+                        ? request.getProviderName() : existing.getProviderName(),
+                baseUrl);
         String modelName = StringUtils.hasText(request.getModelName())
                 ? truncate(request.getModelName().trim(), 128)
                 : existing.getModelName();
@@ -1555,6 +1555,21 @@ public class UserAiConfigService {
                 && StringUtils.hasText(profile.getApiKeyEncrypted())
                 && StringUtils.hasText(profile.getBaseUrl())
                 && StringUtils.hasText(profile.getModelName());
+    }
+
+    private String inferProviderName(String rawProvider, String baseUrl) {
+        String cleaned = StringUtils.hasText(rawProvider) ? truncate(rawProvider.trim(), 64) : "custom";
+        if (!"custom".equalsIgnoreCase(cleaned)) {
+            return cleaned;
+        }
+        String url = baseUrl != null ? baseUrl.trim().toLowerCase(Locale.ROOT) : "";
+        if (url.contains("api.commandcode.ai")) return "commandcode";
+        if (url.contains("dashscope.aliyuncs.com")) return "aliyun-bailian";
+        if (url.contains("api.deepseek.com")) return "deepseek";
+        if (url.contains("api.siliconflow.cn") || url.contains("api.siliconflow.com")) return "siliconflow";
+        if (url.contains("api.openai.com")) return "openai";
+        if (url.contains("openrouter.ai")) return "openrouter";
+        return "custom";
     }
 
     private String resolveProfileDisplayName(String explicitName, String providerName, String modelName) {

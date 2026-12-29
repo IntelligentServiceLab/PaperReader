@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -95,16 +96,25 @@ public class CommandCodeQuotaAdapter implements ProviderQuotaAdapter {
                 addWindowIfPresent(windows, "每周", windowLimits.get("weekly"));
             }
 
-            BigDecimal monthlyRemaining = parseBucketRemaining(data.get("monthlyCredits"));
-            BigDecimal monthlyCap = parseBucketTotal(data.get("monthlyCredits"));
-            BigDecimal purchasedRemaining = parseBucketRemaining(data.get("purchasedCredits"));
-            BigDecimal freeRemaining = parseBucketRemaining(data.get("freeCredits"));
+            // 真实 /alpha/billing/credits 响应将月度/充值/免费额度包在 credits 子对象下，同时兼容顶层老结构
+            JsonNode creditsNode = data.has("credits") && data.get("credits").isObject()
+                    ? data.get("credits")
+                    : data;
+            JsonNode monthlyNode = firstPresent(creditsNode, data, "monthlyCredits");
+            JsonNode purchasedNode = firstPresent(creditsNode, data, "purchasedCredits");
+            JsonNode freeNode = firstPresent(creditsNode, data, "freeCredits");
 
+            BigDecimal monthlyRemaining = parseBucketRemaining(monthlyNode);
+            BigDecimal monthlyCap = parseBucketTotal(monthlyNode);
+            BigDecimal purchasedRemaining = parseBucketRemaining(purchasedNode);
+            BigDecimal freeRemaining = parseBucketRemaining(freeNode);
+
+            boolean monthlyAddedToWindows = false;
             if (monthlyCap != null && monthlyCap.compareTo(BigDecimal.ZERO) > 0 && monthlyRemaining != null) {
                 int pct = computeRemainingPct(monthlyCap.subtract(monthlyRemaining), monthlyCap);
-                String resetAt = textOrNull(data.path("monthlyCredits"), "resetAt");
+                String resetAt = parseResetAt(monthlyNode, "resetAt");
                 if (resetAt == null) {
-                    resetAt = textOrNull(data.path("monthlyCredits"), "expiresAt");
+                    resetAt = parseResetAt(monthlyNode, "expiresAt");
                 }
                 windows.add(QuotaWindowItem.builder()
                         .label("每月")
@@ -113,6 +123,7 @@ public class CommandCodeQuotaAdapter implements ProviderQuotaAdapter {
                         .cap(monthlyCap.toPlainString())
                         .resetAt(resetAt)
                         .build());
+                monthlyAddedToWindows = true;
             } else if (monthlyRemaining != null && monthlyRemaining.compareTo(BigDecimal.ZERO) == 0 && monthlyCap != null) {
                 // 空桶/已过期订阅严禁误判为 100%
                 windows.add(QuotaWindowItem.builder()
@@ -120,12 +131,18 @@ public class CommandCodeQuotaAdapter implements ProviderQuotaAdapter {
                         .remainingPct(0)
                         .used("0")
                         .cap("0")
-                        .resetAt(textOrNull(data.path("monthlyCredits"), "resetAt"))
+                        .resetAt(parseResetAt(monthlyNode, "resetAt"))
                         .build());
+                monthlyAddedToWindows = true;
             }
 
             BigDecimal extraTotal = BigDecimal.ZERO;
             boolean hasExtra = false;
+            if (!monthlyAddedToWindows && monthlyRemaining != null) {
+                // 真实接口中 monthlyCredits 为纯数字（剩余额度），无总量上限时并入余额展示
+                extraTotal = extraTotal.add(monthlyRemaining.max(BigDecimal.ZERO));
+                hasExtra = true;
+            }
             if (purchasedRemaining != null) {
                 extraTotal = extraTotal.add(purchasedRemaining.max(BigDecimal.ZERO));
                 hasExtra = true;
@@ -177,7 +194,7 @@ public class CommandCodeQuotaAdapter implements ProviderQuotaAdapter {
                 .remainingPct(pct)
                 .used(used.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString())
                 .cap(cap.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString())
-                .resetAt(textOrNull(node, "resetAt"))
+                .resetAt(parseResetAt(node, "resetAt"))
                 .build());
     }
 
@@ -281,9 +298,48 @@ public class CommandCodeQuotaAdapter implements ProviderQuotaAdapter {
         return s != null ? s.trim() : "";
     }
 
-    private static String textOrNull(JsonNode node, String field) {
-        return node != null && node.isObject() && node.hasNonNull(field)
-                ? node.get(field).asText()
-                : null;
+    private static JsonNode firstPresent(JsonNode primary, JsonNode fallback, String field) {
+        if (primary != null && primary.isObject() && primary.hasNonNull(field)) {
+            return primary.get(field);
+        }
+        if (fallback != null && fallback.isObject() && fallback.hasNonNull(field)) {
+            return fallback.get(field);
+        }
+        return null;
+    }
+
+    /**
+     * 规范化 resetAt：忽略 0/负数/空值，正整数按 Unix 秒或毫秒转为 ISO-8601 UTC 时间戳。
+     */
+    private static String parseResetAt(JsonNode node, String field) {
+        if (node == null || !node.isObject() || !node.hasNonNull(field)) {
+            return null;
+        }
+        JsonNode val = node.get(field);
+        if (val.isNumber()) {
+            long ts = val.asLong();
+            if (ts <= 0L) {
+                return null;
+            }
+            Instant instant = ts < 1_000_000_000_000L ? Instant.ofEpochSecond(ts) : Instant.ofEpochMilli(ts);
+            return instant.toString();
+        }
+        String txt = val.asText("").trim();
+        if (!StringUtils.hasText(txt) || "0".equals(txt)) {
+            return null;
+        }
+        if (txt.matches("^\\d+$")) {
+            try {
+                long ts = Long.parseLong(txt);
+                if (ts <= 0L) {
+                    return null;
+                }
+                Instant instant = ts < 1_000_000_000_000L ? Instant.ofEpochSecond(ts) : Instant.ofEpochMilli(ts);
+                return instant.toString();
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return txt;
     }
 }
