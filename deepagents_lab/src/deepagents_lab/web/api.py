@@ -24,6 +24,7 @@ from ..agent.ppt.evolution import ConsolidatorCaller, ExtractorCaller, Reconcile
 from ..agent.ppt.graph import SlidePlannerCaller, SlideRefinerCaller
 from ..agent.store import AgentStore
 from ..mineru import MinerUDocument, unpack_result
+from ..note_organizer import NoteOrganizerLLM
 from ..rag_answer import AnswerCaller
 from ..run_mineru_parse import download as mineru_download, submit as mineru_submit
 from ..translation import TranslationLLM
@@ -37,6 +38,7 @@ from ..zilliz_store import (
 from .context import AppContext
 from .routers import (
     build_health_router,
+    build_notes_router,
     build_papers_router,
     build_ppt_router,
     build_qa_router,
@@ -144,6 +146,7 @@ def create_app(
     internal_token: str | None = None,
     allowed_ingest_dirs: Sequence[Path | str] | None = None,
     translation_llm: TranslationLLM | None = None,
+    note_organizer_llm: NoteOrganizerLLM | None = None,
     ppt_planner: SlidePlannerCaller | None = None,
     ppt_refiner: SlideRefinerCaller | None = None,
     ppt_extractor: ExtractorCaller | None = None,
@@ -221,6 +224,7 @@ def create_app(
         parse_pdf=parse_pdf,
         enrich_paper=enrich_paper,
         translation_llm=translation_llm,
+        note_organizer_llm=note_organizer_llm,
         ppt_planner=ppt_planner,
         ppt_refiner=ppt_refiner,
         ppt_extractor=ppt_extractor,
@@ -337,6 +341,7 @@ def create_app(
         build_papers_router(ctx),
         build_qa_router(ctx),
         build_translation_router(ctx),
+        build_notes_router(ctx),
         build_ppt_router(ctx),
     ):
         # FastAPI 0.165+ 的 include_router 会生成 _IncludedRouter 包装层；

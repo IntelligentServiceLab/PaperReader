@@ -14,6 +14,7 @@ import type {
   AnnotationLayerVisibility,
   BBox,
   CitationHighlight,
+  NoteTagItem,
   PaperStatusResponse,
   PaperTranslationState,
   PdfHighlightItem,
@@ -59,9 +60,12 @@ interface WorkbenchCenterPaneProps {
   textBoxMode: boolean;
   annotationVisibility: AnnotationLayerVisibility;
   annotations: AnnotationItem[];
+  noteTags: NoteTagItem[];
   highlights: PdfHighlightItem[];
   activeHighlightId: number | null;
   activeAnnotationId: string | null;
+  activeNoteTagId: number | null;
+  bindingRegionNoteTag: NoteTagItem | null;
   pendingRegion: PendingRegion | null;
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
@@ -81,8 +85,14 @@ interface WorkbenchCenterPaneProps {
   onUserScrollIntent: () => void;
   onSaveProgress: (paperId: string, page: number) => void;
   onRegionSelected: (region: PendingRegion) => void;
+  onCreateNoteFromRegion?: (region: PendingRegion) => void;
+  onClickNoteTag?: (noteTagId: number) => void;
+  onCompleteBindRegion?: (noteTagId: number, region: PendingRegion) => void;
+  onCancelBindRegion?: () => void;
   onAskTextSelection: (region: PendingRegion) => void;
-  onTranslateTextSelection: (region: PendingRegion) => void;
+  onBeforeQuickTranslate?: () => boolean;
+  onPromoteQuickTranslate?: (region: PendingRegion, translatedText: string) => void;
+  paperTitle?: string;
   onCreateHighlight: PdfWorkspaceProps['onCreateHighlight'];
   onCreateTextBox: PdfWorkspaceProps['onCreateTextBox'];
   onUpdateHighlight: PdfWorkspaceProps['onUpdateHighlight'];
@@ -173,9 +183,12 @@ export function WorkbenchCenterPane({
   textBoxMode,
   annotationVisibility,
   annotations,
+  noteTags,
   highlights,
   activeHighlightId,
   activeAnnotationId,
+  activeNoteTagId,
+  bindingRegionNoteTag,
   pendingRegion,
   activeHighlights,
   activeCitationId,
@@ -195,8 +208,14 @@ export function WorkbenchCenterPane({
   onUserScrollIntent,
   onSaveProgress,
   onRegionSelected,
+  onCreateNoteFromRegion,
+  onClickNoteTag,
+  onCompleteBindRegion,
+  onCancelBindRegion,
   onAskTextSelection,
-  onTranslateTextSelection,
+  onBeforeQuickTranslate,
+  onPromoteQuickTranslate,
+  paperTitle,
   onCreateHighlight,
   onCreateTextBox,
   onUpdateHighlight,
@@ -459,12 +478,15 @@ export function WorkbenchCenterPane({
             textBoxMode={textBoxMode}
             annotationVisibility={annotationVisibility}
             annotations={annotations}
+            noteTags={noteTags}
             highlights={highlights}
             equationBBoxesByPage={equationBBoxesByPage}
             textBBoxesByPage={textBBoxesByPage}
             visualBBoxesByPage={visualBBoxesByPage}
             activeHighlightId={activeHighlightId}
             activeAnnotationId={activeAnnotationId}
+            activeNoteTagId={activeNoteTagId}
+            bindingRegionNoteTag={bindingRegionNoteTag}
             pendingRegion={pendingRegion}
             activeHighlights={activeHighlights}
             activeCitationId={activeCitationId}
@@ -484,8 +506,14 @@ export function WorkbenchCenterPane({
             onUserScrollIntent={onUserScrollIntent}
             onSaveProgress={onSaveProgress}
             onRegionSelected={onRegionSelected}
+            onCreateNoteFromRegion={onCreateNoteFromRegion}
+            onClickNoteTag={onClickNoteTag}
+            onCompleteBindRegion={onCompleteBindRegion}
+            onCancelBindRegion={onCancelBindRegion}
             onAskTextSelection={onAskTextSelection}
-            onTranslateTextSelection={onTranslateTextSelection}
+            onBeforeQuickTranslate={onBeforeQuickTranslate}
+            onPromoteQuickTranslate={onPromoteQuickTranslate}
+            paperTitle={paperTitle}
             onCreateHighlight={onCreateHighlight}
             onCreateTextBox={onCreateTextBox}
             onUpdateHighlight={onUpdateHighlight}

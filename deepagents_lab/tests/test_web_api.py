@@ -1460,6 +1460,144 @@ class GuardrailAndWebApiTests(unittest.TestCase):
             store.close()
             kb.close()
 
+    def test_b12_unified_thread_pin_flag_thread_crud_and_lock_free_quick_translate(self) -> None:
+        """验证 B12：pin_annotation 双路径、threads 重命名/删除与图片清理、quick-translate 无锁及错误归一化。"""
+        with TempDir() as tmp:
+            tmp_path = Path(tmp)
+            mineru_dir = _create_sample_mineru_dir(tmp_path / "demo_paper")
+            embeddings = _FakeEmbeddings()
+            kb = PaperKnowledgeBase(zilliz_uri=":memory:", meta_db_path=tmp_path / "kb_meta.sqlite3")
+            kb.ingest_paper("demo_paper", mineru_dir, embeddings=embeddings)
+            store = AgentStore(tmp_path / "agent.sqlite3")
+
+            trans_mode = {"kind": "ok"}
+
+            def fake_quick_llm(messages: list[dict[str, str]]) -> tuple[str, dict[str, int]]:
+                if trans_mode["kind"] == "rate_limit":
+                    raise _make_api_status_error(429, "rate limit exceeded")
+                if trans_mode["kind"] == "auth_error":
+                    raise _make_api_status_error(401, "invalid api key")
+                self.assertTrue(any("Attention" in m["content"] for m in messages))
+                return "注意力机制（Attention）是核心模块。", {
+                    "prompt_tokens": 20,
+                    "completion_tokens": 12,
+                    "total_tokens": 32,
+                    "cached_tokens": 0,
+                }
+
+            app = create_app(
+                kb=kb,
+                store=store,
+                embeddings=embeddings,
+                planner=lambda p: {
+                    "route": "paper_qa",
+                    "resolved_question": p["question"],
+                    "sub_queries": ["双流融合架构"],
+                    "need_visual_ids": [],
+                },
+                reflector=lambda _p: {"sufficient": True},
+                answerer=lambda _m: "已基于原文回答。",
+                require_user_byok=False,
+                translation_llm=fake_quick_llm,
+            )
+
+            with TestClient(app) as client:
+                # 1. pin_annotation=False：带选区建统一会话，不创建旧 annotations，region_meta 落盘
+                r_unified = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "解释图 1 架构",
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 880, 560]},
+                        "selected_text": "图 1 双流融合架构图",
+                        "pin_annotation": False,
+                    },
+                )
+                self.assertEqual(r_unified.status_code, 200)
+                u_data = r_unified.json()
+                self.assertIsNone(u_data["annotation_id"])
+                self.assertEqual(client.get("/api/papers/demo_paper/annotations").json()["annotations"], [])
+                u_tid = u_data["thread_id"]
+                u_detail = client.get(f"/api/threads/{u_tid}").json()
+                self.assertEqual(u_detail["messages"][0]["region_meta"]["pdf_page"], 1)
+
+                # 2. 默认 pin_annotation=True：保兼容仍创建旧 annotation
+                r_legacy = client.post(
+                    "/api/papers/demo_paper/ask",
+                    json={
+                        "question": "旧契约选区提问",
+                        "region": {"pdf_page": 1, "bbox": [120, 280, 880, 560]},
+                    },
+                )
+                self.assertEqual(r_legacy.status_code, 200)
+                self.assertIsNotNone(r_legacy.json()["annotation_id"])
+
+                # 3. PATCH 重命名会话
+                r_patch = client.patch(f"/api/threads/{u_tid}", json={"title": "图 1 深度解读"})
+                self.assertEqual(r_patch.status_code, 200)
+                self.assertEqual(r_patch.json()["title"], "图 1 深度解读")
+                self.assertEqual(client.patch("/api/threads/thr_missing", json={"title": "x"}).status_code, 404)
+
+                # 4. DELETE 删除会话并同步清理上传图片目录
+                upload_dir = mineru_dir / "images" / "user_uploads" / u_tid
+                upload_dir.mkdir(parents=True, exist_ok=True)
+                (upload_dir / "u1.png").write_bytes(_ONE_PIXEL_PNG)
+                r_del = client.delete(f"/api/threads/{u_tid}")
+                self.assertEqual(r_del.status_code, 200)
+                self.assertTrue(r_del.json()["deleted"])
+                self.assertFalse(upload_dir.exists())
+                self.assertEqual(client.delete(f"/api/threads/{u_tid}").status_code, 404)
+
+                # 5. POST /api/translate/quick 正常翻译 + 429/401 归一化
+                r_qt = client.post(
+                    "/api/translate/quick",
+                    json={"text": "Attention mechanism is the core.", "target_lang": "zh-CN"},
+                )
+                self.assertEqual(r_qt.status_code, 200)
+                qt_data = r_qt.json()
+                self.assertIn("注意力机制", qt_data["translated_text"])
+                self.assertEqual(qt_data["usage"]["total_tokens"], 32)
+                self.assertEqual(qt_data["usage"]["llm_calls"], 1)
+
+                trans_mode["kind"] = "rate_limit"
+                r_qt_429 = client.post("/api/translate/quick", json={"text": "Attention"})
+                self.assertEqual(r_qt_429.status_code, 429)
+                self.assertEqual(r_qt_429.json()["error_code"], "rate_limited")
+
+                trans_mode["kind"] = "auth_error"
+                r_qt_401 = client.post("/api/translate/quick", json={"text": "Attention"})
+                self.assertEqual(r_qt_401.status_code, 401)
+                self.assertEqual(r_qt_401.json()["error_code"], "auth_error")
+
+                # 6. 验证 POST /api/translate/quick 严禁持有 ctx.lock（持锁时仍可并发完成）
+                trans_mode["kind"] = "ok"
+                app_ctx = app.state.ctx
+                lock_acquired = threading.Event()
+                release_lock = threading.Event()
+
+                def _hold_lock() -> None:
+                    with app_ctx.lock:
+                        lock_acquired.set()
+                        release_lock.wait(timeout=3.0)
+
+                holder = threading.Thread(target=_hold_lock, daemon=True)
+                holder.start()
+                self.assertTrue(lock_acquired.wait(timeout=1.0))
+                try:
+                    t0 = time.monotonic()
+                    r_unlocked = client.post(
+                        "/api/translate/quick",
+                        json={"text": "Attention works without lock."},
+                    )
+                    elapsed = time.monotonic() - t0
+                    self.assertEqual(r_unlocked.status_code, 200)
+                    self.assertLess(elapsed, 1.5, "quick translate must not block on ctx.lock")
+                finally:
+                    release_lock.set()
+                    holder.join(timeout=2.0)
+
+            store.close()
+            kb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

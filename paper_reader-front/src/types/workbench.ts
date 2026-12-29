@@ -259,6 +259,7 @@ export interface ToolTraceItem {
 export interface RunMeta {
   run_id?: string;
   thread_id?: string;
+  thread_title?: string;
   paper_id?: string;
   annotation_id?: string | null;
   route?: string;
@@ -276,6 +277,25 @@ export interface RunMeta {
   context_status?: ContextStatus;
 }
 
+export interface ChatMessageRegionMeta {
+  pdf_page: number;
+  bbox: BBox;
+  selected_text?: string;
+}
+
+export interface ChatRetryImage {
+  id: string;
+  name: string;
+  dataUrl: string;
+  sizeBytes: number;
+}
+
+export interface ChatRetryContext {
+  question: string;
+  region?: PendingRegion | null;
+  images?: ChatRetryImage[];
+}
+
 export interface ChatMessage {
   message_id?: string;
   thread_id?: string;
@@ -285,12 +305,16 @@ export interface ChatMessage {
   citation_targets?: Record<string, CitationTarget>;
   user_images?: ChatUserImage[];
   region_crops?: RegionCropsMap;
-  /** 仅前端即时回显本轮随问发送的选区坐标，不改变后端消息结构。 */
-  region_badge?: { pdf_page: number; bbox: BBox };
+  /** 后端持久化的本轮选区元数据（刷新后可点击回跳 PDF 原文）。 */
+  region_meta?: ChatMessageRegionMeta | null;
+  /** 前端即时回显本轮随问发送的选区坐标（兼容旧消息结构）。 */
+  region_badge?: { pdf_page: number; bbox: BBox; selected_text?: string };
   created_at?: string;
   runMeta?: RunMeta | null;
   _runMeta?: RunMeta | null;
   isStreaming?: boolean;
+  isError?: boolean;
+  retryContext?: ChatRetryContext | null;
   statusStage?: string;
   statusMessage?: string;
 }
@@ -347,6 +371,64 @@ export interface PaperUploadResponse {
   mineru_quota_exceeded?: boolean;
 }
 
+export interface LlmProfile {
+  id: number;
+  display_name: string;
+  provider_name: string;
+  base_url: string;
+  model_name: string;
+  api_key_masked: string | null;
+  context_window_tokens?: number | null;
+  context_window_source?: string | null;
+  custom_headers: Record<string, string>;
+  is_active: boolean;
+  quota_supported: boolean;
+  last_verified_at?: string | null;
+  last_test_ok?: boolean | null;
+  last_test_latency_ms?: number | null;
+  last_test_message?: string | null;
+  sort_order?: number;
+  updated_at?: string | null;
+}
+
+export interface UpsertLlmProfilePayload {
+  display_name?: string;
+  provider_name?: string;
+  base_url?: string;
+  model_name?: string;
+  api_key?: string;
+  context_window_tokens?: number;
+  clear_context_window?: boolean;
+  custom_headers?: Record<string, string>;
+  activate_immediately?: boolean;
+  active_paper_id?: string;
+}
+
+export interface QuotaWindowItem {
+  label: string;
+  remaining_pct: number | null;
+  used?: string | null;
+  cap?: string | null;
+  reset_at?: string | null;
+}
+
+export interface ProviderQuota {
+  profile_id: number | null;
+  provider_name?: string | null;
+  supported: boolean;
+  status: 'ok' | 'unsupported' | 'error';
+  kind: 'money' | 'windows' | 'none';
+  currency?: string | null;
+  total_balance?: string | null;
+  granted_balance?: string | null;
+  topped_up_balance?: string | null;
+  is_available?: boolean | null;
+  windows?: QuotaWindowItem[];
+  message?: string | null;
+  queried_at?: string | null;
+  cached?: boolean;
+}
+
 export interface AiConfigStatus {
   llm_configured: boolean;
   provider_name: string | null;
@@ -360,10 +442,15 @@ export interface AiConfigStatus {
   auto_enrich_on_shelf?: boolean;
   context_window_tokens?: number | null;
   context_window_source?: string | null;
+  custom_headers?: Record<string, string>;
+  active_profile_id?: number | null;
+  active_profile_name?: string | null;
+  profiles?: LlmProfile[];
   last_verified_at?: string | null;
 }
 
 export interface SaveAiConfigPayload {
+  profile_id?: number;
   provider_name?: string;
   base_url?: string;
   model_name?: string;
@@ -373,6 +460,7 @@ export interface SaveAiConfigPayload {
   auto_enrich_on_shelf?: boolean;
   context_window_tokens?: number;
   clear_context_window?: boolean;
+  custom_headers?: Record<string, string>;
   active_paper_id?: string;
 }
 
@@ -406,6 +494,93 @@ export interface AskStreamRequest {
   region_crops?: RegionCropsPayload;
   selected_text?: string;
   note?: string;
+  pin_annotation?: boolean;
+}
+
+export interface QuickTranslateResponse {
+  translated_text: string;
+  usage?: Partial<RunUsage>;
+}
+
+export type OrganizeNoteMode = 'merge_dedup' | 'bullet_summary' | 'preserve_math';
+
+export interface NoteTagSourceRef {
+  thread_id?: string | null;
+  message_id?: string | null;
+}
+
+export interface NoteTagItem {
+  id: number;
+  paper_id: string;
+  title: string;
+  content_md: string;
+  pdf_page?: number | null;
+  bbox?: BBox | null;
+  selected_text?: string | null;
+  source_refs?: NoteTagSourceRef[];
+  legacy_annotation_id?: string | null;
+  duplicate?: boolean | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CreateNoteTagPayload {
+  title: string;
+  content_md: string;
+  pdf_page?: number | null;
+  bbox?: BBox | null;
+  selected_text?: string | null;
+  source_ref?: NoteTagSourceRef | null;
+  source_refs?: NoteTagSourceRef[];
+}
+
+export interface UpdateNoteTagPayload {
+  title?: string;
+  content_md?: string;
+  pdf_page?: number | null;
+  bbox?: BBox | null;
+  selected_text?: string | null;
+  clear_region?: boolean;
+  source_ref?: NoteTagSourceRef | null;
+  source_refs?: NoteTagSourceRef[];
+}
+
+export interface AppendNoteTagPayload {
+  incoming_content: string;
+  source_ref?: NoteTagSourceRef | null;
+}
+
+export interface OrganizeNotePreviewPayload {
+  note_tag_id?: number | null;
+  existing_note?: string;
+  incoming_content: string;
+  question_context?: string;
+  mode: OrganizeNoteMode;
+  custom_instruction?: string;
+}
+
+export interface OrganizeNotePreviewResponse {
+  organized_md: string;
+  usage?: Partial<RunUsage>;
+}
+
+export interface SaveToNoteDraft {
+  incomingContent: string;
+  suggestedTitle?: string;
+  questionContext?: string;
+  defaultRegion?: {
+    pdf_page: number;
+    bbox: BBox;
+    selected_text?: string;
+  } | null;
+  sourceRef?: NoteTagSourceRef | null;
+}
+
+export interface UndoNoteBannerState {
+  noteTagId: number;
+  title: string;
+  previousTitle: string;
+  previousContentMd: string;
 }
 
 export type SseEvent =

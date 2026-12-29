@@ -68,6 +68,8 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    auto_enrich_on_shelf   TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '在读书架自动预热图表增强开关(1开启/0仅打开阅读时按需增强)'," +
             "    context_window_tokens  INT          DEFAULT NULL COMMENT '生效模型上下文窗口上限(tokens)'," +
             "    context_window_source  VARCHAR(16)  DEFAULT NULL COMMENT '上下文上限来源: user/api/registry/default'," +
+            "    custom_headers_json    TEXT         DEFAULT NULL COMMENT '自定义上游请求头键值对 JSON（支持 {{session_id}} 模板）'," +
+            "    active_llm_profile_id  BIGINT       DEFAULT NULL COMMENT '当前激活的 user_llm_profile.id'," +
             "    last_verified_at       DATETIME     DEFAULT NULL COMMENT '最近 LLM 连通性验证时间'," +
             "    created_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "    updated_at             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
@@ -185,6 +187,49 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             "    KEY idx_user_paper (user_id, paper_id)" +
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户标签-论文多对多关联表'";
 
+    private static final String CREATE_USER_NOTE_TAG_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS user_note_tag (" +
+            "    id                   BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    user_id              BIGINT       NOT NULL," +
+            "    paper_id             VARCHAR(128) NOT NULL," +
+            "    title                VARCHAR(255) NOT NULL COMMENT '精读笔记标题'," +
+            "    content_md           MEDIUMTEXT   NOT NULL COMMENT 'Markdown + LaTeX 笔记正文'," +
+            "    pdf_page             INT          DEFAULT NULL COMMENT '可选绑定页码（1-based），NULL 表示全篇主题笔记'," +
+            "    bbox_json            JSON         DEFAULT NULL COMMENT '可选绑定区域 [x0,y0,x1,y1]（0-1000 归一化）'," +
+            "    selected_text        TEXT         DEFAULT NULL COMMENT '可选关联原文摘录'," +
+            "    source_refs_json     JSON         DEFAULT NULL COMMENT '弱引用来源对话数组 [{\"thread_id\":\"...\",\"message_id\":\"...\"}]'," +
+            "    legacy_annotation_id VARCHAR(64)  DEFAULT NULL COMMENT '历史旧 annotation 幂等迁移标识'," +
+            "    created_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    UNIQUE KEY uk_user_legacy_ann (user_id, legacy_annotation_id)," +
+            "    KEY idx_user_paper_page (user_id, paper_id, pdf_page, updated_at)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户私有精读笔记标签表（与 AI 对话彻底解耦）'";
+
+    private static final String CREATE_USER_LLM_PROFILE_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS user_llm_profile (" +
+            "    id                    BIGINT       NOT NULL AUTO_INCREMENT," +
+            "    user_id               BIGINT       NOT NULL," +
+            "    display_name          VARCHAR(64)  NOT NULL COMMENT '用户自定义展示名称'," +
+            "    provider_name         VARCHAR(64)  NOT NULL DEFAULT 'custom' COMMENT '预设服务商标识'," +
+            "    base_url              VARCHAR(255) NOT NULL COMMENT 'OpenAI 兼容接口 Base URL'," +
+            "    model_name            VARCHAR(128) NOT NULL COMMENT '目标模型名'," +
+            "    api_key_encrypted     TEXT         NOT NULL COMMENT 'LLM API Key AES-256-GCM 密文'," +
+            "    api_key_masked        VARCHAR(64)  DEFAULT NULL COMMENT 'LLM API Key 脱敏掩码'," +
+            "    context_window_tokens INT          DEFAULT NULL COMMENT '生效模型上下文窗口上限(tokens)'," +
+            "    context_window_source VARCHAR(16)  DEFAULT NULL COMMENT '上下文上限来源: user/api/registry/default'," +
+            "    custom_headers_json   TEXT         DEFAULT NULL COMMENT '自定义上游请求头 JSON（支持 {{session_id}} 模板）'," +
+            "    last_verified_at      DATETIME     DEFAULT NULL COMMENT '最近 LLM 连通性验证时间'," +
+            "    last_test_ok          TINYINT(1)   DEFAULT NULL COMMENT '最近测试结果: 1成功/0失败/NULL未测'," +
+            "    last_test_latency_ms  INT          DEFAULT NULL COMMENT '最近测试耗时(ms)'," +
+            "    last_test_message     VARCHAR(255) DEFAULT NULL COMMENT '最近测试脱敏摘要'," +
+            "    sort_order            INT          NOT NULL DEFAULT 0 COMMENT '排序序号'," +
+            "    created_at            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "    updated_at            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP," +
+            "    PRIMARY KEY (id)," +
+            "    KEY idx_user_sort (user_id, sort_order, id)" +
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户多供应商 LLM 配置档案表'";
+
     private static final int READING_SHELF_LIMIT = 9;
 
     private final ObjectProvider<DataSource> dataSourceProvider;
@@ -269,6 +314,7 @@ public class PaperSchemaInitializer implements ApplicationRunner {
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute(CREATE_HIGHLIGHT_TABLE_SQL);
                 stmt.execute(CREATE_USER_AI_CONFIG_TABLE_SQL);
+                stmt.execute(CREATE_USER_LLM_PROFILE_TABLE_SQL);
                 stmt.execute(CREATE_RESEARCH_GROUP_TABLE_SQL);
                 stmt.execute(CREATE_GROUP_MEMBER_TABLE_SQL);
                 stmt.execute(CREATE_GROUP_PAPER_TABLE_SQL);
@@ -277,6 +323,7 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                 stmt.execute(CREATE_USER_COLLECTION_PAPER_REL_TABLE_SQL);
                 stmt.execute(CREATE_USER_PAPER_TAG_TABLE_SQL);
                 stmt.execute(CREATE_USER_PAPER_TAG_REL_TABLE_SQL);
+                stmt.execute(CREATE_USER_NOTE_TAG_TABLE_SQL);
             }
             ensureColumnExists(
                     conn,
@@ -314,9 +361,140 @@ public class PaperSchemaInitializer implements ApplicationRunner {
                     "context_window_source",
                     "ALTER TABLE user_ai_config ADD COLUMN context_window_source VARCHAR(16) DEFAULT NULL COMMENT '上下文上限来源: user/api/registry/default'"
             );
+            ensureColumnExists(
+                    conn,
+                    "user_ai_config",
+                    "custom_headers_json",
+                    "ALTER TABLE user_ai_config ADD COLUMN custom_headers_json TEXT DEFAULT NULL COMMENT '自定义上游请求头键值对 JSON（支持 {{session_id}} 模板）'"
+            );
+            ensureColumnExists(
+                    conn,
+                    "user_ai_config",
+                    "active_llm_profile_id",
+                    "ALTER TABLE user_ai_config ADD COLUMN active_llm_profile_id BIGINT DEFAULT NULL COMMENT '当前激活的 user_llm_profile.id'"
+            );
+            migrateLegacyAiConfigToProfiles(conn);
         } catch (SQLException ex) {
             log.warn("Skipped MySQL schema auto-migration: {}", ex.getMessage());
         }
+    }
+
+    /**
+     * 存量单槽位 user_ai_config 幂等迁移至多档案 user_llm_profile（仅迁移 active_llm_profile_id 为空且 LLM 字段完整的老记录）。
+     */
+    private void migrateLegacyAiConfigToProfiles(Connection conn) throws SQLException {
+        if (!tableExists(conn, "user_ai_config") || !tableExists(conn, "user_llm_profile")) {
+            return;
+        }
+        String selectSql =
+                "SELECT id, user_id, provider_name, base_url, model_name, api_key_encrypted, api_key_masked, " +
+                "context_window_tokens, context_window_source, custom_headers_json, last_verified_at " +
+                "FROM user_ai_config " +
+                "WHERE active_llm_profile_id IS NULL " +
+                "AND api_key_encrypted IS NOT NULL AND api_key_encrypted <> '' " +
+                "AND base_url IS NOT NULL AND base_url <> '' " +
+                "AND model_name IS NOT NULL AND model_name <> ''";
+        String countUserProfilesSql = "SELECT COUNT(*), MIN(id) FROM user_llm_profile WHERE user_id = ?";
+        String insertProfileSql =
+                "INSERT INTO user_llm_profile (" +
+                "user_id, display_name, provider_name, base_url, model_name, api_key_encrypted, api_key_masked, " +
+                "context_window_tokens, context_window_source, custom_headers_json, last_verified_at, last_test_ok, sort_order" +
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
+        String updatePointerSql = "UPDATE user_ai_config SET active_llm_profile_id = ? WHERE id = ?";
+
+        int migrated = 0;
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(selectSql);
+             PreparedStatement countPs = conn.prepareStatement(countUserProfilesSql);
+             PreparedStatement insertPs = conn.prepareStatement(insertProfileSql, Statement.RETURN_GENERATED_KEYS);
+             PreparedStatement updatePs = conn.prepareStatement(updatePointerSql)) {
+            while (rs.next()) {
+                long configId = rs.getLong("id");
+                long userId = rs.getLong("user_id");
+                long targetProfileId = -1L;
+
+                countPs.setLong(1, userId);
+                try (ResultSet crs = countPs.executeQuery()) {
+                    if (crs.next() && crs.getInt(1) > 0) {
+                        targetProfileId = crs.getLong(2);
+                    }
+                }
+
+                if (targetProfileId <= 0) {
+                    String providerName = rs.getString("provider_name");
+                    if (providerName == null || providerName.trim().isEmpty()) {
+                        providerName = "custom";
+                    }
+                    String displayName = resolveDefaultDisplayName(providerName, rs.getString("model_name"));
+                    insertPs.setLong(1, userId);
+                    insertPs.setString(2, displayName);
+                    insertPs.setString(3, providerName);
+                    insertPs.setString(4, rs.getString("base_url"));
+                    insertPs.setString(5, rs.getString("model_name"));
+                    insertPs.setString(6, rs.getString("api_key_encrypted"));
+                    insertPs.setString(7, rs.getString("api_key_masked"));
+                    int ctxWin = rs.getInt("context_window_tokens");
+                    if (rs.wasNull()) {
+                        insertPs.setNull(8, java.sql.Types.INTEGER);
+                    } else {
+                        insertPs.setInt(8, ctxWin);
+                    }
+                    insertPs.setString(9, rs.getString("context_window_source"));
+                    insertPs.setString(10, rs.getString("custom_headers_json"));
+                    java.sql.Timestamp lastVerified = rs.getTimestamp("last_verified_at");
+                    if (lastVerified == null) {
+                        insertPs.setNull(11, java.sql.Types.TIMESTAMP);
+                        insertPs.setNull(12, java.sql.Types.TINYINT);
+                    } else {
+                        insertPs.setTimestamp(11, lastVerified);
+                        insertPs.setInt(12, 1);
+                    }
+                    insertPs.executeUpdate();
+                    try (ResultSet keys = insertPs.getGeneratedKeys()) {
+                        if (keys.next()) {
+                            targetProfileId = keys.getLong(1);
+                        }
+                    }
+                }
+
+                if (targetProfileId > 0) {
+                    updatePs.setLong(1, targetProfileId);
+                    updatePs.setLong(2, configId);
+                    updatePs.executeUpdate();
+                    migrated++;
+                }
+            }
+        }
+        if (migrated > 0) {
+            log.info("Migrated {} legacy user_ai_config rows to user_llm_profile", migrated);
+        }
+    }
+
+    private String resolveDefaultDisplayName(String providerName, String modelName) {
+        String key = providerName != null ? providerName.trim().toLowerCase() : "custom";
+        if ("aliyun-bailian".equals(key)) {
+            return "阿里云百炼";
+        }
+        if ("deepseek".equals(key)) {
+            return "DeepSeek";
+        }
+        if ("openai".equals(key)) {
+            return "OpenAI";
+        }
+        if ("siliconflow".equals(key)) {
+            return "硅基流动";
+        }
+        if ("commandcode".equals(key)) {
+            return "Command Code";
+        }
+        if ("openrouter".equals(key)) {
+            return "OpenRouter";
+        }
+        if (modelName != null && !modelName.trim().isEmpty()) {
+            String trimmed = modelName.trim();
+            return trimmed.length() <= 64 ? trimmed : trimmed.substring(0, 64);
+        }
+        return "默认供应商";
     }
 
     /**

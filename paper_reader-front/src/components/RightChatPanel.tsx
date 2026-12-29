@@ -12,6 +12,7 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -22,8 +23,12 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  MapPin,
   MessageSquareQuote,
+  MoreHorizontal,
+  Pencil,
   Plus,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -33,12 +38,15 @@ import {
 import type {
   AiConfigStatus,
   AnnotationItem,
+  BBox,
   ChatMessage,
+  ChatRetryContext,
   CitationTarget,
   ContextStatus,
   PaperStatusResponse,
   PendingRegion,
   RunMeta,
+  SaveToNoteDraft,
   ToolTraceItem,
 } from '../types/workbench';
 import { AuthCropImage } from './AuthCropImage';
@@ -79,6 +87,7 @@ interface RightChatPanelProps {
   onReuploadPaper?: () => void;
   activeAnnotation: AnnotationItem | null;
   activeThreadId: string | null;
+  activeThreadTitle?: string;
   pendingRegion: PendingRegion | null;
   messages: ChatMessage[];
   latestRun: RunMeta | null;
@@ -86,17 +95,21 @@ interface RightChatPanelProps {
   busy: boolean;
   compacting: boolean;
   focusInputTrigger: number;
+  prefillInput?: { text: string; token: number } | null;
   onNewThread: () => void;
+  onRenameThread?: (threadId: string, title: string) => Promise<void>;
   onCompactThread: () => void;
   onClearPendingRegion: () => void;
   onClearPendingRegionCrop?: () => void;
-  onConvertRegionToNewAnnotation?: () => void;
   onSendQuestion: (question: string, images?: PendingChatImage[]) => void;
+  onRetryMessage?: (ctx: ChatRetryContext) => void;
+  onJumpToRegion?: (pdfPage: number, bbox: BBox) => void;
   onStopStreaming: () => void;
   onSaveAssistantNote?: (
     annotationId: string,
     content: string
   ) => Promise<SaveAssistantNoteResult>;
+  onOpenSaveToNote?: (draft: SaveToNoteDraft) => void;
   onCitationClick: (target: CitationTarget, citationId: string) => void;
   onPreviewImage: (blobUrl: string, caption: string) => void;
 }
@@ -416,6 +429,7 @@ export function RightChatPanel({
   onReuploadPaper,
   activeAnnotation,
   activeThreadId,
+  activeThreadTitle,
   pendingRegion,
   messages,
   latestRun,
@@ -423,14 +437,18 @@ export function RightChatPanel({
   busy,
   compacting,
   focusInputTrigger,
+  prefillInput = null,
   onNewThread,
+  onRenameThread,
   onCompactThread,
   onClearPendingRegion,
   onClearPendingRegionCrop,
-  onConvertRegionToNewAnnotation,
   onSendQuestion,
+  onRetryMessage,
+  onJumpToRegion,
   onStopStreaming,
   onSaveAssistantNote,
+  onOpenSaveToNote,
   onCitationClick,
   onPreviewImage,
 }: RightChatPanelProps) {
@@ -442,6 +460,12 @@ export function RightChatPanel({
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [compressingImages, setCompressingImages] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [editingHeaderTitle, setEditingHeaderTitle] = useState(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = useState('');
+  const [savingHeaderTitle, setSavingHeaderTitle] = useState(false);
+  const [lastPrefillToken, setLastPrefillToken] = useState<number>(0);
   const [lastPaperId, setLastPaperId] = useState<string | null>(paperId);
   const sessionResetKey = `${paperId ?? ''}|${activeThreadId ?? ''}|${activeAnnotation?.annotation_id ?? ''}`;
   const [lastSessionResetKey, setLastSessionResetKey] = useState(sessionResetKey);
@@ -449,14 +473,19 @@ export function RightChatPanel({
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const imageNoticeTimerRef = useRef<number | null>(null);
   const selectionTimerRef = useRef<number | null>(null);
+  const isAtBottomRef = useRef(true);
 
   if (lastPaperId !== paperId) {
     setLastPaperId(paperId);
     setPendingImages([]);
     setImageNotice(null);
     setIsDraggingImage(false);
+    setShowScrollBottom(false);
+    setMoreMenuOpen(false);
+    setEditingHeaderTitle(false);
   }
 
   // 切论文、新建对话或切换会话/标签时自动重置引用追问与划词浮层。
@@ -464,6 +493,14 @@ export function RightChatPanel({
     setLastSessionResetKey(sessionResetKey);
     setPendingQuote(null);
     setActiveChatSelection(null);
+    setEditingHeaderTitle(false);
+    setShowScrollBottom(false);
+  }
+
+  // 来自划词快译气泡的「转入右侧追问」预填文案（不清空当前对话）。
+  if (prefillInput && prefillInput.token !== lastPrefillToken) {
+    setLastPrefillToken(prefillInput.token);
+    setInput(prefillInput.text);
   }
 
   useEffect(() => {
@@ -552,17 +589,59 @@ export function RightChatPanel({
   const canEnableAi = hasPersonalMineru || mineruRemaining > 0;
 
   useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    isAtBottomRef.current = true;
+  }, [sessionResetKey]);
+
+  useEffect(() => {
     if (pendingRegion || focusInputTrigger > 0) {
       inputRef.current?.focus();
     }
   }, [pendingRegion, focusInputTrigger]);
 
+  // 智能防抢滚：仅当用户本来就停在底部（距底部 < 48px）时才跟随流式输出自动滚底。
   useEffect(() => {
     const el = listRef.current;
-    if (el) {
+    if (!el) return;
+    if (isAtBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
   }, [messages]);
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = listRef.current;
+    if (!el) return;
+    isAtBottomRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  }, []);
+
+  const handleListScroll = useCallback(() => {
+    dismissChatSelection(false);
+    const el = listRef.current;
+    if (!el) return;
+    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distanceToBottom < 48;
+    isAtBottomRef.current = atBottom;
+    setShowScrollBottom(!atBottom && el.scrollHeight > el.clientHeight + 80);
+  }, [dismissChatSelection]);
 
   const addImageFiles = async (files: File[]) => {
     if (!files.length || !paperId || aiLocked) return;
@@ -709,7 +788,7 @@ export function RightChatPanel({
         return;
       }
       const wrapRect = wrapEl.getBoundingClientRect();
-      const halfPopoverW = 76;
+      const halfPopoverW = 116;
       const rawLeft = rect.left + rect.width / 2 - wrapRect.left;
       const clampedLeft = Math.min(
         Math.max(halfPopoverW, wrapRect.width - halfPopoverW),
@@ -722,13 +801,65 @@ export function RightChatPanel({
         ? Math.min(Math.max(8, wrapRect.height - 44), Math.max(8, relBottom))
         : Math.min(Math.max(48, wrapRect.height - 8), Math.max(48, relTop));
 
+      const msgWrapper = startBubble.closest('[data-assistant-markdown]');
+      const rawIdx = msgWrapper?.getAttribute('data-msg-index');
+      const parsedIdx = rawIdx != null ? Number.parseInt(rawIdx, 10) : NaN;
+
       setActiveChatSelection({
         text: normalized,
         left: clampedLeft,
         top: clampedTop,
         placeBelow,
+        messageIndex: Number.isFinite(parsedIdx) ? parsedIdx : undefined,
       });
     }, 0);
+  };
+
+  const buildSaveToNoteDraft = useCallback(
+    (msgIndex: number | undefined, incomingContent: string): SaveToNoteDraft => {
+      const assistantMsg =
+        msgIndex != null && msgIndex >= 0 && msgIndex < messages.length
+          ? messages[msgIndex]
+          : null;
+      let prevUserMsg: ChatMessage | null = null;
+      if (msgIndex != null && msgIndex > 0) {
+        for (let i = msgIndex - 1; i >= 0; i -= 1) {
+          if (messages[i]?.role === 'user') {
+            prevUserMsg = messages[i];
+            break;
+          }
+        }
+      }
+      const region = prevUserMsg?.region_meta ?? prevUserMsg?.region_badge ?? null;
+      const sourceThreadId = assistantMsg?.thread_id ?? activeThreadId ?? null;
+      const sourceMessageId = assistantMsg?.message_id ?? null;
+      return {
+        incomingContent,
+        questionContext: prevUserMsg?.content?.trim() || undefined,
+        defaultRegion: region
+          ? {
+              pdf_page: region.pdf_page,
+              bbox: region.bbox,
+              selected_text: region.selected_text,
+            }
+          : null,
+        sourceRef: sourceThreadId
+          ? {
+              thread_id: sourceThreadId,
+              ...(sourceMessageId ? { message_id: sourceMessageId } : {}),
+            }
+          : null,
+      };
+    },
+    [activeThreadId, messages]
+  );
+
+  const handleSaveSelectedQuoteToNote = () => {
+    if (!activeChatSelection || !onOpenSaveToNote) return;
+    const text = activeChatSelection.text;
+    const msgIdx = activeChatSelection.messageIndex;
+    dismissChatSelection(true);
+    onOpenSaveToNote(buildSaveToNoteDraft(msgIdx, text));
   };
 
   const handleFollowupSelectedQuote = () => {
@@ -745,6 +876,9 @@ export function RightChatPanel({
       ? formatQuoteFollowupQuestion(pendingQuote, trimmed)
       : trimmed;
     setPendingQuote(null);
+    // 用户主动发起新一轮提问时恢复自动跟滚。
+    isAtBottomRef.current = true;
+    setShowScrollBottom(false);
     onSendQuestion(composed, images);
   };
 
@@ -774,17 +908,34 @@ export function RightChatPanel({
     }
   };
 
-  const hasActiveSession = Boolean(activeThreadId || activeAnnotation);
-  const isPinned = Boolean(activeAnnotation || (pendingRegion && !hasActiveSession));
-  const sessionLabel = activeAnnotation
-    ? `第 ${activeAnnotation.pdf_page} 页选区标签`
-    : activeThreadId
-      ? '全篇自由对话'
-      : pendingRegion
-        ? `新建第 ${pendingRegion.pdf_page} 页选区标签`
-        : '全篇自由对话';
+  const resolvedHeaderTitle = activeThreadId
+    ? activeThreadTitle?.trim() || '未命名对话'
+    : '新对话';
   const visibleChatSelection =
     !busy && !aiLocked && paperId ? activeChatSelection : null;
+
+  const startHeaderRename = () => {
+    if (!activeThreadId || !onRenameThread || busy) return;
+    setHeaderTitleDraft(resolvedHeaderTitle);
+    setEditingHeaderTitle(true);
+  };
+
+  const commitHeaderRename = async () => {
+    const trimmed = headerTitleDraft.trim();
+    if (!activeThreadId || !onRenameThread || !trimmed || savingHeaderTitle) {
+      setEditingHeaderTitle(false);
+      return;
+    }
+    setSavingHeaderTitle(true);
+    try {
+      await onRenameThread(activeThreadId, trimmed);
+      setEditingHeaderTitle(false);
+    } catch {
+      // keep editing state open on error
+    } finally {
+      setSavingHeaderTitle(false);
+    }
+  };
 
   const quickPrompts = pendingRegion || activeAnnotation
     ? REGION_QUICK_PROMPTS
@@ -817,35 +968,49 @@ export function RightChatPanel({
       style={{ width, '--chat-font-scale': chatFontScale } as CSSProperties}
       className="shrink-0 bg-white border-l border-[#E6E4DD] flex flex-col min-h-0"
     >
-      {/* Header */}
-      <div className="h-11 px-3.5 border-b border-[#E6E4DD] flex items-center justify-between gap-2 shrink-0">
-        <span
-          className={`text-[12px] font-medium px-2.5 py-0.5 rounded-full border truncate max-w-[170px] ${
-            isPinned
-              ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
-              : 'bg-[#F5F3EE] border-[#E6E4DD] text-[#1F2328]'
-          }`}
-          title={sessionLabel}
-        >
-          {sessionLabel}
-        </span>
+      {/* Header：精简为可内联重命名的会话标题 + 新建对话 + 更多菜单 */}
+      <div className="h-11 px-3 border-b border-[#E6E4DD] flex items-center justify-between gap-2 shrink-0">
+        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+          {editingHeaderTitle && activeThreadId ? (
+            <input
+              type="text"
+              value={headerTitleDraft}
+              onChange={(e) => setHeaderTitleDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void commitHeaderRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingHeaderTitle(false);
+                }
+              }}
+              onBlur={() => void commitHeaderRename()}
+              maxLength={120}
+              autoFocus
+              className="w-full h-7 px-2 rounded-lg border border-[#D97706] bg-white focus:outline-none text-[12.5px] font-medium text-[#1F2328]"
+            />
+          ) : (
+            <button
+              type="button"
+              disabled={!activeThreadId || !onRenameThread || busy}
+              onClick={startHeaderRename}
+              title={activeThreadId ? '点击重命名当前对话' : '新对话'}
+              className={`min-w-0 max-w-full inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[12.5px] font-medium text-[#1F2328] transition-colors ${
+                activeThreadId && onRenameThread
+                  ? 'hover:bg-[#F5F3EE] cursor-pointer'
+                  : 'cursor-default'
+              }`}
+            >
+              <span className="truncate">{resolvedHeaderTitle}</span>
+              {activeThreadId && onRenameThread && (
+                <Pencil className="w-3 h-3 text-[#8C959F] shrink-0 opacity-60" />
+              )}
+            </button>
+          )}
+        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={!activeThreadId || busy || compacting || aiLocked}
-            onClick={onCompactThread}
-            title="压缩当前会话上下文纪元并释放旧图"
-            className="ios-press h-7 px-2 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-45 text-[11.5px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
-          >
-            {compacting ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Layers className="w-3 h-3 text-[#57606A]" />
-            )}
-            <span>压缩上下文</span>
-          </button>
-
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             disabled={busy || aiLocked}
@@ -854,11 +1019,86 @@ export function RightChatPanel({
               dismissChatSelection(true);
               onNewThread();
             }}
+            title="新建对话"
             className="ios-press h-7 px-2 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] disabled:opacity-45 text-[11.5px] text-[#1F2328] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
           >
-            <Plus className="w-3 h-3" />
-            <span>新建全篇对话</span>
+            <Plus className="w-3.5 h-3.5" />
+            <span>新对话</span>
           </button>
+
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              title="更多选项"
+              aria-label="更多选项"
+              className="ios-press h-7 w-7 rounded-lg border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[#57606A] hover:text-[#1F2328] inline-flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {moreMenuOpen && (
+              <div className="ios-popover-enter absolute right-0 top-full mt-1.5 z-40 w-48 rounded-xl border border-[#E6E4DD] bg-white shadow-[0_10px_28px_rgba(28,25,23,0.14)] p-1.5 space-y-1">
+                <button
+                  type="button"
+                  disabled={!activeThreadId || busy || compacting || aiLocked}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onCompactThread();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#F5F3EE] disabled:opacity-45 text-[12px] text-[#1F2328] flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                >
+                  {compacting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D97706]" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 text-[#57606A]" />
+                  )}
+                  <span>压缩上下文</span>
+                </button>
+
+                <div className="h-px bg-[#E6E4DD] mx-1" />
+
+                <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] text-[#57606A]">问答字号</span>
+                  <div
+                    className="inline-flex items-center rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] overflow-hidden"
+                    role="group"
+                    aria-label="调整 AI 问答字号"
+                  >
+                    <button
+                      type="button"
+                      disabled={chatFontScale <= CHAT_FONT_SCALE_STEPS[0]}
+                      onClick={() => handleChatFontStep(-1)}
+                      title="缩小 AI 问答字号"
+                      className="h-6 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      A-
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateChatFontScale(DEFAULT_CHAT_FONT_SCALE)}
+                      title="点击恢复默认字号"
+                      className="h-6 px-1.5 border-x border-[#E6E4DD] hover:bg-[#F5F3EE] text-[10.5px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] cursor-pointer"
+                    >
+                      {Math.round(chatFontScale * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        chatFontScale >=
+                        CHAT_FONT_SCALE_STEPS[CHAT_FONT_SCALE_STEPS.length - 1]
+                      }
+                      onClick={() => handleChatFontStep(1)}
+                      title="放大 AI 问答字号"
+                      className="h-6 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -868,12 +1108,13 @@ export function RightChatPanel({
           <ChatSelectionPopover
             selection={visibleChatSelection}
             onFollowup={handleFollowupSelectedQuote}
+            onSaveToNote={onOpenSaveToNote ? handleSaveSelectedQuoteToNote : undefined}
             onDismiss={() => dismissChatSelection(false)}
           />
         )}
         <div
           ref={listRef}
-          onScroll={() => dismissChatSelection(false)}
+          onScroll={handleListScroll}
           onMouseUp={handleMessagesMouseUp}
           className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#F8F7F4]"
         >
@@ -1108,19 +1349,34 @@ export function RightChatPanel({
 
             if (msg.role === 'user') {
               const userImages = msg.user_images ?? [];
+              const regionChip = msg.region_meta ?? msg.region_badge ?? null;
+              const chipExcerpt = regionChip?.selected_text
+                ? regionChip.selected_text.length > 26
+                  ? `${regionChip.selected_text.slice(0, 26)}…`
+                  : regionChip.selected_text
+                : '';
               return (
                 <div
                   key={msg.message_id ?? `usr-${idx}`}
-                  className="chat-message-user ios-msg-enter ml-auto max-w-[88%] px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[#1F2328] shadow-2xs space-y-2"
+                  className="group/usr relative ml-auto max-w-[88%] flex flex-col items-end gap-1"
                 >
-                  {msg.region_badge && (
-                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#FDE68A] text-[10.5px] font-mono tabular-nums text-[#92400E]">
-                      <span>
-                        第 {msg.region_badge.pdf_page} 页选区 [
-                        {msg.region_badge.bbox.map((v) => Math.round(v)).join(', ')}]
-                      </span>
-                    </div>
-                  )}
+                  <div className="chat-message-user ios-msg-enter w-full px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[#1F2328] shadow-2xs space-y-2">
+                    {regionChip && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToRegion?.(regionChip.pdf_page, regionChip.bbox)}
+                        title={`点击回跳并高亮第 ${regionChip.pdf_page} 页原文选区`}
+                        className="ios-press max-w-full inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FDE68A] text-[10.5px] text-[#92400E] cursor-pointer transition-colors"
+                      >
+                        <MapPin className="w-3 h-3 shrink-0" />
+                        <span className="font-mono tabular-nums shrink-0">
+                          p.{regionChip.pdf_page} 选区
+                        </span>
+                        {chipExcerpt && (
+                          <span className="truncate opacity-85">· “{chipExcerpt}”</span>
+                        )}
+                      </button>
+                    )}
                   {(msg.region_crops?.focus || msg.region_crops?.context) && (
                     <div className="flex flex-wrap gap-1.5">
                       {(['focus', 'context'] as const).map((slotKey) => {
@@ -1207,6 +1463,22 @@ export function RightChatPanel({
                     </div>
                   )}
                   <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+                  </div>
+                  {!busy && !aiLocked && msg.content.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput(msg.content);
+                        inputRef.current?.focus();
+                      }}
+                      title="重新编辑并填入输入框"
+                      aria-label="重新编辑并填入输入框"
+                      className="opacity-0 group-hover/usr:opacity-100 focus-visible:opacity-100 h-5.5 px-1.5 rounded-md border border-[#E6E4DD] bg-white hover:bg-[#FAF9F6] text-[10.5px] text-[#8C959F] hover:text-[#1F2328] inline-flex items-center gap-1 cursor-pointer transition-opacity"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                      <span>编辑重发</span>
+                    </button>
+                  )}
                 </div>
               );
             }
@@ -1242,13 +1514,28 @@ export function RightChatPanel({
                     </span>
                   ) : msg.content.trim() ? (
                     <div className="flex items-center gap-1 shrink-0">
-                      {activeAnnotation && onSaveAssistantNote && (
-                        <SaveToNoteButton
-                          key={`${activeAnnotation.annotation_id}-${msg.message_id ?? idx}`}
-                          annotation={activeAnnotation}
-                          content={msg.content}
-                          onSaveAssistantNote={onSaveAssistantNote}
-                        />
+                      {!msg.isError && (
+                        onOpenSaveToNote ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSaveToNote(buildSaveToNoteDraft(idx, msg.content))}
+                            title="沉淀到 MySQL 精读笔记（新建 / 追加 / AI 梳理）"
+                            className="h-6 px-1.5 rounded border border-transparent hover:border-[#FDE68A] hover:bg-[#FFFBEB] text-[11px] text-[#8C959F] hover:text-[#B45309] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <BookmarkPlus className="w-3 h-3" />
+                            <span>存为笔记</span>
+                          </button>
+                        ) : (
+                          activeAnnotation &&
+                          onSaveAssistantNote && (
+                            <SaveToNoteButton
+                              key={`${activeAnnotation.annotation_id}-${msg.message_id ?? idx}`}
+                              annotation={activeAnnotation}
+                              content={msg.content}
+                              onSaveAssistantNote={onSaveAssistantNote}
+                            />
+                          )
+                        )
                       )}
                       <CopyMarkdownButton markdown={msg.content} />
                     </div>
@@ -1312,7 +1599,7 @@ export function RightChatPanel({
                 )}
 
                 {msg.content && (
-                  <div data-assistant-markdown>
+                  <div data-assistant-markdown data-msg-index={idx}>
                     <MarkdownContent
                       content={msg.content}
                       citationTargets={msg.citation_targets}
@@ -1352,11 +1639,36 @@ export function RightChatPanel({
                     cacheRate={cacheRate}
                   />
                 )}
+
+                {msg.isError && msg.retryContext && onRetryMessage && !busy && !aiLocked && (
+                  <div className="mt-2.5 pt-2 border-t border-[#E6E4DD] flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={() => onRetryMessage(msg.retryContext!)}
+                      className="ios-press h-7 px-2.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>重试</span>
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })
         )}
         </div>
+
+        {/* 悬浮「回到底部」按钮（用户主动上滚回看时显示） */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            className="ios-press ios-popover-enter absolute bottom-3 left-1/2 -translate-x-1/2 z-20 h-7.5 px-3 rounded-full bg-white/95 border border-[#E6E4DD] shadow-[0_6px_18px_rgba(28,25,23,0.12)] hover:border-[#D97706] text-[11.5px] font-medium text-[#1F2328] inline-flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+          >
+            <ArrowDown className="w-3 h-3 text-[#D97706]" />
+            <span>回到底部</span>
+          </button>
+        )}
       </div>
 
       {/* Unified Composer */}
@@ -1437,7 +1749,7 @@ export function RightChatPanel({
               )}
               <div className="min-w-0 flex-1">
                 <div className="font-medium font-mono tabular-nums truncate">
-                  {hasActiveSession ? '追问选区 · ' : '已选'}第 {pendingRegion.pdf_page} 页 [
+                  {activeThreadId ? '追问选区 · ' : '已选'}第 {pendingRegion.pdf_page} 页 [
                   {pendingRegion.bbox.map((v) => Math.round(v)).join(', ')}]
                 </div>
                 {pendingRegion.crop_focus && (
@@ -1452,17 +1764,6 @@ export function RightChatPanel({
                 )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                {hasActiveSession && onConvertRegionToNewAnnotation && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onConvertRegionToNewAnnotation}
-                    title="保留此选区并另起独立 PDF 选区标签对话"
-                    className="px-2 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FDE68A] text-[10.5px] font-medium text-[#92400E] cursor-pointer disabled:opacity-45 transition-colors whitespace-nowrap"
-                  >
-                    改建新标签
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={onClearPendingRegion}
@@ -1582,42 +1883,10 @@ export function RightChatPanel({
               >
                 <ImagePlus className="w-3.5 h-3.5" />
               </button>
-              <div
-                className="inline-flex items-center rounded-lg border border-[#E6E4DD] bg-white overflow-hidden shrink-0"
-                role="group"
-                aria-label="调整 AI 问答字号"
-              >
-                <button
-                  type="button"
-                  disabled={chatFontScale <= CHAT_FONT_SCALE_STEPS[0]}
-                  onClick={() => handleChatFontStep(-1)}
-                  title="缩小 AI 问答字号"
-                  className="h-7 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed transition-colors"
-                >
-                  A-
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateChatFontScale(DEFAULT_CHAT_FONT_SCALE)}
-                  title="点击恢复默认字号"
-                  className="h-7 px-1.5 border-x border-[#E6E4DD] hover:bg-[#F5F3EE] text-[10.5px] font-mono tabular-nums text-[#57606A] hover:text-[#1F2328] cursor-pointer transition-colors"
-                >
-                  {Math.round(chatFontScale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  disabled={chatFontScale >= CHAT_FONT_SCALE_STEPS[CHAT_FONT_SCALE_STEPS.length - 1]}
-                  onClick={() => handleChatFontStep(1)}
-                  title="放大 AI 问答字号"
-                  className="h-7 px-1.5 hover:bg-[#F5F3EE] disabled:opacity-35 text-[11px] font-medium text-[#57606A] hover:text-[#1F2328] cursor-pointer disabled:cursor-not-allowed transition-colors"
-                >
-                  A+
-                </button>
-              </div>
               <span className="text-[11px] text-[#8C959F] truncate hidden sm:inline">
                 {pendingImages.length > 0
                   ? `已附 ${pendingImages.length}/${MAX_CHAT_IMAGES} 张图`
-                  : 'Enter 发送'}
+                  : 'Enter 发送 · Shift+Enter 换行'}
               </span>
             </div>
 

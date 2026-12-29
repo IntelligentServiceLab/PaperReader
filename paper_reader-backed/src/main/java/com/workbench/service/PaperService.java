@@ -17,12 +17,14 @@ import com.workbench.dto.UpdatePaperAliasRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
 import com.workbench.entity.UserCollectionPaperRel;
+import com.workbench.entity.UserNoteTag;
 import com.workbench.entity.UserPaperRel;
 import com.workbench.entity.UserPaperTagRel;
 import com.workbench.entity.UserPdfHighlight;
 import com.workbench.mapper.PaperDocMapper;
 import com.workbench.mapper.UserAnnotationAclMapper;
 import com.workbench.mapper.UserCollectionPaperRelMapper;
+import com.workbench.mapper.UserNoteTagMapper;
 import com.workbench.mapper.UserPaperRelMapper;
 import com.workbench.mapper.UserPaperTagRelMapper;
 import com.workbench.mapper.UserPdfHighlightMapper;
@@ -80,10 +82,16 @@ public class PaperService {
     private final UserAiConfigService userAiConfigService;
     private final AiProperties aiProperties;
     private BackgroundEnrichService backgroundEnrichService;
+    private UserNoteTagMapper userNoteTagMapper;
 
     @Autowired(required = false)
     public void setBackgroundEnrichService(BackgroundEnrichService backgroundEnrichService) {
         this.backgroundEnrichService = backgroundEnrichService;
+    }
+
+    @Autowired(required = false)
+    public void setUserNoteTagMapper(UserNoteTagMapper userNoteTagMapper) {
+        this.userNoteTagMapper = userNoteTagMapper;
     }
 
     @Autowired
@@ -182,8 +190,34 @@ public class PaperService {
         if (acls != null) {
             for (UserAnnotationAcl acl : acls) {
                 threadCountMap.merge(acl.getPaperId(), 1L, Long::sum);
-                if (StringUtils.hasText(acl.getAnnotationId())) {
+                if (userNoteTagMapper == null && StringUtils.hasText(acl.getAnnotationId())) {
                     annCountMap.merge(acl.getPaperId(), 1L, Long::sum);
+                }
+            }
+        }
+        if (userNoteTagMapper != null) {
+            List<UserNoteTag> noteTags = userNoteTagMapper.selectList(
+                    Wrappers.<UserNoteTag>lambdaQuery()
+                            .eq(UserNoteTag::getUserId, userId)
+                            .in(UserNoteTag::getPaperId, paperIds)
+            );
+            Set<String> migratedLegacyIds = new HashSet<>();
+            if (noteTags != null) {
+                for (UserNoteTag tag : noteTags) {
+                    annCountMap.merge(tag.getPaperId(), 1L, Long::sum);
+                    if (StringUtils.hasText(tag.getLegacyAnnotationId())) {
+                        migratedLegacyIds.add(tag.getLegacyAnnotationId().trim());
+                    }
+                }
+            }
+            // 对尚未触发懒迁移、但带非空手写笔记的历史旧记录做精确补计，确保删旧对话后计数仍准确。
+            if (acls != null) {
+                for (UserAnnotationAcl acl : acls) {
+                    if (StringUtils.hasText(acl.getAnnotationId())
+                            && StringUtils.hasText(acl.getNote())
+                            && !migratedLegacyIds.contains(acl.getAnnotationId().trim())) {
+                        annCountMap.merge(acl.getPaperId(), 1L, Long::sum);
+                    }
                 }
             }
         }

@@ -4,6 +4,7 @@ import com.workbench.client.PythonAiClient;
 import com.workbench.common.BizException;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
 import com.workbench.entity.UserPaperRel;
@@ -292,5 +293,81 @@ class AnnotationAclIsolationTest {
         Map<String, Object> res = annotationService.compactThread(1L, "thr_1");
         assertEquals(true, res.get("compacted"));
         verify(pythonAiClient).compactThread("thr_1", llmConfig);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void renameAndDeleteThreadEnforceOwnershipAndListThreadsMergesAllUserThreads() {
+        PaperService paperService = new PaperService(
+                paperDocMapper, userPaperRelMapper, userAnnotationAclMapper, pythonAiClient);
+        AnnotationService annotationService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient);
+
+        UserAnnotationAcl ownerAcl = new UserAnnotationAcl();
+        ownerAcl.setId(77L);
+        ownerAcl.setUserId(1L);
+        ownerAcl.setPaperId("paper-1");
+        ownerAcl.setThreadId("thr_owner");
+        ownerAcl.setAnnotationId("ann_legacy");
+        ownerAcl.setTitle("自定义对话标题");
+
+        UpdateThreadRequest renameReq = new UpdateThreadRequest();
+        renameReq.setTitle("重命名后的标题");
+
+        // 跨用户重命名 / 删除均抛 403 且绝不调下游 Python
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(ownerAcl);
+        assertEquals(403, assertThrows(BizException.class,
+                () -> annotationService.renameThread(2L, "thr_owner", renameReq)).getCode());
+        assertEquals(403, assertThrows(BizException.class,
+                () -> annotationService.deleteThread(2L, "thr_owner")).getCode());
+        verify(pythonAiClient, never()).renameThread(any(), any());
+        verify(pythonAiClient, never()).deleteThread(any());
+
+        // 本人重命名与删除均同步 Python 与 MySQL ACL
+        PaperDoc doc = new PaperDoc();
+        doc.setPaperId("paper-1");
+        doc.setParseStatus("READY");
+        UserPaperRel rel = new UserPaperRel();
+        rel.setUserId(1L);
+        rel.setPaperId("paper-1");
+        when(paperDocMapper.selectOne(any())).thenReturn(doc);
+        when(userPaperRelMapper.selectOne(any())).thenReturn(rel);
+
+        // listPaperThreads 返回该用户全部会话（含历史带 annotation_id 会话），并覆盖回显 acl.title
+        when(userAnnotationAclMapper.selectList(any())).thenReturn(Collections.singletonList(ownerAcl));
+        Map<String, Object> pyThr1 = new HashMap<>();
+        pyThr1.put("thread_id", "thr_owner");
+        pyThr1.put("annotation_id", "ann_legacy");
+        pyThr1.put("title", "原始旧标题");
+        Map<String, Object> pyThrOther = new HashMap<>();
+        pyThrOther.put("thread_id", "thr_other");
+        pyThrOther.put("title", "别人的会话");
+        Map<String, Object> pyList = new HashMap<>();
+        pyList.put("threads", Arrays.asList(pyThr1, pyThrOther));
+        when(pythonAiClient.getPaperThreads("paper-1")).thenReturn(pyList);
+
+        Map<String, Object> listRes = annotationService.listPaperThreads(1L, "paper-1");
+        List<Map<String, Object>> threads = (List<Map<String, Object>>) listRes.get("threads");
+        assertEquals(1, threads.size());
+        assertEquals("thr_owner", threads.get(0).get("thread_id"));
+        assertEquals("ann_legacy", threads.get(0).get("annotation_id"));
+        assertEquals("自定义对话标题", threads.get(0).get("title"));
+
+        Map<String, Object> pyRenamed = new HashMap<>();
+        pyRenamed.put("thread_id", "thr_owner");
+        pyRenamed.put("title", "重命名后的标题");
+        when(pythonAiClient.renameThread("thr_owner", "重命名后的标题")).thenReturn(pyRenamed);
+        Map<String, Object> renamed = annotationService.renameThread(1L, "thr_owner", renameReq);
+        assertEquals("重命名后的标题", renamed.get("title"));
+        verify(userAnnotationAclMapper).updateById(ownerAcl);
+
+        Map<String, Object> pyDeleted = new HashMap<>();
+        pyDeleted.put("deleted", true);
+        pyDeleted.put("thread_id", "thr_owner");
+        when(pythonAiClient.deleteThread("thr_owner")).thenReturn(pyDeleted);
+        Map<String, Object> deleted = annotationService.deleteThread(1L, "thr_owner");
+        assertEquals(true, deleted.get("deleted"));
+        verify(pythonAiClient).deleteThread("thr_owner");
+        verify(userAnnotationAclMapper).deleteById(77L);
     }
 }

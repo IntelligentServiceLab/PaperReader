@@ -42,6 +42,12 @@ public class UserAiConfig {
     /** 上下文窗口上限来源：user / api / registry / default。 */
     private String contextWindowSource;
 
+    /** 自定义上游请求头键值对 JSON（支持 {{session_id}} / {{request_id}} 模板变量）。 */
+    private String customHeadersJson;
+
+    /** 当前激活的多供应商档案 ID（指向 user_llm_profile.id）。 */
+    private Long activeLlmProfileId;
+
     private LocalDateTime lastVerifiedAt;
 
     private LocalDateTime createdAt;

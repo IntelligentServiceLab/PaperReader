@@ -2,6 +2,7 @@ package com.workbench.controller;
 
 import com.workbench.common.ApiResult;
 import com.workbench.config.SecurityUtils;
+import com.workbench.dto.QuickTranslateRequest;
 import com.workbench.dto.TranslateLangRequest;
 import com.workbench.dto.TranslatePagesRequest;
 import com.workbench.service.TranslationProxyService;
@@ -67,5 +68,13 @@ public class TranslationController {
             @RequestBody(required = false) TranslateLangRequest request) {
         return ApiResult.ok(translationProxyService.retryBlock(
                 SecurityUtils.currentUserId(), paperId, blockId, request));
+    }
+
+    @PostMapping("/{paperId}/quick-translate")
+    public ApiResult<Map<String, Object>> quickTranslate(
+            @PathVariable("paperId") String paperId,
+            @Valid @RequestBody QuickTranslateRequest request) {
+        return ApiResult.ok(translationProxyService.quickTranslate(
+                SecurityUtils.currentUserId(), paperId, request));
     }
 }

@@ -1,0 +1,257 @@
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  shortBadge: string;
+  badgeClass: string;
+  baseUrl: string;
+  defaultModel: string;
+  modelPlaceholder: string;
+  defaultHeaders?: Record<string, string>;
+  supportsQuota: boolean;
+}
+
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: 'aliyun-bailian',
+    label: '阿里云百炼',
+    shortBadge: '百',
+    badgeClass: 'bg-[#FFF7ED] border-[#FDBA74] text-[#C2410C]',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen3-vl-plus',
+    modelPlaceholder: '例如 qwen3-vl-plus / qwen-vl-max-latest',
+    supportsQuota: false,
+  },
+  {
+    id: 'commandcode',
+    label: 'Command Code',
+    shortBadge: 'CC',
+    badgeClass: 'bg-[#F0FDFA] border-[#99F6E4] text-[#0F766E]',
+    baseUrl: 'https://api.commandcode.ai/provider/v1',
+    defaultModel: 'claude-sonnet-4-5',
+    modelPlaceholder: '例如 claude-sonnet-4-5 / gpt-4o',
+    defaultHeaders: { 'CommandCode-Session-Id': '{{session_id}}' },
+    supportsQuota: true,
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    shortBadge: 'DS',
+    badgeClass: 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    modelPlaceholder: '例如 deepseek-chat / deepseek-reasoner',
+    supportsQuota: true,
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动',
+    shortBadge: 'SF',
+    badgeClass: 'bg-[#F5F3FF] border-[#DDD6FE] text-[#6D28D9]',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'Qwen/Qwen3-VL-32B-Instruct',
+    modelPlaceholder: '例如 Qwen/Qwen3-VL-32B-Instruct',
+    supportsQuota: true,
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    shortBadge: 'OA',
+    badgeClass: 'bg-[#F3F4F6] border-[#D1D5DB] text-[#374151]',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o',
+    modelPlaceholder: '例如 gpt-4o / gpt-4o-mini',
+    supportsQuota: false,
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    shortBadge: 'OR',
+    badgeClass: 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'openai/gpt-4o',
+    modelPlaceholder: '例如 openai/gpt-4o / google/gemini-2.5-flash',
+    defaultHeaders: { 'X-Title': 'PaperReader' },
+    supportsQuota: false,
+  },
+  {
+    id: 'custom',
+    label: '自定义',
+    shortBadge: 'CU',
+    badgeClass: 'bg-[#FAF9F6] border-[#E6E4DD] text-[#57534E]',
+    baseUrl: '',
+    defaultModel: '',
+    modelPlaceholder: '输入兼容 OpenAI 的视觉/多模态模型名称',
+    supportsQuota: false,
+  },
+] as const;
+
+export const LEGACY_PRESET_MODELS = new Set([
+  'qwen-vl-max',
+  'Qwen/Qwen2.5-VL-72B-Instruct',
+  'deepseek-flash',
+  'deepseek-v4-pro',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+]);
+
+export const MULTIMODAL_KEYWORDS = [
+  'vl',
+  'vision',
+  '4o',
+  'omni',
+  'qvq',
+  'gemini',
+  'glm-4v',
+  'gpt-5',
+  'claude-3',
+  'claude-sonnet-4',
+  'claude-opus-4',
+];
+
+export const THINKING_MODEL_KEYWORDS = ['thinking', 'reasoner', '-r1', 'qwq', 'qvq'];
+
+export const MAX_CUSTOM_HEADERS = 8;
+export const MAX_HEADER_KEY_LENGTH = 64;
+export const MAX_HEADER_VALUE_LENGTH = 256;
+const HEADER_KEY_REGEX = /^[A-Za-z0-9-]+$/;
+
+const FORBIDDEN_HEADER_EXACT = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'host',
+  'content-length',
+  'content-type',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'accept-encoding',
+  'x-real-ip',
+]);
+
+const FORBIDDEN_HEADER_PREFIXES = [
+  'x-forwarded-',
+  'x-user-llm-',
+  'x-user-mineru-',
+  'x-internal-',
+];
+
+export interface CustomHeaderRow {
+  id: string;
+  key: string;
+  value: string;
+}
+
+export function getPresetById(providerName?: string | null): ProviderPreset {
+  return (
+    PROVIDER_PRESETS.find((p) => p.id === providerName) ??
+    PROVIDER_PRESETS[PROVIDER_PRESETS.length - 1]
+  );
+}
+
+export function matchPresetId(providerName?: string | null, baseUrl?: string | null): string {
+  const byName = PROVIDER_PRESETS.find((p) => p.id === providerName);
+  if (byName) return byName.id;
+  if (baseUrl) {
+    const lower = baseUrl.trim().toLowerCase();
+    const byUrl = PROVIDER_PRESETS.find(
+      (p) => p.baseUrl && lower.startsWith(p.baseUrl.toLowerCase())
+    );
+    if (byUrl) return byUrl.id;
+  }
+  return providerName || baseUrl ? 'custom' : 'aliyun-bailian';
+}
+
+export function isMultimodalModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return MULTIMODAL_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+export function isThinkingModel(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return false;
+  return THINKING_MODEL_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
+export function isForbiddenHeaderKey(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  if (!lower) return true;
+  if (FORBIDDEN_HEADER_EXACT.has(lower)) return true;
+  return FORBIDDEN_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function isVisibleAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+export function validateCustomHeaderRows(rows: CustomHeaderRow[]): {
+  map: Record<string, string>;
+  rowErrors: Record<string, string>;
+  firstError: string | null;
+} {
+  const map: Record<string, string> = {};
+  const rowErrors: Record<string, string> = {};
+  const seenLower = new Set<string>();
+  let firstError: string | null = null;
+  let validCount = 0;
+
+  for (const row of rows) {
+    const k = row.key.trim();
+    const v = row.value.trim();
+    if (!k && !v) continue;
+
+    let msg: string | null = null;
+    if (!k) {
+      msg = '请填写请求头名称';
+    } else if (k.length > MAX_HEADER_KEY_LENGTH) {
+      msg = `名称长度不能超过 ${MAX_HEADER_KEY_LENGTH}`;
+    } else if (!HEADER_KEY_REGEX.test(k)) {
+      msg = '仅允许英文字母、数字和连字符(-)';
+    } else if (isForbiddenHeaderKey(k)) {
+      msg = `不允许覆盖受保护的系统请求头「${k}」`;
+    } else if (seenLower.has(k.toLowerCase())) {
+      msg = `请求头「${k}」重复（忽略大小写）`;
+    } else if (!v) {
+      msg = '请填写请求头值';
+    } else if (v.length > MAX_HEADER_VALUE_LENGTH) {
+      msg = `值长度不能超过 ${MAX_HEADER_VALUE_LENGTH}`;
+    } else if (!isVisibleAscii(v)) {
+      msg = '值仅允许可见 ASCII 字符且禁止换行/控制字符';
+    } else if (validCount >= MAX_CUSTOM_HEADERS) {
+      msg = `最多支持 ${MAX_CUSTOM_HEADERS} 条自定义请求头`;
+    }
+
+    if (msg) {
+      rowErrors[row.id] = msg;
+      if (!firstError) firstError = msg;
+    } else {
+      seenLower.add(k.toLowerCase());
+      map[k] = v;
+      validCount += 1;
+    }
+  }
+
+  return { map, rowErrors, firstError };
+}
+
+export function recordToHeaderRows(headers?: Record<string, string> | null): CustomHeaderRow[] {
+  if (!headers) return [];
+  return Object.entries(headers)
+    .filter(([k, v]) => k.trim() && v.trim())
+    .map(([key, value], idx) => ({
+      id: `hdr-init-${idx}-${key.trim().toLowerCase()}`,
+      key: key.trim(),
+      value: value.trim(),
+    }));
+}
+
+export function formatContextWindowLabel(tokens?: number | null): string | null {
+  if (!tokens || tokens <= 0) return null;
+  if (tokens % 1024 === 0) return `${tokens / 1024}k`;
+  return `${Math.round(tokens / 1000)}k`;
+}

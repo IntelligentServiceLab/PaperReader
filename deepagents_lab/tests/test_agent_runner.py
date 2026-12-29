@@ -267,6 +267,114 @@ class AgentRunnerTests(unittest.TestCase):
                 self.assertEqual(free_second["origin_anchor"]["region"]["pdf_page"], 2)
                 self.assertEqual(len(service.list_annotations()), 1)
 
+    def test_unified_new_thread_with_region_and_title_derivation(self) -> None:
+        """验证 B12：ask_new_thread 带选区不创建旧标签、region_meta 落盘，且自动标题剥离引用块前缀。"""
+        with TempDir(prefix="agent-runner-b12-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            db_path = root / "workbench.sqlite3"
+            planner, reflector, answerer, _ = _make_offline_callers()
+            sel_region = Region(pdf_page=1, bbox=(120, 280, 880, 560))
+            override_region = Region(pdf_page=2, bbox=(100, 120, 900, 650))
+
+            with AgentStore(db_path) as store:
+                service = PaperAgentService(
+                    doc,
+                    index,
+                    store,
+                    planner=planner,
+                    reflector=reflector,
+                    answerer=answerer,
+                    budget=RunBudget(max_steps=2, max_images=2, max_tool_calls=6),
+                )
+                first = service.ask_new_thread(
+                    "> 这段是引用的原文\n\n请总结这张结构图的核心模块",
+                    region=sel_region,
+                    selected_text="Fig. 1",
+                )
+                self.assertIsNone(first["annotation_id"])
+                self.assertEqual(first["origin_anchor"]["region"]["pdf_page"], 1)
+                self.assertEqual(service.list_annotations(), [])
+
+                thr_list = service.list_threads()
+                self.assertEqual(len(thr_list), 1)
+                self.assertEqual(thr_list[0]["title"], "请总结这张结构图的核心模块")
+
+                # 续聊带 override_region 也写入 region_meta
+                service.ask_in_thread(
+                    first["thread_id"],
+                    "对比第 2 页 Table 1 准确率",
+                    override_region=override_region,
+                    override_selected_text="Table 1",
+                )
+                msgs = store.get_thread_history(first["thread_id"])
+                user_msgs = [m for m in msgs if m["role"] == "user"]
+                self.assertEqual(user_msgs[0]["region_meta"]["pdf_page"], 1)
+                self.assertEqual(user_msgs[0]["region_meta"]["selected_text"], "Fig. 1")
+                self.assertEqual(user_msgs[1]["region_meta"]["pdf_page"], 2)
+                self.assertEqual(user_msgs[1]["region_meta"]["selected_text"], "Table 1")
+
+    def test_planner_thread_title_saved_on_turn1_only_and_rejects_generic(self) -> None:
+        """验证 planner 首轮顺手生成的语义标题落盘并透出；次轮追问与泛化占位词绝不覆盖既有标题。"""
+        with TempDir(prefix="agent-runner-title-") as tmp_dir:
+            root = Path(tmp_dir)
+            doc, index = _create_sample_paper(root / "paper")
+            db_path = root / "workbench.sqlite3"
+            planner_calls = {"n": 0}
+
+            def titled_planner(payload: dict[str, Any]) -> dict[str, Any]:
+                planner_calls["n"] += 1
+                if planner_calls["n"] == 1:
+                    return {
+                        "route": "paper_qa",
+                        "resolved_question": payload["question"],
+                        "sub_queries": ["dual-stream fusion network"],
+                        "thread_title": "「双流融合架构解析。」",
+                    }
+                if planner_calls["n"] == 2:
+                    return {
+                        "route": "paper_qa",
+                        "resolved_question": payload["question"],
+                        "sub_queries": ["Table 1 accuracy"],
+                        "thread_title": "不应该覆盖的次轮标题",
+                    }
+                return {
+                    "route": "paper_qa",
+                    "resolved_question": payload["question"],
+                    "sub_queries": ["dual-stream fusion network"],
+                    "thread_title": "第 2 页选区",
+                }
+
+            with AgentStore(db_path) as store:
+                service = PaperAgentService(
+                    doc,
+                    index,
+                    store,
+                    planner=titled_planner,
+                    reflector=lambda _p: {"sufficient": True},
+                    answerer=lambda _m: "回答完成。",
+                )
+                t1 = service.ask_new_thread(
+                    "解释一下这个",
+                    region=Region(pdf_page=1, bbox=(120, 280, 880, 560)),
+                )
+                self.assertEqual(t1["thread_title"], "双流融合架构解析")
+                self.assertEqual(service.list_threads()[0]["title"], "双流融合架构解析")
+
+                # 次轮追问不应覆盖既有标题
+                t2 = service.ask_in_thread(t1["thread_id"], "那准确率多少？")
+                self.assertEqual(t2["thread_title"], "")
+                self.assertEqual(service.list_threads()[0]["title"], "双流融合架构解析")
+
+                # 若 planner 返回泛化词（如「第 2 页选区」），必须被过滤，回退至干净规则标题
+                t3 = service.ask_new_thread(
+                    "帮我对比表 1 的消融结果",
+                    region=Region(pdf_page=2, bbox=(100, 120, 900, 650)),
+                )
+                self.assertEqual(t3["thread_title"], "")
+                thr_map = {t["thread_id"]: t["title"] for t in service.list_threads()}
+                self.assertEqual(thr_map[t3["thread_id"]], "帮我对比表 1 的消融结果")
+
 
 if __name__ == "__main__":
     unittest.main()

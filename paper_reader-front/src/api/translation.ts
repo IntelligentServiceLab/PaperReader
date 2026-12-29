@@ -1,6 +1,7 @@
 import type {
   BBox,
   PaperTranslationState,
+  QuickTranslateResponse,
   SourceRegion,
   TranslationBlock,
   TranslationBlockStatus,
@@ -445,4 +446,24 @@ export async function retryTranslationBlockApi(
   );
   const rawBlock = isRecord(res) && isRecord(res.block) ? res.block : res;
   return normalizeTranslationBlock(rawBlock);
+}
+
+/** 调用无状态轻量划词快译接口（不清空当前对话、不新建标签）。 */
+export async function quickTranslateApi(
+  paperId: string,
+  payload: { text: string; target_lang?: string; context_hint?: string },
+  signal?: AbortSignal
+): Promise<QuickTranslateResponse> {
+  return apiJson<QuickTranslateResponse>(
+    `/api/v1/papers/${encodeURIComponent(paperId)}/quick-translate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        text: payload.text,
+        target_lang: payload.target_lang ?? 'zh-CN',
+        ...(payload.context_hint ? { context_hint: payload.context_hint } : {}),
+      }),
+      signal,
+    }
+  );
 }

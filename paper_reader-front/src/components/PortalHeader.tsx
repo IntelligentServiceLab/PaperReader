@@ -148,18 +148,26 @@ export function PortalHeader({
           <button
             type="button"
             onClick={() => setAiSettingsOpen(true)}
-            title="配置个人 LLM API Key 与 MinerU Token"
+            title={
+              aiConfig?.llm_configured
+                ? `当前生效：${aiConfig.active_profile_name || aiConfig.model_name || '已配置'}（点击管理供应商与 MinerU Token）`
+                : '配置个人 LLM API Key 与 MinerU Token'
+            }
             aria-label="AI 配置"
-            className="ios-press relative h-8.5 w-8.5 xl:w-auto xl:px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="ios-press relative h-8.5 w-8.5 xl:w-auto xl:max-w-[180px] xl:px-2.5 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#F1EFEA] text-[12px] font-medium text-[#1F2328] whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <KeyRound className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
-            <span className="hidden xl:inline">AI 配置</span>
             <span
               aria-hidden="true"
-              className={`w-1.5 h-1.5 rounded-full absolute top-1.5 right-1.5 xl:static ${
+              className={`w-1.5 h-1.5 rounded-full absolute top-1.5 right-1.5 xl:static shrink-0 ${
                 aiConfig?.llm_configured ? 'bg-[#2E9E5B]' : 'bg-[#D97706]'
               }`}
             />
+            <span className="hidden xl:inline truncate">
+              {aiConfig?.llm_configured
+                ? aiConfig.active_profile_name || aiConfig.model_name || 'AI 已配置'
+                : 'AI 配置'}
+            </span>
           </button>
 
           <button

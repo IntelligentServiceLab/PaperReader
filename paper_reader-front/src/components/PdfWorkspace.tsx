@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { BookOpen, FileUp, X } from 'lucide-react';
+import { BookOpen, FileUp, MapPin, NotebookPen, Sparkles, X } from 'lucide-react';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio';
 import {
   DEFAULT_NEW_TEXTBOX_STYLE,
@@ -21,6 +21,10 @@ import {
 } from '../utils/highlights';
 import { HighlightEditPopover } from './HighlightEditPopover';
 import { PdfSearchBar } from './PdfSearchBar';
+import {
+  QuickTranslatePopover,
+  type QuickTranslateAnchor,
+} from './QuickTranslatePopover';
 import { TextSelectionPopover } from './TextSelectionPopover';
 import { PdfLoadingSkeleton } from './pdf-workspace/PdfLoadingSkeleton';
 import { PdfPageView } from './pdf-workspace/PdfPageView';
@@ -34,7 +38,7 @@ import { usePdfScrollTracking } from './pdf-workspace/usePdfScrollTracking';
 import { usePdfSearch } from './pdf-workspace/usePdfSearch';
 import { usePdfSelectionInteraction } from './pdf-workspace/usePdfSelectionInteraction';
 import type { PdfWorkspaceHandle, PdfWorkspaceProps } from './pdf-workspace/types';
-import type { BBox, CitationHighlight, TranslationBlock } from '../types/workbench';
+import type { BBox, CitationHighlight, PendingRegion, TranslationBlock } from '../types/workbench';
 
 type PendingScrollTarget =
   | { kind: 'page'; pdfPage: number; smooth: boolean }
@@ -60,13 +64,16 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     selectMode,
     textBoxMode,
     annotationVisibility,
-    annotations,
+    annotations = [],
+    noteTags = [],
     highlights,
     equationBBoxesByPage,
     textBBoxesByPage,
     visualBBoxesByPage,
     activeHighlightId = null,
-    activeAnnotationId,
+    activeAnnotationId = null,
+    activeNoteTagId = null,
+    bindingRegionNoteTag = null,
     pendingRegion,
     tocHighlight = null,
     activeHighlights,
@@ -87,8 +94,14 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onUserScrollIntent,
     onSaveProgress,
     onRegionSelected,
+    onCreateNoteFromRegion,
+    onClickNoteTag,
+    onCompleteBindRegion,
+    onCancelBindRegion,
     onAskTextSelection,
-    onTranslateTextSelection,
+    onBeforeQuickTranslate,
+    onPromoteQuickTranslate,
+    paperTitle,
     onCreateHighlight,
     onCreateTextBox,
     onUpdateHighlight,
@@ -108,6 +121,17 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const pagesLayerRef = useRef<HTMLDivElement | null>(null);
   const crossRegionCacheRef = useRef<Map<string, CitationHighlight[]>>(new Map());
   const devicePixelRatio = useDevicePixelRatio(260);
+  const [quickTranslate, setQuickTranslate] = useState<{
+    anchor: QuickTranslateAnchor;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [regionChoice, setRegionChoice] = useState<{
+    region: PendingRegion;
+    left: number;
+    top: number;
+    placeBelow: boolean;
+  } | null>(null);
   const [highlightStyle, setHighlightStyle] = useState<HighlightDisplayStyle>(() =>
     readStoredHighlightStyle()
   );
@@ -241,6 +265,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     onSaveProgress,
   });
 
+  const effectiveSelectMode = selectMode || Boolean(bindingRegionNoteTag);
+
   const {
     textSelection,
     setTextSelection,
@@ -267,7 +293,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     highlights,
     equationBBoxesByPage,
     textBBoxesByPage,
-    selectMode,
+    selectMode: effectiveSelectMode,
     textBoxMode,
     panActive: panMode,
     annotationVisibility,
@@ -340,8 +366,63 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     pendingScrollRef.current = null;
     crossRegionCacheRef.current.clear();
     resetInteraction();
+    setQuickTranslate(null);
+    setRegionChoice(null);
     setSearchMatches([]);
   }, [paperId, resetInteraction, setSearchMatches]);
+
+  useEffect(() => {
+    if (!regionChoice && !bindingRegionNoteTag) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && !hasOpenModal) {
+        if (regionChoice) {
+          setRegionChoice(null);
+        } else if (bindingRegionNoteTag) {
+          onCancelBindRegion?.();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [regionChoice, bindingRegionNoteTag, hasOpenModal, onCancelBindRegion]);
+
+  const handleRegionBoxCompleted = useCallback(
+    (region: PendingRegion) => {
+      if (bindingRegionNoteTag && onCompleteBindRegion) {
+        setRegionChoice(null);
+        onCompleteBindRegion(bindingRegionNoteTag.id, region);
+        return;
+      }
+      if (!onCreateNoteFromRegion) {
+        onRegionSelected(region);
+        return;
+      }
+      const rootEl = containerRef.current;
+      const pageEl = pageNodesRef.current.get(region.pdf_page);
+      if (!rootEl || !pageEl) {
+        setRegionChoice({
+          region,
+          left: (rootEl?.clientWidth ?? 640) / 2,
+          top: 120,
+          placeBelow: true,
+        });
+        return;
+      }
+      const rootRect = rootEl.getBoundingClientRect();
+      const pageRect = pageEl.getBoundingClientRect();
+      const centerX =
+        pageRect.left + ((region.bbox[0] + region.bbox[2]) / 2000) * pageRect.width - rootRect.left;
+      const boxTop = pageRect.top + (region.bbox[1] / 1000) * pageRect.height - rootRect.top;
+      const boxBottom = pageRect.top + (region.bbox[3] / 1000) * pageRect.height - rootRect.top;
+      const clampedLeft = Math.min(Math.max(130, centerX), Math.max(130, rootRect.width - 130));
+      const placeBelow = boxBottom < rootRect.height - 64 || boxTop < 56;
+      const top = placeBelow
+        ? Math.min(Math.max(56, rootRect.height - 56), Math.max(56, boxBottom))
+        : Math.min(Math.max(56, rootRect.height - 56), Math.max(56, boxTop));
+      setRegionChoice({ region, left: clampedLeft, top, placeBelow });
+    },
+    [bindingRegionNoteTag, onCompleteBindRegion, onCreateNoteFromRegion, onRegionSelected, pageNodesRef]
+  );
 
   useImperativeHandle(
     ref,
@@ -394,6 +475,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     if (textSelection) {
       setTextSelection(null);
     }
+    if (regionChoice) {
+      setRegionChoice(null);
+    }
     scheduleScrollTracking();
   };
 
@@ -407,6 +491,76 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
       ref={containerRef}
       className="relative flex-1 min-w-0 bg-[#F3F1EC] flex flex-col overflow-hidden"
     >
+      {/* One-shot Region Binding Mode Banner */}
+      {bindingRegionNoteTag && !loading && !error && (
+        <div className="ios-pill-enter absolute top-3 left-1/2 -translate-x-1/2 z-30 pl-3 pr-1.5 py-1.5 rounded-full bg-[#B45309]/95 text-white text-[12px] shadow-md flex items-center gap-2 backdrop-blur-xs max-w-[92%]">
+          <MapPin className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            正在为「{bindingRegionNoteTag.title}」绑定 PDF 区域 · 拖拽框选即可完成 · Esc 取消
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelBindRegion?.()}
+            aria-label="取消绑定区域"
+            className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Dual-action Floating Bar after Box Selection */}
+      {regionChoice && !bindingRegionNoteTag && (
+        <div
+          data-region-choice-popover
+          style={{
+            left: regionChoice.left,
+            top: regionChoice.top,
+            transform: regionChoice.placeBelow
+              ? 'translate(-50%, 8px)'
+              : 'translate(-50%, calc(-100% - 8px))',
+          }}
+          className="absolute z-30 select-none"
+        >
+          <div className="ios-popover-enter inline-flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-[#1C1917]/95 backdrop-blur-md text-white shadow-[0_10px_28px_rgba(0,0,0,0.28)] border border-white/15">
+            <button
+              type="button"
+              onClick={() => {
+                const region = regionChoice.region;
+                setRegionChoice(null);
+                onRegionSelected(region);
+              }}
+              className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#FBBF24]" />
+              <span>问 AI</span>
+            </button>
+            <div className="w-px h-4 bg-white/15" />
+            <button
+              type="button"
+              onClick={() => {
+                const region = regionChoice.region;
+                setRegionChoice(null);
+                onCreateNoteFromRegion?.(region);
+              }}
+              className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <NotebookPen className="w-3.5 h-3.5 text-[#34D399]" />
+              <span>建精读笔记</span>
+            </button>
+            <div className="w-px h-4 bg-white/15" />
+            <button
+              type="button"
+              onClick={() => setRegionChoice(null)}
+              aria-label="取消选区"
+              className="p-1 rounded-lg hover:bg-white/15 text-[#D6D3CD] hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Floating Citation Locator Pill */}
       {!panMode &&
         !selectMode &&
@@ -483,11 +637,41 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
             onAskTextSelection(region);
           }}
           onTranslate={() => {
-            const region = textSelection.region;
+            if (onBeforeQuickTranslate && !onBeforeQuickTranslate()) {
+              clearNativeSelection();
+              return;
+            }
+            const rect = containerRef.current?.getBoundingClientRect();
+            const anchor: QuickTranslateAnchor = {
+              region: textSelection.region,
+              left: textSelection.left,
+              top: textSelection.top,
+              placeBelow: textSelection.placeBelow,
+            };
             clearNativeSelection();
-            onTranslateTextSelection(region);
+            setQuickTranslate({
+              anchor,
+              width: rect?.width ?? 720,
+              height: rect?.height ?? 640,
+            });
           }}
           onCopied={clearNativeSelection}
+        />
+      )}
+
+      {/* Lightweight Quick Translate Popover */}
+      {quickTranslate && paperId && (
+        <QuickTranslatePopover
+          paperId={paperId}
+          paperTitle={paperTitle}
+          anchor={quickTranslate.anchor}
+          containerWidth={quickTranslate.width}
+          containerHeight={quickTranslate.height}
+          onClose={() => setQuickTranslate(null)}
+          onPromoteToChat={(region, translatedText) => {
+            setQuickTranslate(null);
+            onPromoteQuickTranslate?.(region, translatedText);
+          }}
         />
       )}
 
@@ -602,15 +786,18 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 isCurrentPage={pageNum === currentPage}
                 isVisible={visiblePages.has(pageNum)}
                 defaultBaseSize={defaultBaseSize}
-                selectMode={selectMode}
+                selectMode={effectiveSelectMode}
                 textBoxMode={textBoxMode}
                 annotationVisibility={annotationVisibility}
                 annotations={annotations}
+                noteTags={noteTags}
                 highlights={highlights}
                 highlightStyle={highlightStyle}
                 focusedHighlightId={focusedHighlightId}
                 activeAnnotationId={activeAnnotationId}
+                activeNoteTagId={activeNoteTagId}
                 pendingRegion={pendingRegion}
+                draftRegionChoice={regionChoice?.region ?? null}
                 visualBBoxes={visualBBoxesByPage?.[pageNum]}
                 textBBoxes={textBBoxesByPage?.[pageNum]}
                 tocHighlight={
@@ -631,7 +818,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 draftTextBox={draftTextBox}
                 getCachedTextContent={getCachedTextContent}
                 onPageMeasured={registerPageNode}
-                onRegionSelected={onRegionSelected}
+                onRegionSelected={handleRegionBoxCompleted}
+                onClickNoteTag={onClickNoteTag}
                 onDropDraftTextBox={(pNum, x0, y0, widthNorm = 240, minHeightNorm) => {
                   setSelectedTextBoxId(null);
                   setEditingTextBoxId(null);

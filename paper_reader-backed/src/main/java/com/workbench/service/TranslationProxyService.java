@@ -9,6 +9,7 @@ import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
 import com.workbench.config.AiProperties;
 import com.workbench.dto.DecryptedLlmConfig;
+import com.workbench.dto.QuickTranslateRequest;
 import com.workbench.dto.TranslateLangRequest;
 import com.workbench.dto.TranslatePagesRequest;
 import com.workbench.entity.AiUsageLedger;
@@ -159,6 +160,32 @@ public class TranslationProxyService {
                 paperId, blockId.trim(), normalizeLangRequest(request), llmConfig);
         CropUrlRewriter.rewriteTranslationInMap(resp);
         recordRetryBlockUsage(userId, paperId, blockId.trim(), resp);
+        return resp;
+    }
+
+    /**
+     * 无状态轻量划词快译代理：仅校验论文访问权限（兼容未解析的 LOCAL_ONLY 论文），
+     * 透传用户 BYOK 配置至 Python 无锁 `/api/translate/quick`，并将用量记入 `ai_usage_ledger`。
+     */
+    public Map<String, Object> quickTranslate(Long userId,
+                                              String paperId,
+                                              QuickTranslateRequest request) {
+        if (request == null || !StringUtils.hasText(request.getText())) {
+            throw BizException.badRequest("待翻译文本不能为空");
+        }
+        resolveAccessiblePaperDoc(userId, paperId);
+        DecryptedLlmConfig llmConfig = userAiConfigService.requireDecryptedLlmConfig(userId);
+
+        QuickTranslateRequest normalized = new QuickTranslateRequest();
+        normalized.setText(request.getText().trim());
+        normalized.setTargetLang(normalizeLang(request.getTargetLang()));
+        if (StringUtils.hasText(request.getContextHint())) {
+            String hint = request.getContextHint().trim();
+            normalized.setContextHint(hint.length() > 300 ? hint.substring(0, 300) : hint);
+        }
+
+        Map<String, Object> resp = pythonAiClient.quickTranslate(normalized, llmConfig);
+        recordQuickTranslateUsage(userId, paperId, resp);
         return resp;
     }
 
@@ -391,6 +418,45 @@ public class TranslationProxyService {
             aiUsageLedgerMapper.insert(ledger);
         } catch (Exception ex) {
             log.warn("Failed to persist translation retry_block usage: {}", ex.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void recordQuickTranslateUsage(Long userId, String paperId, Map<String, Object> resp) {
+        if (aiUsageLedgerMapper == null || userId == null || resp == null) {
+            return;
+        }
+        Object usageObj = resp.get("usage");
+        if (!(usageObj instanceof Map)) {
+            return;
+        }
+        try {
+            Map<String, Object> usage = (Map<String, Object>) usageObj;
+            int promptTokens = toSafeInt(usage.get("prompt_tokens"));
+            int completionTokens = toSafeInt(usage.get("completion_tokens"));
+            int totalTokens = toSafeInt(usage.get("total_tokens"));
+            if (totalTokens <= 0 && promptTokens <= 0 && completionTokens <= 0) {
+                return;
+            }
+            AiUsageLedger ledger = new AiUsageLedger();
+            ledger.setUserId(userId);
+            ledger.setPaperId(paperId);
+            ledger.setThreadId("quick_translate");
+            ledger.setRunId(buildShortRunId("qtr", paperId));
+            ledger.setRoute("quick_translate");
+            ledger.setStopReason("completed");
+            ledger.setDurationMs(toSafeInt(usage.get("duration_ms")));
+            ledger.setLlmCalls(Math.max(1, toSafeInt(usage.get("llm_calls"))));
+            ledger.setPromptTokens(promptTokens);
+            ledger.setCompletionTokens(completionTokens);
+            ledger.setTotalTokens(totalTokens > 0 ? totalTokens : promptTokens + completionTokens);
+            ledger.setCachedTokens(toSafeInt(usage.get("cached_tokens")));
+            ledger.setSentImageCount(0);
+            ledger.setStatus("completed");
+            ledger.setCreatedAt(LocalDateTime.now());
+            aiUsageLedgerMapper.insert(ledger);
+        } catch (Exception ex) {
+            log.warn("Failed to persist quick_translate usage: {}", ex.getMessage());
         }
     }
 

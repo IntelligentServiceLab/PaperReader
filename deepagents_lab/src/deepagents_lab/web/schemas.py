@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -36,12 +38,38 @@ class AskRequest(BaseModel):
     region_crops: RegionCropsPayload | None = None
     selected_text: str = ""
     note: str = ""
+    # 默认 True 保向后兼容；新统一对话前端显式传 False，使选区提问直接走统一 Thread 而不钉永久标签。
+    pin_annotation: bool = True
     annotation_id: str | None = None
     thread_id: str | None = None
     max_steps: int | None = Field(default=None, ge=1, le=20)
     max_images: int | None = Field(default=None, ge=0, le=20)
     max_parents: int | None = Field(default=None, ge=0, le=20)
     max_tool_calls: int | None = Field(default=None, ge=1, le=50)
+
+
+class UpdateThreadRequest(BaseModel):
+    """会话重命名请求体。"""
+
+    title: str = Field(min_length=1, max_length=120)
+
+
+class QuickTranslateRequest(BaseModel):
+    """无状态轻量划词快译请求体。"""
+
+    text: str = Field(min_length=1, max_length=4000)
+    target_lang: str = Field(default="zh-CN", max_length=32)
+    context_hint: str = Field(default="", max_length=300)
+
+
+class OrganizeNoteRequest(BaseModel):
+    """无状态精读笔记 AI 梳理整理预览请求体。"""
+
+    existing_note: str = Field(default="", max_length=50000)
+    incoming_content: str = Field(min_length=1, max_length=30000)
+    question_context: str = Field(default="", max_length=2000)
+    mode: Literal["merge_dedup", "bullet_summary", "preserve_math"] = "merge_dedup"
+    custom_instruction: str = Field(default="", max_length=300)
 
 
 class InterruptRequest(BaseModel):

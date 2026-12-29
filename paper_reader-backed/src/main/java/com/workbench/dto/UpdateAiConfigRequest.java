@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import lombok.Data;
 
 import javax.validation.constraints.Size;
+import java.util.Map;
 
 /**
  * 更新个人 AI 模型与 MinerU 密钥配置请求。
@@ -42,6 +43,9 @@ public class UpdateAiConfigRequest {
 
     @JsonAlias("clear_context_window")
     private Boolean clearContextWindow;
+
+    @JsonAlias("custom_headers")
+    private Map<String, String> customHeaders;
 
     @JsonAlias("active_paper_id")
     @Size(max = 128, message = "activePaperId 长度不能超过 128")

@@ -48,7 +48,10 @@ _PLANNER_SYSTEM_PROMPT = (
     "列入对应的 object_id 以便按需看图。\n"
     "- need_parent_ids: 字符串数组（可空），仅允许填入形如 paper:parent:N 的父块 ID，切勿填入块 ID（如 p6-b114），未知时留空 []。\n"
     "- calculations: 字符串数组（可空），需要用确定性计算器复算的纯算术表达式。\n"
-    "- clarify_message: 字符串（仅 route 为 clarify 时填写），给用户的简短澄清问题。"
+    "- clarify_message: 字符串（仅 route 为 clarify 时填写），给用户的简短澄清问题。\n"
+    "- thread_title: 字符串（仅当 history 为空即首轮对话时填写，否则留空 \"\"），用 6~14 个字凝练概括本次提问的核心学术主题"
+    "（如 \"双流融合架构解析\"、\"Table 1 准确率对比\"、\"损失函数正则项作用\"）；"
+    "严禁包含引号、句号或问号，严禁输出 \"第 X 页选区\" 或无意义泛化词（如 \"解释这段\"）。"
 )
 
 _REFLECTOR_SYSTEM_PROMPT = (

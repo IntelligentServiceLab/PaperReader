@@ -2,10 +2,13 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type {
   AnnotationItem,
   BBox,
+  CreateNoteTagPayload,
   HighlightColor,
+  NoteTagItem,
   PdfHighlightItem,
   ThreadItem,
   TocItem,
+  UpdateNoteTagPayload,
   ViewportAnchor,
 } from '../../types/workbench';
 import type { ExportNotesOptions } from '../../utils/exportNotes';
@@ -16,13 +19,13 @@ export type AnnotationFilter =
   | 'all'
   | 'commented'
   | 'highlight_only'
-  | 'ai'
+  | 'note_tag'
   | 'textbox'
   | HighlightColor;
 
 export type MergedNoteItem =
   | { kind: 'highlight'; page: number; item: PdfHighlightItem }
-  | { kind: 'annotation'; page: number; item: AnnotationItem };
+  | { kind: 'note_tag'; page: number; item: NoteTagItem };
 
 export interface LeftSidebarProps {
   collapsed: boolean;
@@ -35,10 +38,12 @@ export interface LeftSidebarProps {
   toc: TocItem[];
   viewportAnchor?: ViewportAnchor | null;
   scrollIntentVersion?: number;
-  annotations: AnnotationItem[];
+  annotations?: AnnotationItem[];
+  noteTags: NoteTagItem[];
   highlights: PdfHighlightItem[];
   threads: ThreadItem[];
-  activeAnnotationId: string | null;
+  activeAnnotationId?: string | null;
+  activeNoteTagId: number | null;
   activeHighlightId?: number | null;
   activeThreadId: string | null;
   busy: boolean;
@@ -46,12 +51,11 @@ export interface LeftSidebarProps {
   onJumpToPage: (pdfPage: number) => void;
   onJumpToTocItem: (item: TocItem) => void;
   onJumpToHighlightRect: (pdfPage: number, bbox: BBox, highlightId: number) => void;
-  onOpenAnnotation: (annotationId: string) => void;
-  onUpdateAnnotation: (
-    annotationId: string,
-    patch: { title?: string; note?: string }
-  ) => Promise<void>;
-  onDeleteAnnotation: (annotationId: string) => void;
+  onJumpToNoteTag: (noteTag: NoteTagItem) => void;
+  onCreateNoteTag: (payload: CreateNoteTagPayload) => Promise<NoteTagItem>;
+  onUpdateNoteTag: (id: number, payload: UpdateNoteTagPayload) => Promise<NoteTagItem>;
+  onDeleteNoteTag: (id: number) => Promise<void>;
+  onStartBindRegion: (noteTagId: number) => void;
   onUpdateHighlightContent: (
     id: number,
     patch: { selected_text?: string; comment?: string }
@@ -59,5 +63,8 @@ export interface LeftSidebarProps {
   onChangeHighlightColor: (id: number, color: HighlightColor) => Promise<void>;
   onDeleteHighlight: (id: number) => Promise<void>;
   onOpenThread: (threadId: string) => void;
+  onNewThread: () => void;
+  onRenameThread: (threadId: string, title: string) => Promise<void>;
+  onDeleteThread: (threadId: string) => Promise<void>;
   onExportNotes: (options: ExportNotesOptions) => void;
 }

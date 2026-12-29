@@ -1,14 +1,15 @@
-import { useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { ArrowUpRight, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
-  AnnotationItem,
   BBox,
   HighlightColor,
+  NoteTagItem,
   PdfHighlightItem,
+  ThreadItem,
 } from '../../types/workbench';
 import {
-  isCommentedAnnotation,
   isCommentedHighlight,
+  isGlobalNoteTag,
   isPlainHighlight,
   isTextBoxHighlight,
 } from '../../utils/exportNotes';
@@ -19,31 +20,29 @@ import {
   TEXTBOX_COLORS,
 } from '../../utils/highlights';
 import { MarkdownContent } from '../MarkdownContent';
-import {
-  NoteEditorModal,
-  type NoteEditorSavePayload,
-  type NoteEditorTarget,
-} from './NoteEditorModal';
+import type { NoteEditorSavePayload, NoteEditorTarget } from './NoteEditorModal';
 import type { AnnotationFilter, MergedNoteItem } from './types';
 
 interface AnnotationsPanelProps {
-  annotations: AnnotationItem[];
+  noteTags: NoteTagItem[];
   highlights: PdfHighlightItem[];
+  threads: ThreadItem[];
   totalNotesCount: number;
   plainHighlightsCount: number;
-  activeAnnotationId: string | null;
+  activeNoteTagId: number | null;
   activeHighlightId?: number | null;
   busy: boolean;
   annFilter: AnnotationFilter;
   onAnnFilterChange: (next: AnnotationFilter) => void;
   filterText: string;
   onJumpToHighlightRect: (pdfPage: number, bbox: BBox, highlightId: number) => void;
-  onOpenAnnotation: (annotationId: string) => void;
-  onUpdateAnnotation: (
-    annotationId: string,
-    patch: { title?: string; note?: string }
-  ) => Promise<void>;
-  onDeleteAnnotation: (annotationId: string) => void;
+  onJumpToNoteTag: (noteTag: NoteTagItem) => void;
+  onOpenEditor: (target: NoteEditorTarget, onSave: (t: NoteEditorTarget, p: NoteEditorSavePayload) => Promise<void>) => void;
+  onCreateGlobalNote: () => void;
+  onUpdateNoteTag: (id: number, patch: { title?: string; content_md?: string; clear_region?: boolean }) => Promise<unknown>;
+  onDeleteNoteTag: (id: number) => Promise<void>;
+  onStartBindRegion: (noteTagId: number) => void;
+  onOpenSourceThread: (threadId: string) => void;
   onUpdateHighlightContent: (
     id: number,
     patch: { selected_text?: string; comment?: string }
@@ -53,36 +52,51 @@ interface AnnotationsPanelProps {
 }
 
 export function AnnotationsPanel({
-  annotations,
+  noteTags,
   highlights,
+  threads,
   totalNotesCount,
   plainHighlightsCount,
-  activeAnnotationId,
+  activeNoteTagId,
   activeHighlightId = null,
   busy,
   annFilter,
   onAnnFilterChange,
   filterText,
   onJumpToHighlightRect,
-  onOpenAnnotation,
-  onUpdateAnnotation,
-  onDeleteAnnotation,
+  onJumpToNoteTag,
+  onOpenEditor,
+  onCreateGlobalNote,
+  onUpdateNoteTag,
+  onDeleteNoteTag,
+  onStartBindRegion,
+  onOpenSourceThread,
   onUpdateHighlightContent,
   onChangeHighlightColor,
   onDeleteHighlight,
 }: AnnotationsPanelProps) {
-  // Confirm delete states
-  const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(null);
+  const [confirmDeleteTagId, setConfirmDeleteTagId] = useState<number | null>(null);
   const [confirmDeleteHlId, setConfirmDeleteHlId] = useState<number | null>(null);
+  const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
-  // Unified Markdown modal editor state
-  const [editingTarget, setEditingTarget] = useState<NoteEditorTarget | null>(null);
+  const existingThreadIds = useMemo(
+    () => new Set(threads.map((t) => t.thread_id)),
+    [threads]
+  );
+
+  useEffect(() => {
+    if (activeNoteTagId == null) return;
+    const el = cardRefs.current.get(activeNoteTagId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeNoteTagId]);
 
   const mergedFilteredNotes = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     const list: MergedNoteItem[] = [];
 
-    if (annFilter !== 'ai') {
+    if (annFilter !== 'note_tag') {
       for (const hl of highlights) {
         if (annFilter === 'commented' && !isCommentedHighlight(hl)) continue;
         if (annFilter === 'highlight_only' && !isPlainHighlight(hl)) continue;
@@ -106,86 +120,88 @@ export function AnnotationsPanel({
       }
     }
 
-    if (annFilter === 'all' || annFilter === 'ai' || annFilter === 'commented') {
-      for (const ann of annotations) {
-        if (annFilter === 'commented' && !isCommentedAnnotation(ann)) continue;
+    if (annFilter === 'all' || annFilter === 'note_tag' || annFilter === 'commented') {
+      for (const tag of noteTags) {
         if (q) {
-          const textMatch = (ann.selected_text ?? '').toLowerCase().includes(q);
-          const noteMatch = (ann.note ?? '').toLowerCase().includes(q);
-          const titleMatch = (ann.title ?? '').toLowerCase().includes(q);
-          const pageMatch = `p.${ann.pdf_page} 第${ann.pdf_page}页`.toLowerCase().includes(q);
+          const textMatch = (tag.selected_text ?? '').toLowerCase().includes(q);
+          const noteMatch = (tag.content_md ?? '').toLowerCase().includes(q);
+          const titleMatch = (tag.title ?? '').toLowerCase().includes(q);
+          const pageMatch = tag.pdf_page
+            ? `p.${tag.pdf_page} 第${tag.pdf_page}页`.toLowerCase().includes(q)
+            : '全篇主题'.includes(q);
           if (!textMatch && !noteMatch && !titleMatch && !pageMatch) continue;
         }
-        list.push({ kind: 'annotation', page: Number(ann.pdf_page) || 1, item: ann });
+        // 全篇主题精读笔记使用 page = 0 置顶显示
+        list.push({
+          kind: 'note_tag',
+          page: isGlobalNoteTag(tag) ? 0 : Number(tag.pdf_page) || 1,
+          item: tag,
+        });
       }
     }
 
     list.sort((a, b) => a.page - b.page);
     return list;
-  }, [highlights, annotations, annFilter, filterText]);
+  }, [highlights, noteTags, annFilter, filterText]);
 
-  const startEditingNote = (ann: AnnotationItem) => {
-    setConfirmDeleteAnnId(null);
-    const displayTitle = (
-      ann.title?.trim() ||
-      ann.selected_text?.trim() ||
-      `选区 [${ann.bbox.map((v) => Math.round(v)).join(', ')}]`
+  const startEditingNoteTag = (tag: NoteTagItem) => {
+    setConfirmDeleteTagId(null);
+    const hasRegion = !isGlobalNoteTag(tag);
+    onOpenEditor(
+      {
+        kind: 'note_tag',
+        id: tag.id,
+        page: hasRegion ? tag.pdf_page : null,
+        modalTitle: '编辑精读笔记',
+        badgeText: '精读笔记',
+        metaText: `#${tag.id}`,
+        allowClearRegion: hasRegion,
+        initialTitle: tag.title,
+        titlePlaceholder: '输入精读笔记标题…',
+        titleRequired: true,
+        titleMaxLength: 255,
+        initialValue: tag.content_md ?? '',
+        placeholder: '在此记录你的精读总结、推导或疑问（支持 Markdown 与 $LaTeX$ 公式）…',
+      },
+      async (target, payload) => {
+        const patch: { title?: string; content_md?: string; clear_region?: boolean } = {};
+        if (payload.titleChanged) patch.title = payload.title;
+        if (payload.noteChanged) patch.content_md = payload.note;
+        if (payload.clearRegion) patch.clear_region = true;
+        if (Object.keys(patch).length === 0) return;
+        await onUpdateNoteTag(Number(target.id), patch);
+      }
     );
-    setEditingTarget({
-      kind: 'annotation',
-      id: ann.annotation_id,
-      page: Number(ann.pdf_page) || 1,
-      modalTitle: '编辑 AI 标签笔记',
-      badgeText: 'AI 标签',
-      metaText: `#${ann.annotation_id.slice(-6)}`,
-      initialTitle: displayTitle,
-      titlePlaceholder: '输入标题（留空可恢复默认选区文本）',
-      titleRequired: false,
-      titleMaxLength: 255,
-      initialValue: ann.note ?? '',
-      placeholder: '在此记录你的理解、推导或疑问（支持 Markdown 与 $LaTeX$ 公式）…',
-    });
   };
 
   const startEditingHl = (hl: PdfHighlightItem) => {
     setConfirmDeleteHlId(null);
     const meta = getHighlightColorMeta(hl.color);
-    setEditingTarget({
-      kind: 'highlight',
-      id: hl.id,
-      page: Number(hl.pdf_page) || 1,
-      modalTitle: '编辑高亮批注笔记',
-      badgeText: meta.label,
-      badgeBg: meta.fillLight,
-      badgeColor: '#1C1917',
-      initialTitle: (hl.selected_text ?? '').trim(),
-      titlePlaceholder: '输入高亮标题…',
-      titleRequired: true,
-      initialValue: hl.comment ?? '',
-      placeholder: '在此记录高亮批注笔记（支持 Markdown 与 $LaTeX$ 公式）…',
-    });
+    onOpenEditor(
+      {
+        kind: 'highlight',
+        id: hl.id,
+        page: Number(hl.pdf_page) || 1,
+        modalTitle: '编辑高亮批注笔记',
+        badgeText: meta.label,
+        badgeBg: meta.fillLight,
+        badgeColor: '#1C1917',
+        initialTitle: (hl.selected_text ?? '').trim(),
+        titlePlaceholder: '输入高亮标题…',
+        titleRequired: true,
+        initialValue: hl.comment ?? '',
+        placeholder: '在此记录高亮批注笔记（支持 Markdown 与 $LaTeX$ 公式）…',
+      },
+      async (target, payload) => {
+        const patch: { selected_text?: string; comment?: string } = {};
+        if (payload.titleChanged) patch.selected_text = payload.title;
+        if (payload.noteChanged) patch.comment = payload.note.trim();
+        if (Object.keys(patch).length === 0) return;
+        await onUpdateHighlightContent(Number(target.id), patch);
+      }
+    );
   };
 
-  const handleSaveEditor = async (
-    target: NoteEditorTarget,
-    payload: NoteEditorSavePayload
-  ) => {
-    if (target.kind === 'annotation') {
-      const patch: { title?: string; note?: string } = {};
-      if (payload.titleChanged) patch.title = payload.title;
-      if (payload.noteChanged) patch.note = payload.note;
-      if (Object.keys(patch).length === 0) return;
-      await onUpdateAnnotation(String(target.id), patch);
-    } else {
-      const patch: { selected_text?: string; comment?: string } = {};
-      if (payload.titleChanged) patch.selected_text = payload.title;
-      if (payload.noteChanged) patch.comment = payload.note.trim();
-      if (Object.keys(patch).length === 0) return;
-      await onUpdateHighlightContent(Number(target.id), patch);
-    }
-  };
-
-  // 点击备注摘要内的超链接时阻止冒泡，避免误触发卡片跳页定位
   const handleNoteMarkdownClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.target instanceof HTMLElement && e.target.closest('a')) {
       e.stopPropagation();
@@ -194,29 +210,34 @@ export function AnnotationsPanel({
 
   if (totalNotesCount === 0) {
     return (
-      <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center text-[12px] text-[#8C959F] leading-relaxed">
-        暂无高亮与标签
-        <br />
-        划词选择高亮颜色或开启「框选提问」即可创建
+      <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-3">
+        <div className="text-[12px] text-[#8C959F] leading-relaxed">
+          暂无高亮与精读笔记
+          <br />
+          划词高亮、框选「建精读笔记」或点击下方新建全篇主题笔记
+        </div>
+        <button
+          type="button"
+          onClick={onCreateGlobalNote}
+          className="ios-press h-7.5 px-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>新建主题笔记</span>
+        </button>
       </div>
     );
   }
 
   if (mergedFilteredNotes.length === 0) {
-    // 防空态误导护栏：默认「批注」下无手写批注但存在纯高亮或 AI 标签时，给出明确数量与一键切换按钮
     if (annFilter === 'commented' && !filterText.trim() && totalNotesCount > 0) {
-      const otherParts: string[] = [];
-      if (plainHighlightsCount > 0) otherParts.push(`${plainHighlightsCount} 条纯高亮`);
-      if (annotations.length > 0) otherParts.push(`${annotations.length} 个 AI 标签`);
-
       return (
         <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2.5">
           <div className="text-[12px] text-[#57606A] leading-relaxed">
-            当前无手写批注
-            {otherParts.length > 0 && (
+            当前无批注或精读笔记
+            {plainHighlightsCount > 0 && (
               <>
                 <br />
-                另有 {otherParts.join('、')}
+                另有 {plainHighlightsCount} 条纯高亮
               </>
             )}
           </div>
@@ -232,10 +253,10 @@ export function AnnotationsPanel({
             )}
             <button
               type="button"
-              onClick={() => onAnnFilterChange('all')}
+              onClick={onCreateGlobalNote}
               className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
             >
-              查看全部
+              + 新建主题笔记
             </button>
           </div>
         </div>
@@ -245,15 +266,24 @@ export function AnnotationsPanel({
     return (
       <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2">
         <div className="text-[12px] text-[#8C959F]">未找到匹配的笔记内容</div>
-        {annFilter !== 'all' && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {annFilter !== 'all' && (
+            <button
+              type="button"
+              onClick={() => onAnnFilterChange('all')}
+              className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+            >
+              查看全部
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => onAnnFilterChange('all')}
-            className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+            onClick={onCreateGlobalNote}
+            className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
           >
-            查看全部
+            + 新建主题笔记
           </button>
-        )}
+        </div>
       </div>
     );
   }
@@ -417,28 +447,29 @@ export function AnnotationsPanel({
           );
         }
 
-        // AI Annotation card
-        const ann = entry.item;
-        const isActive = ann.annotation_id === activeAnnotationId;
-        const isConfirming = confirmDeleteAnnId === ann.annotation_id;
-        const summary = (
-          ann.title?.trim() ||
-          ann.selected_text?.trim() ||
-          `选区 [${ann.bbox.map((v) => Math.round(v)).join(', ')}]`
+        // MySQL 原生精读笔记卡片
+        const tag = entry.item;
+        const isActive = tag.id === activeNoteTagId;
+        const isConfirming = confirmDeleteTagId === tag.id;
+        const isGlobal = isGlobalNoteTag(tag);
+        const liveSourceRef = (tag.source_refs ?? []).find(
+          (ref) => ref?.thread_id && existingThreadIds.has(ref.thread_id)
         );
 
         return (
           <div
-            key={ann.annotation_id}
+            key={`nt-${tag.id}`}
+            ref={(node) => {
+              if (node) cardRefs.current.set(tag.id, node);
+              else cardRefs.current.delete(tag.id);
+            }}
             role="button"
             tabIndex={0}
-            onClick={() => {
-              onOpenAnnotation(ann.annotation_id);
-            }}
+            onClick={() => onJumpToNoteTag(tag)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onOpenAnnotation(ann.annotation_id);
+                onJumpToNoteTag(tag);
               }
             }}
             className={`group relative pl-3 pr-2.5 py-2.5 rounded-xl border transition-all cursor-pointer overflow-hidden ${
@@ -449,31 +480,36 @@ export function AnnotationsPanel({
           >
             <span
               className={`absolute left-0 top-0 bottom-0 w-[3.5px] ${
-                isActive ? 'bg-[#D97706]' : 'bg-[#F59E0B]/45'
+                isActive ? 'bg-[#D97706]' : isGlobal ? 'bg-[#1C1917]/35' : 'bg-[#F59E0B]/55'
               }`}
             />
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <div className="flex items-center gap-1.5">
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums">
-                  P.{ann.pdf_page}
+            <div className="flex items-center justify-between gap-1.5 mb-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {isGlobal ? (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] text-[#57606A] text-[10px] font-medium shrink-0">
+                    全篇主题
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums shrink-0">
+                    P.{tag.pdf_page}
+                  </span>
+                )}
+                <span className="text-[10.5px] text-[#B45309] font-medium shrink-0">
+                  精读笔记
                 </span>
-                <span className="text-[10.5px] text-[#B45309] font-medium">AI 标签</span>
               </div>
               <div
-                className="flex items-center gap-0.5"
+                className="flex items-center gap-0.5 shrink-0"
                 onClick={(e) => e.stopPropagation()}
               >
-                <span className="text-[10.5px] font-mono text-[#8C959F] mr-1">
-                  #{ann.annotation_id.slice(-6)}
-                </span>
                 {isConfirming ? (
-                  <div className="inline-flex items-center gap-1 ml-1">
+                  <div className="inline-flex items-center gap-1">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        setConfirmDeleteAnnId(null);
-                        onDeleteAnnotation(ann.annotation_id);
+                        setConfirmDeleteTagId(null);
+                        void onDeleteNoteTag(tag.id);
                       }}
                       className="px-1.5 py-0.5 rounded bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[10.5px] font-medium cursor-pointer disabled:opacity-50"
                     >
@@ -481,7 +517,7 @@ export function AnnotationsPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteAnnId(null)}
+                      onClick={() => setConfirmDeleteTagId(null)}
                       className="px-1.5 py-0.5 rounded bg-[#F1EFEA] hover:bg-[#E5E7EB] text-[#57606A] text-[10.5px] cursor-pointer"
                     >
                       取消
@@ -491,19 +527,25 @@ export function AnnotationsPanel({
                   <>
                     <button
                       type="button"
-                      disabled={busy}
-                      title="编辑笔记"
-                      onClick={() => startEditingNote(ann)}
-                      className="p-1 rounded text-[#8C959F] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#1F2328] hover:bg-[#F1EFEA] cursor-pointer disabled:opacity-30 transition-opacity"
+                      title={isGlobal ? '绑定 PDF 区域' : '重选 PDF 区域'}
+                      onClick={() => onStartBindRegion(tag.id)}
+                      className="p-1 rounded text-[#8C959F] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer transition-opacity"
+                    >
+                      <MapPin className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="编辑精读笔记"
+                      onClick={() => startEditingNoteTag(tag)}
+                      className="p-1 rounded text-[#8C959F] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#1F2328] hover:bg-[#F1EFEA] cursor-pointer transition-opacity"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
                     <button
                       type="button"
-                      disabled={busy}
-                      title="删除标签"
-                      onClick={() => setConfirmDeleteAnnId(ann.annotation_id)}
-                      className="p-1 rounded text-[#8C959F] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer disabled:opacity-30 transition-opacity"
+                      title="删除精读笔记（绝不删除原 AI 对话）"
+                      onClick={() => setConfirmDeleteTagId(tag.id)}
+                      className="p-1 rounded text-[#8C959F] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer transition-opacity"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -512,33 +554,42 @@ export function AnnotationsPanel({
               </div>
             </div>
 
-            <p className="text-[12.5px] text-[#1F2328] line-clamp-2 leading-snug">
-              {summary}
+            <p className="text-[12.5px] font-medium text-[#1F2328] line-clamp-2 leading-snug">
+              {tag.title}
             </p>
 
-            {ann.note?.trim() ? (
+            {tag.content_md?.trim() ? (
               <div
                 onClick={handleNoteMarkdownClick}
                 className="mt-1.5 px-2 py-1.5 rounded-lg bg-[#FAF9F6] border border-[#E6E4DD]"
               >
-                <div className="text-[10px] font-medium text-[#8C959F] mb-0.5">笔记</div>
                 <div className="note-card-md-box">
                   <MarkdownContent
-                    content={ann.note.trim()}
+                    content={tag.content_md.trim()}
                     className="markdown-note-compact"
                   />
                 </div>
               </div>
             ) : null}
+
+            {liveSourceRef?.thread_id && (
+              <div
+                className="mt-1.5 flex items-center justify-end"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenSourceThread(liveSourceRef.thread_id!)}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] text-[#78716C] hover:text-[#B45309] hover:bg-[#FFFBEB] cursor-pointer transition-colors"
+                >
+                  <ArrowUpRight className="w-3 h-3" />
+                  <span>回看原对话</span>
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
-
-      <NoteEditorModal
-        target={editingTarget}
-        onClose={() => setEditingTarget(null)}
-        onSave={handleSaveEditor}
-      />
     </>
   );
 }

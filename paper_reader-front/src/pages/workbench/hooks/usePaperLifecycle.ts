@@ -1,7 +1,8 @@
 import { useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 import { listPapersApi, removePaperApi } from '../../../api/papers';
-import type { PaperItem, PaperStatusResponse } from '../../../types/workbench';
+import type { PaperItem, PaperStatusResponse, ThreadItem } from '../../../types/workbench';
+import { readLastThreadForPaper } from '../storage';
 
 interface UsePaperLifecycleOptions {
   navigate: NavigateFunction;
@@ -15,8 +16,9 @@ interface UsePaperLifecycleOptions {
   setActivePaperId: Dispatch<SetStateAction<string | null>>;
   setPaperIngestStatus: Dispatch<SetStateAction<PaperStatusResponse | null>>;
   setBannerError: Dispatch<SetStateAction<string | null>>;
-  loadPaperNotes: (paperId: string) => Promise<void>;
+  loadPaperNotes: (paperId: string) => Promise<ThreadItem[]>;
   resetPaperNotes: () => void;
+  restoreThread: (threadId: string, paperId: string) => Promise<void>;
   abortChatStream: () => void;
   resetConversation: () => void;
   resetReaderForPaper: () => void;
@@ -44,6 +46,7 @@ export function usePaperLifecycle({
   setBannerError,
   loadPaperNotes,
   resetPaperNotes,
+  restoreThread,
   abortChatStream,
   resetConversation,
   resetReaderForPaper,
@@ -72,13 +75,23 @@ export function usePaperLifecycle({
       }
 
       try {
-        await loadPaperNotes(paperId);
+        const loadedThreads = await loadPaperNotes(paperId);
+        // 切回论文后若本地记忆的上次会话仍存在，则自动恢复加载（不强行展开折叠中的右栏）。
+        const savedThreadId = readLastThreadForPaper(paperId);
+        if (
+          savedThreadId &&
+          activePaperIdRef.current === paperId &&
+          loadedThreads.some((t) => t.thread_id === savedThreadId)
+        ) {
+          await restoreThread(savedThreadId, paperId);
+        }
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : '加载论文元数据失败');
       }
     },
     [
       navigate,
+      activePaperIdRef,
       abortChatStream,
       abortTranslationStreams,
       setBannerError,
@@ -89,6 +102,7 @@ export function usePaperLifecycle({
       resetReaderForPaper,
       resetTranslationForPaper,
       loadPaperNotes,
+      restoreThread,
     ]
   );
 

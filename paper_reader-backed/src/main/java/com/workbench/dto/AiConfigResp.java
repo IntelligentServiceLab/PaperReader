@@ -7,6 +7,8 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 个人 AI 模型与 MinerU 密钥配置响应（绝不返回明文密钥）。
@@ -52,6 +54,18 @@ public class AiConfigResp {
 
     @JsonProperty("context_window_source")
     private String contextWindowSource;
+
+    @JsonProperty("custom_headers")
+    private Map<String, String> customHeaders;
+
+    @JsonProperty("active_profile_id")
+    private Long activeProfileId;
+
+    @JsonProperty("active_profile_name")
+    private String activeProfileName;
+
+    @JsonProperty("profiles")
+    private List<LlmProfileResp> profiles;
 
     @JsonProperty("last_verified_at")
     private LocalDateTime lastVerifiedAt;

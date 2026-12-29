@@ -10,7 +10,8 @@ import type { PdfWorkspaceHandle } from '../components/PdfWorkspace';
 import { RightChatPanel } from '../components/RightChatPanel';
 import { TopToolbar } from '../components/TopToolbar';
 import { useAuth } from '../context/AuthContext';
-import type { TocItem } from '../types/workbench';
+import type { NoteEditorSavePayload, NoteEditorTarget } from '../components/sidebar/NoteEditorModal';
+import type { PendingRegion, SaveToNoteDraft, TocItem } from '../types/workbench';
 import { ENABLE_PPT_STUDIO, MAX_ZOOM_SCALE, MIN_ZOOM_SCALE } from './workbench/constants';
 import { computeEffectiveSidebarWidths } from './workbench/helpers';
 import { usePaperConversation } from './workbench/hooks/usePaperConversation';
@@ -41,10 +42,32 @@ export function WorkbenchPage() {
     setScrollIntentVersion((v) => v + 1);
   }, []);
   const tocHighlightTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [saveToNoteDraft, setSaveToNoteDraft] = useState<SaveToNoteDraft | null>(null);
+  const [regionNoteDraft, setRegionNoteDraft] = useState<{
+    region: PendingRegion;
+    target: NoteEditorTarget;
+  } | null>(null);
+  const [toastNotice, setToastNotice] = useState<string | null>(null);
+
+  const showToastNotice = useCallback((message: string) => {
+    setToastNotice(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastNotice(null);
+    }, 3200);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (tocHighlightTimerRef.current !== null) {
         window.clearTimeout(tocHighlightTimerRef.current);
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
       }
     };
   }, []);
@@ -92,7 +115,6 @@ export function WorkbenchPage() {
     requireLlmKey: shell.requireLlmKey,
     updateRightCollapsed: layout.updateRightCollapsed,
     setBannerError: shell.setBannerError,
-    setPapers: library.setPapers,
     setAnnotations: notes.setAnnotations,
     setThreads: notes.setThreads,
     activeAnnotationId: notes.activeAnnotationId,
@@ -154,6 +176,13 @@ export function WorkbenchPage() {
     [jumpToTocItem, translationViewMode, setTocHighlight]
   );
 
+  const handleOpenThread = conversation.handleOpenThread;
+  const restoreThread = useCallback(
+    (threadId: string, paperId: string) =>
+      handleOpenThread(threadId, { silentExpand: true, paperIdOverride: paperId }),
+    [handleOpenThread]
+  );
+
   const lifecycle = usePaperLifecycle({
     navigate,
     routePaperId,
@@ -168,6 +197,7 @@ export function WorkbenchPage() {
     setBannerError: shell.setBannerError,
     loadPaperNotes: notes.loadPaperNotes,
     resetPaperNotes: notes.resetPaperNotes,
+    restoreThread,
     abortChatStream: conversation.abortChatStream,
     resetConversation: conversation.resetConversation,
     resetReaderForPaper: viewer.resetReaderForPaper,
@@ -231,13 +261,16 @@ export function WorkbenchPage() {
     handleZoomOut();
   }, [translationViewMode, handleTransFontZoomOut, handleZoomOut]);
 
+  const anyModalOpen =
+    shell.anyModalOpen || Boolean(saveToNoteDraft) || Boolean(regionNoteDraft);
+
   useWorkbenchShortcuts({
     activePaperId: library.activePaperId,
     translationViewMode: translation.translationViewMode,
     searchOpen: viewer.searchOpen,
     setSearchOpen: viewer.setSearchOpen,
     setSearchFocusTrigger: viewer.setSearchFocusTrigger,
-    anyModalOpen: shell.anyModalOpen,
+    anyModalOpen,
     updateLeftCollapsed: layout.updateLeftCollapsed,
     updateRightCollapsed: layout.updateRightCollapsed,
     focusChatInput: conversation.focusChatInput,
@@ -255,11 +288,92 @@ export function WorkbenchPage() {
     [setZoomMode, setScale]
   );
 
-  const handleDeleteAnnotation = async (annotationId: string) => {
-    if (conversation.busy) return;
-    const wasActive = await notes.deleteAnnotation(annotationId);
-    if (wasActive) conversation.resetConversation();
-  };
+  const handleCreateNoteFromRegion = useCallback((region: PendingRegion) => {
+    setRegionNoteDraft({
+      region,
+      target: {
+        kind: 'note_tag',
+        id: `new-region-${region.pdf_page}-${Date.now()}`,
+        page: region.pdf_page,
+        modalTitle: '新建区域精读笔记',
+        badgeText: '精读笔记',
+        allowClearRegion: true,
+        initialTitle: '',
+        titlePlaceholder: `例如：第 ${region.pdf_page} 页核心图表解读`,
+        titleRequired: true,
+        titleMaxLength: 255,
+        initialValue: '',
+        placeholder: '记录对该选区的精读笔记、推导或疑问（支持 Markdown 与 $LaTeX$ 公式）…',
+      },
+    });
+  }, []);
+
+  const handleSaveRegionNote = useCallback(
+    async (_target: NoteEditorTarget, payload: NoteEditorSavePayload) => {
+      if (!regionNoteDraft) return;
+      const { region } = regionNoteDraft;
+      const useRegion = !payload.clearRegion;
+      await notes.createNoteTag({
+        title: payload.title,
+        content_md: payload.note,
+        pdf_page: useRegion ? region.pdf_page : null,
+        bbox: useRegion ? region.bbox : null,
+        selected_text: useRegion ? region.selected_text ?? null : null,
+      });
+      viewer.setAnnotationVisibility((prev) =>
+        prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
+      );
+      viewer.setToolMode('select');
+      layout.updateLeftCollapsed(false);
+      layout.handleLeftTabChange('annotations');
+      showToastNotice(`已创建精读笔记「${payload.title}」`);
+    },
+    [regionNoteDraft, notes, viewer, layout, showToastNotice]
+  );
+
+  const handleClickNoteTagOnPdf = useCallback(
+    (noteTagId: number) => {
+      notes.setActiveNoteTagId(noteTagId);
+      layout.updateLeftCollapsed(false);
+      layout.handleLeftTabChange('annotations');
+    },
+    [notes, layout]
+  );
+
+  const handleStartBindRegion = useCallback(
+    (noteTagId: number) => {
+      notes.setBindingRegionNoteTagId(noteTagId);
+      viewer.setAnnotationVisibility((prev) =>
+        prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
+      );
+      viewer.setToolMode('select');
+      showToastNotice('请在 PDF 上拖拽框选需要绑定的区域');
+    },
+    [notes, viewer, showToastNotice]
+  );
+
+  const handleCompleteBindRegion = useCallback(
+    async (noteTagId: number, region: PendingRegion) => {
+      notes.setBindingRegionNoteTagId(null);
+      try {
+        const updated = await notes.updateNoteTag(noteTagId, {
+          pdf_page: region.pdf_page,
+          bbox: region.bbox,
+          ...(region.selected_text ? { selected_text: region.selected_text } : {}),
+        });
+        notes.setActiveNoteTagId(noteTagId);
+        showToastNotice(`已将「${updated.title}」绑定到第 ${region.pdf_page} 页区域`);
+      } catch {
+        // 错误横幅已由 updateNoteTag 提示
+      }
+    },
+    [notes, showToastNotice]
+  );
+
+  const bindingRegionNoteTag =
+    notes.bindingRegionNoteTagId != null
+      ? notes.noteTags.find((t) => t.id === notes.bindingRegionNoteTagId) ?? null
+      : null;
 
   const { effectiveLeftWidth, effectiveRightWidth } = computeEffectiveSidebarWidths({
     leftCollapsed: layout.leftCollapsed,
@@ -333,9 +447,6 @@ export function WorkbenchPage() {
         onTogglePanMode={handleTogglePanMode}
         selectMode={viewer.selectMode}
         onToggleSelectMode={() => {
-          if (!viewer.selectMode && !shell.requireLlmKey('请先配置个人 LLM API Key，即可开启「框选提问」精读图表与公式。')) {
-            return;
-          }
           const next = viewer.toolMode === 'region' ? 'select' : 'region';
           viewer.setToolMode(next);
           if (next === 'region') {
@@ -366,6 +477,7 @@ export function WorkbenchPage() {
           }
           if (!next.aiAnnotations) {
             notes.setActiveAnnotationId(null);
+            notes.setActiveNoteTagId(null);
           }
         }}
         onToggleCleanReading={() => {
@@ -379,6 +491,7 @@ export function WorkbenchPage() {
             pdfRef.current?.clearAnnotationInteraction();
             notes.setActiveHighlightId(null);
             notes.setActiveAnnotationId(null);
+            notes.setActiveNoteTagId(null);
           }
         }}
         onOpenSearch={() => {
@@ -419,9 +532,11 @@ export function WorkbenchPage() {
               viewportAnchor={viewer.viewportAnchor}
               scrollIntentVersion={scrollIntentVersion}
               annotations={notes.annotations}
+              noteTags={notes.noteTags}
               highlights={notes.highlights}
               threads={notes.threads}
               activeAnnotationId={notes.activeAnnotationId}
+              activeNoteTagId={notes.activeNoteTagId}
               activeHighlightId={notes.activeHighlightId}
               activeThreadId={notes.activeThreadId}
               busy={conversation.busy}
@@ -434,20 +549,27 @@ export function WorkbenchPage() {
                 );
                 notes.handleJumpToHighlightRect(pdfPage, bbox, highlightId);
               }}
-              onOpenAnnotation={(id) => {
-                viewer.setAnnotationVisibility((prev) =>
-                  prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
-                );
-                void conversation.handleOpenAnnotation(id);
+              onJumpToNoteTag={(tag) => {
+                if (tag.pdf_page && tag.pdf_page >= 1) {
+                  viewer.setAnnotationVisibility((prev) =>
+                    prev.aiAnnotations ? prev : { ...prev, aiAnnotations: true }
+                  );
+                }
+                notes.handleJumpToNoteTag(tag);
               }}
-              onUpdateAnnotation={notes.handleUpdateAnnotation}
-              onDeleteAnnotation={(id) => void handleDeleteAnnotation(id)}
+              onCreateNoteTag={notes.createNoteTag}
+              onUpdateNoteTag={(id, payload) => notes.updateNoteTag(id, payload)}
+              onDeleteNoteTag={notes.deleteNoteTag}
+              onStartBindRegion={handleStartBindRegion}
               onUpdateHighlightContent={(id, patch) =>
                 notes.handleUpdateHighlight(id, patch)
               }
               onChangeHighlightColor={(id, color) => notes.handleUpdateHighlight(id, { color })}
               onDeleteHighlight={notes.handleDeleteHighlight}
               onOpenThread={(id) => void conversation.handleOpenThread(id)}
+              onNewThread={conversation.handleNewThread}
+              onRenameThread={conversation.handleRenameThread}
+              onDeleteThread={conversation.handleDeleteThread}
               onExportNotes={(options) => void notes.handleExportNotes(options)}
             />
           </div>
@@ -499,20 +621,26 @@ export function WorkbenchPage() {
           textBoxMode={viewer.textBoxMode}
           annotationVisibility={viewer.annotationVisibility}
           annotations={notes.annotations}
+          noteTags={notes.noteTags}
           highlights={notes.highlights}
           activeHighlightId={notes.activeHighlightId}
           activeAnnotationId={notes.activeAnnotationId}
+          activeNoteTagId={notes.activeNoteTagId}
+          bindingRegionNoteTag={bindingRegionNoteTag}
           pendingRegion={notes.pendingRegion}
           activeHighlights={notes.activeHighlights}
           activeCitationId={notes.activeCitationId}
           highlightVersion={notes.highlightVersion}
           searchOpen={viewer.searchOpen}
-          hasOpenModal={shell.anyModalOpen}
+          hasOpenModal={anyModalOpen}
           searchFocusTrigger={viewer.searchFocusTrigger}
           onCloseSearch={() => viewer.setSearchOpen(false)}
           onClearCitation={notes.clearCitationHighlight}
           onClearActiveHighlight={() => notes.setActiveHighlightId(null)}
-          onClearActiveAnnotation={() => notes.setActiveAnnotationId(null)}
+          onClearActiveAnnotation={() => {
+            notes.setActiveAnnotationId(null);
+            notes.setActiveNoteTagId(null);
+          }}
           onFocusCitation={notes.handleFocusCitation}
           onTotalPagesChange={viewer.handleTotalPagesChange}
           onPdfDocChange={viewer.setPdfDoc}
@@ -521,8 +649,16 @@ export function WorkbenchPage() {
           onUserScrollIntent={handleUserScrollIntent}
           onSaveProgress={viewer.handleSaveProgress}
           onRegionSelected={conversation.handleRegionSelected}
+          onCreateNoteFromRegion={handleCreateNoteFromRegion}
+          onClickNoteTag={handleClickNoteTagOnPdf}
+          onCompleteBindRegion={(id, region) => void handleCompleteBindRegion(id, region)}
+          onCancelBindRegion={() => notes.setBindingRegionNoteTagId(null)}
           onAskTextSelection={conversation.handleRegionSelected}
-          onTranslateTextSelection={conversation.handleTranslateTextSelection}
+          onBeforeQuickTranslate={() =>
+            shell.requireLlmKey('请先配置个人 LLM API Key，即可使用划词快译功能。')
+          }
+          onPromoteQuickTranslate={conversation.handlePromoteQuickTranslateToChat}
+          paperTitle={library.activePaper?.alias_title || library.activePaper?.title}
           onCreateHighlight={async (payload) => {
             viewer.setAnnotationVisibility((prev) =>
               prev.highlights ? prev : { ...prev, highlights: true }
@@ -620,6 +756,9 @@ export function WorkbenchPage() {
               onReuploadPaper={() => shell.setUploadOpen(true)}
               activeAnnotation={notes.activeAnnotation}
               activeThreadId={notes.activeThreadId}
+              activeThreadTitle={
+                notes.threads.find((t) => t.thread_id === notes.activeThreadId)?.title
+              }
               pendingRegion={notes.pendingRegion}
               messages={conversation.messages}
               latestRun={conversation.latestRun}
@@ -627,16 +766,20 @@ export function WorkbenchPage() {
               busy={conversation.busy}
               compacting={conversation.compacting}
               focusInputTrigger={conversation.chatFocusTrigger}
+              prefillInput={conversation.prefillInput}
               onNewThread={conversation.handleNewThread}
+              onRenameThread={conversation.handleRenameThread}
               onCompactThread={() => void conversation.handleCompactThread()}
               onClearPendingRegion={() => notes.setPendingRegion(null)}
               onClearPendingRegionCrop={conversation.handleClearPendingRegionCrop}
-              onConvertRegionToNewAnnotation={conversation.handleConvertRegionToNewAnnotation}
               onSendQuestion={(q, images) =>
                 void conversation.sendQuestionInternal(q, undefined, images)
               }
+              onRetryMessage={conversation.handleRetryMessage}
+              onJumpToRegion={conversation.handleJumpToRegion}
               onStopStreaming={conversation.handleStopStreaming}
               onSaveAssistantNote={notes.handleAppendAnnotationNote}
+              onOpenSaveToNote={(draft) => setSaveToNoteDraft(draft)}
               onCitationClick={notes.handleCitationClick}
               onPreviewImage={(src, caption) => shell.setPreviewImg({ src, caption })}
             />
@@ -686,6 +829,25 @@ export function WorkbenchPage() {
         onLogoutAll={lifecycle.handleLogoutAll}
         previewImg={shell.previewImg}
         onClosePreview={() => shell.setPreviewImg(null)}
+        saveToNoteDraft={saveToNoteDraft}
+        noteTags={notes.noteTags}
+        onCloseSaveToNote={() => setSaveToNoteDraft(null)}
+        onCreateNoteTag={notes.createNoteTag}
+        onAppendNoteTag={notes.appendNoteTag}
+        onUpdateNoteTag={notes.updateNoteTag}
+        onOrganizePreview={notes.organizeNotePreview}
+        onBeforeAiOrganize={() =>
+          shell.requireLlmKey('请先配置个人 LLM API Key，即可使用「AI 梳理并整理」功能（直接保存/追加免 Key）。')
+        }
+        onSavedNoteNotice={(msg) => showToastNotice(msg)}
+        createRegionNoteTarget={regionNoteDraft?.target ?? null}
+        onCloseCreateRegionNote={() => setRegionNoteDraft(null)}
+        onSaveCreateRegionNote={handleSaveRegionNote}
+        undoNoteBanner={notes.undoNoteBanner}
+        onUndoNoteOverwrite={() => void notes.undoLastNoteOverwrite()}
+        onDismissUndoBanner={notes.clearUndoNoteBanner}
+        toastNotice={toastNotice}
+        onDismissToast={() => setToastNotice(null)}
         gateHint={shell.gateHint}
         bannerError={shell.bannerError}
         onDismissBanner={() => shell.setBannerError(null)}

@@ -72,7 +72,7 @@ export function SidebarTabs({
           }`}
         >
           <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-          <span>全篇</span>
+          <span>对话</span>
           {freeThreadsCount > 0 && (
             <span className="px-1 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10px] font-mono tabular-nums">
               {freeThreadsCount}

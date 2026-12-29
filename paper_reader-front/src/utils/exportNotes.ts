@@ -1,22 +1,23 @@
-import { openAnnotationApi } from '../api/papers';
+import { openThreadApi } from '../api/papers';
 import type {
-  AnnotationItem,
-  OpenAnnotationResponse,
+  NoteTagItem,
+  OpenThreadResponse,
   PaperItem,
   PdfHighlightItem,
+  ThreadItem,
 } from '../types/workbench';
 import { getHighlightColorMeta } from './highlights';
 
 export const EXPORT_NOTES_OPTIONS_KEY = 'pr_export_notes_options';
 
 export interface ExportNotesOptions {
-  /** 带 comment 的高亮、文字框 textbox、带手写 note 的 AI 标签（默认 true） */
+  /** 精读笔记、带 comment 的高亮与文字框 textbox（默认 true） */
   includeComments: boolean;
   /** 无 comment 的纯高亮原文摘录（默认 true） */
   includePlainHighlights: boolean;
-  /** AI 选区标签的问答历史（默认 false；未勾选时不调 openAnnotationApi） */
+  /** 来源或本篇关联 AI 对话记录（默认 false；未勾选时不调 openThreadApi） */
   includeAiChats: boolean;
-  /** 技术元数据：norm_1000_top_left 选区坐标与 #shortId（默认 false） */
+  /** 技术元数据：norm_1000_top_left 选区坐标与 #id（默认 false） */
   includeTechMeta: boolean;
 }
 
@@ -42,9 +43,9 @@ export function isPlainHighlight(hl: PdfHighlightItem): boolean {
   return hl.kind !== 'textbox' && !hl.comment?.trim();
 }
 
-/** 统一判定口径：带手写/沉淀备注的 AI 选区标签 */
-export function isCommentedAnnotation(ann: AnnotationItem): boolean {
-  return Boolean(ann.note?.trim());
+/** 判定精读笔记是否为全篇主题笔记（无绑定页码/区域） */
+export function isGlobalNoteTag(tag: NoteTagItem): boolean {
+  return !(typeof tag.pdf_page === 'number' && tag.pdf_page >= 1);
 }
 
 /** 读取本地持久化的导出选项，逐字段校验类型并回退默认值。 */
@@ -90,45 +91,67 @@ export function saveStoredExportNotesOptions(options: ExportNotesOptions): void 
 }
 
 export interface ExportNotesSummary {
-  /** 全部可归入「手写批注与文字框」的条数（含带备注 AI 标签） */
+  /** 全部可归入「精读笔记与批注」的条数 */
   commentsCount: number;
   /** 全部纯高亮摘录条数 */
   plainHighlightsCount: number;
-  /** 全部 AI 标签条数 */
+  /** 关联或历史 AI 对话条数 */
   aiChatsCount: number;
   /** 当前勾选下将实际导出的去重总条数 */
   estimatedTotal: number;
   /** 当前勾选下实际纳入的高亮/文字框条数 */
   selectedHighlightsCount: number;
-  /** 当前勾选下实际纳入的 AI 标签条数（同时勾选批注与对话时同一条只计一次） */
-  selectedAnnotationsCount: number;
+  /** 当前勾选下实际纳入的精读笔记条数 */
+  selectedNoteTagsCount: number;
+}
+
+/** 收集与当前精读笔记关联且仍在列表中的对话 ID（若无任何弱引用则回退全部对话）。 */
+function resolveCandidateThreadIds(
+  noteTags: NoteTagItem[],
+  threads: ThreadItem[]
+): string[] {
+  const existingSet = new Set(threads.map((t) => t.thread_id));
+  const referenced = new Set<string>();
+  for (const tag of noteTags) {
+    for (const ref of tag.source_refs ?? []) {
+      const tid = ref?.thread_id?.trim();
+      if (tid && (existingSet.size === 0 || existingSet.has(tid))) {
+        referenced.add(tid);
+      }
+    }
+  }
+  if (referenced.size > 0) {
+    return Array.from(referenced);
+  }
+  return threads.map((t) => t.thread_id);
 }
 
 /** 基于当前勾选项计算实时分类计数与去重预计导出总数。 */
 export function computeExportNotesSummary(
-  annotations: AnnotationItem[],
+  noteTags: NoteTagItem[],
   highlights: PdfHighlightItem[],
-  options: ExportNotesOptions
+  options: ExportNotesOptions,
+  threads: ThreadItem[] = []
 ): ExportNotesSummary {
   const commentedHighlightsCount = highlights.filter(isCommentedHighlight).length;
   const plainHighlightsCount = highlights.filter(isPlainHighlight).length;
-  const commentedAnnotationsCount = annotations.filter(isCommentedAnnotation).length;
+  const noteTagsCount = noteTags.length;
+  const aiChatsCount = resolveCandidateThreadIds(noteTags, threads).length;
 
   const selectedHighlightsCount =
     (options.includeComments ? commentedHighlightsCount : 0) +
     (options.includePlainHighlights ? plainHighlightsCount : 0);
 
-  const selectedAnnotationsCount = annotations.filter(
-    (ann) => (options.includeComments && isCommentedAnnotation(ann)) || options.includeAiChats
-  ).length;
+  const selectedNoteTagsCount = options.includeComments ? noteTagsCount : 0;
+  const selectedThreadsCount = options.includeAiChats ? aiChatsCount : 0;
 
   return {
-    commentsCount: commentedHighlightsCount + commentedAnnotationsCount,
+    commentsCount: commentedHighlightsCount + noteTagsCount,
     plainHighlightsCount,
-    aiChatsCount: annotations.length,
-    estimatedTotal: selectedHighlightsCount + selectedAnnotationsCount,
+    aiChatsCount,
+    estimatedTotal: selectedHighlightsCount + selectedNoteTagsCount + selectedThreadsCount,
     selectedHighlightsCount,
-    selectedAnnotationsCount,
+    selectedNoteTagsCount,
   };
 }
 
@@ -155,13 +178,7 @@ async function mapWithConcurrency<T, R>(
 
 type ExportEntry =
   | { kind: 'highlight'; page: number; yOrder: number; highlight: PdfHighlightItem }
-  | {
-      kind: 'annotation';
-      page: number;
-      yOrder: number;
-      annotation: AnnotationItem;
-      opened: OpenAnnotationResponse | null;
-    };
+  | { kind: 'note_tag'; page: number; yOrder: number; noteTag: NoteTagItem };
 
 function getHighlightYOrder(hl: PdfHighlightItem): number {
   if (!hl.rects?.length) return 0;
@@ -176,10 +193,12 @@ function formatBlockquote(text: string): string {
     .join('\n');
 }
 
-/** 纯函数：将已筛选的笔记与（可选的）AI 标签问答记录排版为按页分组的清爽 Markdown。 */
+/** 纯函数：将精读笔记（全篇主题 + 按页分组）、高亮/文字框与可选来源 AI 对话排版为干净 Markdown。 */
 export function buildPaperNotesMarkdown(
   paper: PaperItem,
+  globalNoteTags: NoteTagItem[],
   entries: ExportEntry[],
+  openedThreads: OpenThreadResponse[],
   options: ExportNotesOptions,
   exportedAt: string = new Date().toLocaleString('zh-CN', { hour12: false })
 ): string {
@@ -190,30 +209,34 @@ export function buildPaperNotesMarkdown(
 
   let commentedHlCount = 0;
   let plainHlCount = 0;
-  let aiEntryCount = 0;
+  let pageNoteTagCount = 0;
   for (const entry of sortedEntries) {
     if (entry.kind === 'highlight') {
       if (isCommentedHighlight(entry.highlight)) commentedHlCount += 1;
       else plainHlCount += 1;
     } else {
-      aiEntryCount += 1;
+      pageNoteTagCount += 1;
     }
   }
 
+  const totalNoteTags = globalNoteTags.length + pageNoteTagCount;
+  const validThreads = openedThreads.filter((t) => t?.messages?.length);
+  const totalCount =
+    globalNoteTags.length + sortedEntries.length + (options.includeAiChats ? validThreads.length : 0);
+
   const breakdownParts: string[] = [];
+  if (totalNoteTags > 0) breakdownParts.push(`精读笔记 ${totalNoteTags}`);
   if (commentedHlCount > 0) breakdownParts.push(`批注与文字框 ${commentedHlCount}`);
   if (plainHlCount > 0) breakdownParts.push(`纯高亮 ${plainHlCount}`);
-  if (aiEntryCount > 0) {
-    breakdownParts.push(
-      options.includeAiChats ? `AI 标签（含问答） ${aiEntryCount}` : `带备注标签 ${aiEntryCount}`
-    );
+  if (options.includeAiChats && validThreads.length > 0) {
+    breakdownParts.push(`来源 AI 对话 ${validThreads.length}`);
   }
 
   const lines: string[] = [
-    `# ${paperTitle} · 阅读笔记`,
+    `# ${paperTitle} · 精读笔记`,
     '',
     `- **导出时间**：${exportedAt}`,
-    `- **导出内容**：共 ${sortedEntries.length} 条${
+    `- **导出内容**：共 ${totalCount} 条${
       breakdownParts.length > 0 ? `（${breakdownParts.join(' · ')}）` : ''
     }`,
   ];
@@ -223,12 +246,29 @@ export function buildPaperNotesMarkdown(
   }
   lines.push('');
 
-  if (sortedEntries.length === 0) {
+  if (totalCount === 0) {
     lines.push('当前筛选条件下没有可导出的笔记条目。', '');
     return lines.join('\n');
   }
 
-  // 按页分组（保持页码升序，页内按纵向坐标顺序输出）
+  // 1) 全篇主题精读笔记（无区域绑定）
+  if (globalNoteTags.length > 0) {
+    lines.push('## 全篇主题精读笔记', '');
+    for (const tag of globalNoteTags) {
+      const heading = options.includeTechMeta
+        ? `### ${tag.title.trim() || '未命名精读笔记'}（#${tag.id}）`
+        : `### ${tag.title.trim() || '未命名精读笔记'}`;
+      lines.push(heading, '');
+      if (tag.selected_text?.trim()) {
+        lines.push(formatBlockquote(tag.selected_text), '');
+      }
+      if (tag.content_md?.trim()) {
+        lines.push(tag.content_md.trim(), '');
+      }
+    }
+  }
+
+  // 2) 按页码升序组织区域精读笔记、高亮与文字框
   const pageGroups = new Map<number, ExportEntry[]>();
   for (const entry of sortedEntries) {
     const bucket = pageGroups.get(entry.page);
@@ -266,39 +306,38 @@ export function buildPaperNotesMarkdown(
         continue;
       }
 
-      const { annotation: ann, opened } = entry;
-      const mergedAnn = opened?.annotation ?? ann;
-      const shortId = mergedAnn.annotation_id.slice(-6);
-      const headingTitle = mergedAnn.title?.trim() || `AI 选区标签`;
+      const tag = entry.noteTag;
       const heading = options.includeTechMeta
-        ? `### ${headingTitle}（#${shortId}）`
-        : `### ${headingTitle}`;
+        ? `### ${tag.title.trim() || '精读笔记'}（#${tag.id}）`
+        : `### ${tag.title.trim() || '精读笔记'}`;
       lines.push(heading, '');
 
-      if (options.includeTechMeta) {
-        const bboxText = mergedAnn.bbox.map((v) => Math.round(v)).join(', ');
+      if (options.includeTechMeta && tag.bbox?.length === 4) {
+        const bboxText = tag.bbox.map((v) => Math.round(v)).join(', ');
         lines.push(`- **选区坐标**（\`norm_1000_top_left\`）：\`[${bboxText}]\``, '');
       }
 
-      if (mergedAnn.selected_text?.trim()) {
-        lines.push(formatBlockquote(mergedAnn.selected_text), '');
+      if (tag.selected_text?.trim()) {
+        lines.push(formatBlockquote(tag.selected_text), '');
       }
 
-      if (options.includeComments && mergedAnn.note?.trim()) {
-        lines.push(`**笔记**：${mergedAnn.note.trim()}`, '');
+      if (tag.content_md?.trim()) {
+        lines.push(tag.content_md.trim(), '');
       }
+    }
+  }
 
-      if (options.includeAiChats) {
-        const msgs = opened?.messages ?? [];
-        if (msgs.length > 0) {
-          lines.push('#### 问答记录', '');
-          for (const msg of msgs) {
-            if (msg.role === 'user') {
-              lines.push(`**问：** ${msg.content.trim()}`, '');
-            } else if (msg.role === 'assistant') {
-              lines.push('**答：**', '', msg.content.trim(), '');
-            }
-          }
+  // 3) 可选附带来源 AI 对话记录（仅用户显式勾选时导出）
+  if (options.includeAiChats && validThreads.length > 0) {
+    lines.push('## 附：来源 AI 对话记录', '');
+    for (const opened of validThreads) {
+      const threadTitle = opened.thread?.title?.trim() || opened.thread?.thread_id || 'AI 对话';
+      lines.push(`### ${threadTitle}`, '');
+      for (const msg of opened.messages ?? []) {
+        if (msg.role === 'user') {
+          lines.push(`**问：** ${msg.content.trim()}`, '');
+        } else if (msg.role === 'assistant') {
+          lines.push('**答：**', '', msg.content.trim(), '');
         }
       }
     }
@@ -309,34 +348,39 @@ export function buildPaperNotesMarkdown(
 
 export async function exportPaperNotesMarkdown(
   paper: PaperItem,
-  annotations: AnnotationItem[],
+  noteTags: NoteTagItem[],
   highlights: PdfHighlightItem[] = [],
-  options: ExportNotesOptions = DEFAULT_EXPORT_NOTES_OPTIONS
+  options: ExportNotesOptions = DEFAULT_EXPORT_NOTES_OPTIONS,
+  threads: ThreadItem[] = []
 ): Promise<string> {
   const selectedHighlights = highlights.filter((hl) =>
     isCommentedHighlight(hl) ? options.includeComments : options.includePlainHighlights
   );
+  const selectedNoteTags = options.includeComments ? noteTags : [];
 
-  // 单次筛选保证每条 AI 标签最多出现一次，绝不因同时勾选批注与对话而双份导出
-  const selectedAnnotations = annotations.filter(
-    (ann) => (options.includeComments && isCommentedAnnotation(ann)) || options.includeAiChats
-  );
+  const globalNoteTags = selectedNoteTags.filter(isGlobalNoteTag);
+  const regionalNoteTags = selectedNoteTags.filter((tag) => !isGlobalNoteTag(tag));
 
-  // 仅当用户显式勾选 AI 问答记录时才请求详情接口，否则 0 网络请求秒导出
-  const openedList: Array<OpenAnnotationResponse | null> =
-    options.includeAiChats && selectedAnnotations.length > 0
-      ? await mapWithConcurrency<AnnotationItem, OpenAnnotationResponse | null>(
-          selectedAnnotations,
-          4,
-          async (ann) => {
-            try {
-              return await openAnnotationApi(ann.annotation_id);
-            } catch {
-              return null;
+  // 仅当用户显式勾选附带 AI 对话记录时才拉取线程详情，否则 0 网络请求秒导出
+  const threadIdsToFetch = options.includeAiChats
+    ? resolveCandidateThreadIds(noteTags, threads)
+    : [];
+  const openedThreads: OpenThreadResponse[] =
+    threadIdsToFetch.length > 0
+      ? (
+          await mapWithConcurrency<string, OpenThreadResponse | null>(
+            threadIdsToFetch,
+            4,
+            async (tid) => {
+              try {
+                return await openThreadApi(tid);
+              } catch {
+                return null;
+              }
             }
-          }
-        )
-      : selectedAnnotations.map(() => null);
+          )
+        ).filter((item): item is OpenThreadResponse => item !== null)
+      : [];
 
   const entries: ExportEntry[] = [
     ...selectedHighlights.map((hl) => ({
@@ -345,16 +389,21 @@ export async function exportPaperNotesMarkdown(
       yOrder: getHighlightYOrder(hl),
       highlight: hl,
     })),
-    ...selectedAnnotations.map((ann, idx) => ({
-      kind: 'annotation' as const,
-      page: Number(ann.pdf_page) || 1,
-      yOrder: Number(ann.bbox?.[1]) || 0,
-      annotation: ann,
-      opened: openedList[idx] ?? null,
+    ...regionalNoteTags.map((noteTag) => ({
+      kind: 'note_tag' as const,
+      page: Number(noteTag.pdf_page) || 1,
+      yOrder: Number(noteTag.bbox?.[1]) || 0,
+      noteTag,
     })),
   ];
 
-  const markdown = buildPaperNotesMarkdown(paper, entries, options);
+  const markdown = buildPaperNotesMarkdown(
+    paper,
+    globalNoteTags,
+    entries,
+    openedThreads,
+    options
+  );
   const paperTitle = paper.alias_title || paper.title || paper.paper_id;
   const safeName = paperTitle.replace(/[\\/:*?"<>|]+/g, '_').trim() || paper.paper_id;
   const filename = `${safeName}_阅读笔记.md`;

@@ -31,6 +31,7 @@ from ...agent.ppt.graph import (
     make_openai_ppt_refiner,
     run_ppt_agent,
 )
+from ...llm_client_factory import build_openai_client
 from ...object_enrich import _resolve_vlm_config
 from ..context import AppContext
 from ..schemas import (
@@ -41,7 +42,7 @@ from ..schemas import (
     PptOutcomeRequest,
     PptSetTierRequest,
 )
-from ..security import extract_user_llm_config
+from ..security import extract_user_llm_config, extract_user_llm_custom_headers
 
 _MAX_TEMPLATE_BYTES = 20 * 1024 * 1024
 
@@ -57,13 +58,23 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
     def _open_ppt_openai_client(
         user_llm: tuple[str, str, str] | None,
         stack: ExitStack,
+        *,
+        user_custom_headers: dict[str, str] | None = None,
+        session_id: str | None = None,
     ) -> tuple[OpenAI, str]:
         """构造当前 PPT 请求使用的 OpenAI 兼容客户端（优先 BYOK，其次回退 `.env`）。"""
         api_key, base_url, model = (
             user_llm if user_llm is not None else _resolve_vlm_config(ctx.env_file)
         )
         client = stack.enter_context(
-            OpenAI(api_key=api_key, base_url=base_url, timeout=180.0, max_retries=0)
+            build_openai_client(
+                api_key,
+                base_url,
+                timeout=180.0,
+                max_retries=0,
+                custom_headers=user_custom_headers,
+                session_id=session_id,
+            )
         )
         return client, model
 
@@ -77,6 +88,7 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
         doc = ctx.get_document(paper_id)
         store_inst = ctx.get_store()
         user_llm = extract_user_llm_config(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         if ctx.strict_byok and user_llm is None and ctx.ppt_planner is None:
             raise HTTPException(
                 status_code=403,
@@ -90,7 +102,12 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
                 extractor_fn = ctx.ppt_extractor
                 reconciler_fn = ctx.ppt_reconciler
             else:
-                client, model = _open_ppt_openai_client(user_llm, req_stack)
+                client, model = _open_ppt_openai_client(
+                    user_llm,
+                    req_stack,
+                    user_custom_headers=user_custom_headers,
+                    session_id=f"ppt:{paper_id}",
+                )
                 planner_fn = make_openai_ppt_planner(client, model=model)
                 refiner_fn = ctx.ppt_refiner or make_openai_ppt_refiner(client, model=model)
                 extractor_fn = ctx.ppt_extractor or make_openai_ppt_extractor(client, model=model)
@@ -198,13 +215,19 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=400, detail="反馈内容不能为空。")
 
         user_llm = extract_user_llm_config(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         with ExitStack() as req_stack:
             extractor_fn = ctx.ppt_extractor
             reconciler_fn = ctx.ppt_reconciler
             attributor_fn = None
             if req.use_llm and extractor_fn is None:
                 try:
-                    client, model = _open_ppt_openai_client(user_llm, req_stack)
+                    client, model = _open_ppt_openai_client(
+                        user_llm,
+                        req_stack,
+                        user_custom_headers=user_custom_headers,
+                        session_id=f"ppt-feedback:{run_id}",
+                    )
                     extractor_fn = make_openai_ppt_extractor(client, model=model)
                     reconciler_fn = reconciler_fn or make_openai_ppt_reconciler(client, model=model)
                     attributor_fn = make_openai_feedback_attributor(client, model=model)
@@ -337,6 +360,7 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
         """触发睡眠期压缩控容（apply=False 只读预览；apply=True 严格校验并原子落库）。"""
         store_inst = ctx.get_store()
         user_llm = extract_user_llm_config(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         with ExitStack() as req_stack:
             if ctx.ppt_consolidator is not None:
                 cons_fn = ctx.ppt_consolidator
@@ -346,7 +370,12 @@ def build_ppt_router(ctx: AppContext) -> APIRouter:
                         status_code=403,
                         detail="请先在右上角「AI 设置」中配置您自己的 API Key、Base URL 与模型名。",
                     )
-                client, model = _open_ppt_openai_client(user_llm, req_stack)
+                client, model = _open_ppt_openai_client(
+                    user_llm,
+                    req_stack,
+                    user_custom_headers=user_custom_headers,
+                    session_id=f"ppt-consolidate:{uuid.uuid4().hex[:12]}",
+                )
                 cons_fn = make_openai_ppt_consolidator(client, model=model)
 
             try:

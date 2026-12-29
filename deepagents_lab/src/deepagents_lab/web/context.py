@@ -22,6 +22,7 @@ from ..agent.ppt.graph import SlidePlannerCaller, SlideRefinerCaller
 from ..agent.runner import PaperAgentService
 from ..agent.store import AgentStore
 from ..mineru import MinerUDocument
+from ..note_organizer import NoteOrganizerLLM
 from ..object_enrich import detect_image_mime
 from ..rag_answer import AnswerCaller
 from ..translation import TranslationCoordinator, TranslationLLM, TranslationStore
@@ -450,6 +451,7 @@ class AppContext:
     parse_pdf: Callable[[str, Path, Path], Path] | None = None
     enrich_paper: Callable[[MinerUDocument, Path], dict[str, str]] | None = None
     translation_llm: TranslationLLM | None = None
+    note_organizer_llm: NoteOrganizerLLM | None = None
     ppt_planner: SlidePlannerCaller | None = None
     ppt_refiner: SlideRefinerCaller | None = None
     ppt_extractor: ExtractorCaller | None = None

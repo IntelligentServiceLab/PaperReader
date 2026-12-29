@@ -14,8 +14,8 @@ import uuid
 from dotenv import dotenv_values
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
-from openai import OpenAI
 
+from ...llm_client_factory import build_openai_client
 from ...llm_errors import log_llm_error
 from ...mineru import MinerUDocument
 from ...object_enrich import (
@@ -28,7 +28,11 @@ from ...object_enrich import (
 )
 from ..context import AppContext
 from ..schemas import IngestRequest
-from ..security import extract_user_llm_config, extract_user_mineru_token
+from ..security import (
+    extract_user_llm_config,
+    extract_user_llm_custom_headers,
+    extract_user_mineru_token,
+)
 
 _INLINE_HTML_TAG_RE = re.compile(r"</?(?:sub|sup|i|b|em|strong|span|u|small|br)\b[^>]*>", re.IGNORECASE)
 _PUNCT_ONLY_SUB_SUP_RE = re.compile(r"<(?:sub|sup)\b[^>]*>[\s。．.，,；;：:、！？!?]*</(?:sub|sup)>", re.IGNORECASE)
@@ -285,6 +289,8 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
         *,
         on_progress: Callable[[int, int], None] | None = None,
         llm_config: tuple[str, str, str] | None = None,
+        user_custom_headers: dict[str, str] | None = None,
+        session_id: str | None = None,
     ) -> tuple[dict[str, str], dict[str, Any]]:
         """使用透传配置或 `.env` 中配置的 VLM 并发为图、表、公式生成语义增强缓存（best-effort 熔断保护）。
 
@@ -293,6 +299,8 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             cache_path：语义增强缓存 JSON 落盘路径。
             on_progress：可选进度回调函数，接收 `(done, total)`。
             llm_config：可选 `(api_key, base_url, model)` 用户自定义模型配置，为空时回退 `.env`。
+            user_custom_headers：可选自定义上游请求头（支持 `{{session_id}}` / `{{request_id}}`）。
+            session_id：稳定任务标识（如 `enrich:{paper_id}`）。
         """
         api_key, base_url, model = (
             llm_config if llm_config is not None else _resolve_vlm_config(ctx.env_file)
@@ -303,7 +311,14 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             except Exception:
                 quarantine_corrupt_cache(cache_path)
         outcome: dict[str, Any] = {}
-        with OpenAI(api_key=api_key, base_url=base_url, timeout=45.0, max_retries=0) as client:
+        with build_openai_client(
+            api_key,
+            base_url,
+            timeout=45.0,
+            max_retries=0,
+            custom_headers=user_custom_headers,
+            session_id=session_id,
+        ) as client:
             summarizer = make_vlm_summarizer(client, model)
             summaries = enrich_objects(
                 document,
@@ -325,6 +340,7 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
         run_enrich: bool,
         use_vec: bool,
         user_llm: tuple[str, str, str] | None = None,
+        user_custom_headers: dict[str, str] | None = None,
         user_mineru_token: str | None = None,
         skip_reindex_if_no_new_enrich: bool = False,
         preserve_on_upsert_error: bool = False,
@@ -405,6 +421,8 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                             cache_path,
                             on_progress=_on_enrich_progress,
                             llm_config=user_llm,
+                            user_custom_headers=user_custom_headers,
+                            session_id=f"enrich:{paper_id}",
                         )
                 except Exception:
                     # 视觉增强阶段任何未预期异常均软降级，绝不影响主入库或 READY 状态。
@@ -511,6 +529,7 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             if (req.run_enrich and ctx.enrich_paper is None)
             else extract_user_llm_config(request)
         )
+        user_custom_headers = extract_user_llm_custom_headers(request)
         user_mineru_token = (
             ctx.require_user_mineru_token(request)
             if (not req.mineru_dir and ctx.parse_pdf is None)
@@ -570,6 +589,7 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                 "run_enrich": bool(req.run_enrich),
                 "use_vec": bool(req.use_vector),
                 "user_llm": user_llm,
+                "user_custom_headers": user_custom_headers,
                 "user_mineru_token": user_mineru_token,
                 "preserve_on_upsert_error": resolved_mineru is not None,
             },
@@ -588,6 +608,7 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
             if ctx.enrich_paper is None
             else extract_user_llm_config(request)
         )
+        user_custom_headers = extract_user_llm_custom_headers(request)
         cleaned_paper_id = (paper_id or "").strip()
         if not cleaned_paper_id:
             raise HTTPException(status_code=400, detail="paper_id 不能为空。")
@@ -634,6 +655,7 @@ def build_papers_router(ctx: AppContext) -> APIRouter:
                 "run_enrich": True,
                 "use_vec": True,
                 "user_llm": user_llm,
+                "user_custom_headers": user_custom_headers,
                 "user_mineru_token": None,
                 "skip_reindex_if_no_new_enrich": True,
                 "preserve_on_upsert_error": True,

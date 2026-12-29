@@ -153,3 +153,51 @@ export function readStoredWidth(key: string, fallback: number, min: number, max:
   }
   return fallback;
 }
+
+const LAST_THREAD_BY_PAPER_KEY = 'pr_last_thread_by_paper';
+const MAX_LAST_THREAD_ENTRIES = 50;
+
+function readLastThreadMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LAST_THREAD_BY_PAPER_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && typeof v === 'string' && v.trim()) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 读取指定论文上次活跃的对话 ID（用于重开论文自动续接）。 */
+export function readLastThreadForPaper(paperId: string): string | null {
+  if (!paperId) return null;
+  const map = readLastThreadMap();
+  return map[paperId] ?? null;
+}
+
+/** 记录或清除指定论文上次活跃的对话 ID（LRU 最多保留 50 篇论文）。 */
+export function writeLastThreadForPaper(paperId: string, threadId: string | null): void {
+  if (!paperId) return;
+  try {
+    const map = readLastThreadMap();
+    delete map[paperId];
+    if (threadId && threadId.trim()) {
+      map[paperId] = threadId.trim();
+    }
+    const entries = Object.entries(map);
+    const trimmed =
+      entries.length > MAX_LAST_THREAD_ENTRIES
+        ? entries.slice(entries.length - MAX_LAST_THREAD_ENTRIES)
+        : entries;
+    localStorage.setItem(LAST_THREAD_BY_PAPER_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+  } catch {
+    // ignore storage errors
+  }
+}

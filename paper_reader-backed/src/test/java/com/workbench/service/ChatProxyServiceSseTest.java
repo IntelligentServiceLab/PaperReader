@@ -135,7 +135,7 @@ class ChatProxyServiceSseTest {
         assertEquals("ann_abc123", savedAcl.getAnnotationId());
         assertEquals(3, savedAcl.getPdfPage());
         assertEquals("[100.0,200.0,800.0,500.0]", savedAcl.getBboxJson());
-        assertEquals("GQA 结构图", savedAcl.getTitle());
+        assertEquals("解释图 2 的注意力结构", savedAcl.getTitle());
 
         ArgumentCaptor<AiUsageLedger> ledgerCaptor = ArgumentCaptor.forClass(AiUsageLedger.class);
         verify(aiUsageLedgerMapper).insert(ledgerCaptor.capture());
@@ -349,7 +349,35 @@ class ChatProxyServiceSseTest {
 
         ArgumentCaptor<UserAnnotationAcl> aclCaptor = ArgumentCaptor.forClass(UserAnnotationAcl.class);
         verify(userAnnotationAclMapper).insert(aclCaptor.capture());
-        assertEquals("图片提问", aclCaptor.getValue().getTitle());
+        assertEquals("图表/截图问答", aclCaptor.getValue().getTitle());
+    }
+
+    @Test
+    void processDoneEventPrefersPlannerThreadTitleOverSelectedTextAndStripsQuotePrefix() throws Exception {
+        AskRequest req = new AskRequest();
+        req.setQuestion("> 引用段落\n\n为什么损失函数要加这一项？");
+        req.setSelectedText("Very long raw English paragraph selected from PDF page 3...");
+        String doneJson = "{"
+                + "\"type\":\"done\","
+                + "\"result\":{"
+                + "  \"paper_id\":\"paper-t\","
+                + "  \"thread_id\":\"thr_t1\","
+                + "  \"thread_title\":\"损失函数正则项作用\","
+                + "  \"run_id\":\"run_t1\","
+                + "  \"route\":\"paper_qa\","
+                + "  \"stop_reason\":\"completed\","
+                + "  \"answer\":\"正则项用于防止过拟合。\","
+                + "  \"sent_images\":[],"
+                + "  \"usage\":{\"duration_ms\":200,\"llm_calls\":2,\"prompt_tokens\":100,\"completion_tokens\":40,\"total_tokens\":140,\"cached_tokens\":0}"
+                + "}"
+                + "}";
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(null);
+        when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
+
+        chatProxyService.processSsePayload(9L, "paper-t", req, doneJson);
+        ArgumentCaptor<UserAnnotationAcl> aclCaptor = ArgumentCaptor.forClass(UserAnnotationAcl.class);
+        verify(userAnnotationAclMapper).insert(aclCaptor.capture());
+        assertEquals("损失函数正则项作用", aclCaptor.getValue().getTitle());
     }
 
     @Test

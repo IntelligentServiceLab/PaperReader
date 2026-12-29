@@ -2,13 +2,41 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Sequence
 import hmac
+import json
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
 from ..agent.model_limits import normalize_context_window
+from ..llm_client_factory import sanitize_custom_headers
+
+
+def extract_user_llm_custom_headers(request: Request) -> dict[str, str]:
+    """从内网头 `X-User-LLM-Custom-Headers`（Base64 UTF-8 JSON）提取并校验自定义请求头。
+
+    保持既有 `extract_user_llm_config` 三元组签名不变；缺失或为空时返回空字典 `{}`，
+    编码损坏、非对象 JSON 或命中安全黑名单时抛出 HTTP 400（绝不回显明文 Value）。
+    """
+    raw_b64 = (request.headers.get("X-User-LLM-Custom-Headers") or "").strip()
+    if not raw_b64:
+        return {}
+    try:
+        decoded_bytes = base64.b64decode(raw_b64, validate=True)
+        decoded_text = decoded_bytes.decode("utf-8")
+        parsed = json.loads(decoded_text)
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="X-User-LLM-Custom-Headers 请求头格式非法，无法解码为有效 JSON。",
+        ) from exc
+    try:
+        return sanitize_custom_headers(parsed, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def extract_user_llm_context_window(request: Request) -> tuple[int | None, str | None]:

@@ -8,7 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import type { RenderTask } from 'pdfjs-dist';
-import { X } from 'lucide-react';
+import { NotebookPen, X } from 'lucide-react';
 import {
   getHighlightColorMeta,
   HIGHLIGHT_FOCUS_GROUP_OPACITY,
@@ -41,12 +41,13 @@ export const PdfPageView = memo(function PdfPageView({
   selectMode,
   textBoxMode,
   annotationVisibility,
-  annotations,
+  noteTags = [],
   highlights,
   highlightStyle,
   focusedHighlightId,
-  activeAnnotationId,
+  activeNoteTagId = null,
   pendingRegion,
+  draftRegionChoice = null,
   visualBBoxes,
   textBBoxes,
   tocHighlight,
@@ -62,6 +63,7 @@ export const PdfPageView = memo(function PdfPageView({
   getCachedTextContent,
   onPageMeasured,
   onRegionSelected,
+  onClickNoteTag,
   onDropDraftTextBox,
   onSelectTextBox,
   onStartEditTextBox,
@@ -450,9 +452,16 @@ export const PdfPageView = memo(function PdfPageView({
     void ev;
   };
 
-  const pageAnnotations = annotationVisibility.aiAnnotations
-    ? annotations.filter((a) => Number(a.pdf_page) === pageNum)
+  const pageNoteTags = annotationVisibility.aiAnnotations
+    ? noteTags.filter(
+        (t) =>
+          Number(t.pdf_page) === pageNum &&
+          Array.isArray(t.bbox) &&
+          t.bbox.length === 4
+      )
     : [];
+  const showDraftChoice =
+    draftRegionChoice && Number(draftRegionChoice.pdf_page) === pageNum;
   const pageTextHighlights = annotationVisibility.highlights
     ? highlights.filter(
         (h) =>
@@ -595,22 +604,52 @@ export const PdfPageView = memo(function PdfPageView({
           onUpdateTextBox={onUpdateTextBox}
           onDeleteTextBox={onDeleteTextBox}
         />
-        {/* 1. 持久化琥珀色文档标签框：仅保留无遮挡细框，统一从左侧栏查看/打开 AI 标签 */}
-        {pageAnnotations.map((ann) => {
-          const isActive = ann.annotation_id === activeAnnotationId;
+        {/* 1. 持久化琥珀色精读笔记框：框内保持 pointer-events-none 不遮挡划词（A5），仅左上角小标签可点击定位到左栏笔记卡片 */}
+        {pageNoteTags.map((tag) => {
+          const isActive = tag.id === activeNoteTagId;
+          if (!tag.bbox) return null;
           return (
             <div
-              key={ann.annotation_id}
+              key={`nt-box-${tag.id}`}
               data-annotation-box
-              style={bboxToStyle(ann.bbox)}
+              style={bboxToStyle(tag.bbox)}
               className={`pointer-events-none absolute rounded-[8px] border-[1.5px] transition-all duration-150 ${
                 isActive
-                  ? 'border-[#D97706] bg-[rgba(217,119,6,0.04)] shadow-[0_0_0_3px_rgba(217,119,6,0.14)]'
-                  : 'border-[rgba(217,119,6,0.48)] bg-transparent'
+                  ? 'border-[#D97706] bg-[rgba(217,119,6,0.05)] shadow-[0_0_0_3px_rgba(217,119,6,0.16)]'
+                  : 'border-[rgba(217,119,6,0.52)] bg-transparent'
               }`}
-            />
+            >
+              <button
+                type="button"
+                data-annotation-trigger
+                title={`精读笔记：${tag.title}（点击在左侧栏定位）`}
+                aria-label={`定位精读笔记 ${tag.title}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickNoteTag?.(tag.id);
+                }}
+                className={`pointer-events-auto absolute -top-[18px] left-1 px-1.5 py-[1px] rounded-full text-[9.5px] font-medium inline-flex items-center gap-0.5 shadow-xs cursor-pointer transition-colors max-w-[140px] ${
+                  isActive
+                    ? 'bg-[#D97706] text-white'
+                    : 'bg-[#FEF3C7]/95 text-[#92400E] border border-[#FDE68A] hover:bg-[#FDE68A]'
+                }`}
+              >
+                <NotebookPen className="w-2.5 h-2.5 shrink-0" />
+                <span className="truncate">{tag.title}</span>
+              </button>
+            </div>
           );
         })}
+
+        {/* 1b. 框选双入口待确认选区框 */}
+        {showDraftChoice && draftRegionChoice && (
+          <div
+            style={bboxToStyle(draftRegionChoice.bbox)}
+            className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.06)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.14)] pointer-events-none"
+          />
+        )}
 
         {/* 2. 待提问选区框 */}
         {showPending && pendingRegion && (

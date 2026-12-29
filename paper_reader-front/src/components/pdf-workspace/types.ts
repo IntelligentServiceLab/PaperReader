@@ -7,6 +7,7 @@ import type {
   BBox,
   CitationHighlight,
   HighlightColor,
+  NoteTagItem,
   PdfHighlightItem,
   PendingRegion,
   TextBoxStyle,
@@ -48,13 +49,16 @@ export interface PdfWorkspaceProps {
   selectMode: boolean;
   textBoxMode: boolean;
   annotationVisibility: AnnotationLayerVisibility;
-  annotations: AnnotationItem[];
+  annotations?: AnnotationItem[];
+  noteTags?: NoteTagItem[];
   highlights: PdfHighlightItem[];
   equationBBoxesByPage?: Record<number, BBox[]>;
   textBBoxesByPage?: Record<number, BBox[]>;
   visualBBoxesByPage?: Record<number, BBox[]>;
   activeHighlightId?: number | null;
-  activeAnnotationId: string | null;
+  activeAnnotationId?: string | null;
+  activeNoteTagId?: number | null;
+  bindingRegionNoteTag?: NoteTagItem | null;
   pendingRegion: PendingRegion | null;
   visualBBoxes?: BBox[];
   textBBoxes?: BBox[];
@@ -77,8 +81,14 @@ export interface PdfWorkspaceProps {
   onUserScrollIntent?: () => void;
   onSaveProgress: (paperId: string, page: number) => void;
   onRegionSelected: (region: PendingRegion) => void;
+  onCreateNoteFromRegion?: (region: PendingRegion) => void;
+  onClickNoteTag?: (noteTagId: number) => void;
+  onCompleteBindRegion?: (noteTagId: number, region: PendingRegion) => void;
+  onCancelBindRegion?: () => void;
   onAskTextSelection: (region: PendingRegion) => void;
-  onTranslateTextSelection: (region: PendingRegion) => void;
+  onBeforeQuickTranslate?: () => boolean;
+  onPromoteQuickTranslate?: (region: PendingRegion, translatedText: string) => void;
+  paperTitle?: string;
   onCreateHighlight: (payload: {
     pdf_page: number;
     rects: BBox[];
@@ -128,12 +138,15 @@ export interface PageBoxProps {
   selectMode: boolean;
   textBoxMode: boolean;
   annotationVisibility: AnnotationLayerVisibility;
-  annotations: AnnotationItem[];
+  annotations?: AnnotationItem[];
+  noteTags?: NoteTagItem[];
   highlights: PdfHighlightItem[];
   highlightStyle: HighlightDisplayStyle;
   focusedHighlightId: number | null;
-  activeAnnotationId: string | null;
+  activeAnnotationId?: string | null;
+  activeNoteTagId?: number | null;
   pendingRegion: PendingRegion | null;
+  draftRegionChoice?: PendingRegion | null;
   visualBBoxes?: BBox[];
   textBBoxes?: BBox[];
   tocHighlight?: TocHighlightTarget | null;
@@ -149,6 +162,7 @@ export interface PageBoxProps {
   getCachedTextContent: (pageNum: number) => Promise<TextContent>;
   onPageMeasured: (pageNum: number, node: HTMLDivElement | null) => void;
   onRegionSelected: (region: PendingRegion) => void;
+  onClickNoteTag?: (noteTagId: number) => void;
   onDropDraftTextBox: (
     pageNum: number,
     x0: number,

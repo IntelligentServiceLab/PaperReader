@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS messages (
     citation_targets_json TEXT NOT NULL DEFAULT '{}',
     user_images_json TEXT NOT NULL DEFAULT '[]',
     region_crops_json TEXT NOT NULL DEFAULT '{}',
+    region_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE,
     FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE SET NULL
@@ -253,6 +254,42 @@ def _row_to_thread(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _parse_region_meta(raw: Any) -> dict[str, Any] | None:
+    """安全解析消息中持久化的选区元数据；缺失或非法时返回 None。"""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict) or not parsed:
+        return None
+    pdf_page = parsed.get("pdf_page")
+    bbox = parsed.get("bbox")
+    if (
+        isinstance(pdf_page, bool)
+        or not isinstance(pdf_page, (int, float))
+        or int(pdf_page) < 1
+        or not isinstance(bbox, (list, tuple))
+        or len(bbox) != 4
+    ):
+        return None
+    try:
+        bbox_list = [round(float(v), 2) for v in bbox]
+    except (TypeError, ValueError):
+        return None
+    if bbox_list[2] <= bbox_list[0] or bbox_list[3] <= bbox_list[1]:
+        return None
+    result: dict[str, Any] = {
+        "pdf_page": int(pdf_page),
+        "bbox": bbox_list,
+    }
+    selected_text = parsed.get("selected_text")
+    if isinstance(selected_text, str) and selected_text.strip():
+        result["selected_text"] = selected_text.strip()[:500]
+    return result
+
+
 def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
     """将 messages 表的一行转换为结构化字典。
 
@@ -282,6 +319,12 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
             region_crops = {}
     except (ValueError, TypeError):
         region_crops = {}
+    raw_region_meta = (
+        row["region_json"]
+        if "region_json" in keys and row["region_json"]
+        else "{}"
+    )
+    region_meta = _parse_region_meta(raw_region_meta)
     return {
         "message_id": row["message_id"],
         "thread_id": row["thread_id"],
@@ -291,6 +334,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         "citation_targets": json.loads(row["citation_targets_json"]),
         "user_images": user_images,
         "region_crops": region_crops,
+        "region_meta": region_meta,
         "created_at": row["created_at"],
     }
 
@@ -365,6 +409,10 @@ class AgentStore:
         if "region_crops_json" not in msg_cols:
             self._conn.execute(
                 "ALTER TABLE messages ADD COLUMN region_crops_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        if "region_json" not in msg_cols:
+            self._conn.execute(
+                "ALTER TABLE messages ADD COLUMN region_json TEXT NOT NULL DEFAULT '{}'"
             )
         ingest_cols = {
             row["name"]
@@ -693,6 +741,47 @@ class AgentStore:
             "paper_id": paper_id,
         }
 
+    def rename_thread(self, thread_id: str, title: str) -> dict[str, Any]:
+        """重命名指定会话并刷新 updated_at（清洗首尾空白并限制最长 120 字符）。
+
+        参数：
+            thread_id：目标会话 ID。
+            title：新会话标题。
+        """
+        self._require_thread(thread_id)
+        cleaned = (title or "").strip()[:120]
+        if not cleaned:
+            raise ValueError("会话标题不能为空。")
+        now = _utc_now()
+        with self._conn:
+            self._conn.execute(
+                "UPDATE threads SET title = ?, updated_at = ? WHERE thread_id = ?",
+                (cleaned, now, thread_id),
+            )
+        row = self._require_thread(thread_id)
+        return _row_to_thread(row)
+
+    def delete_thread(self, thread_id: str) -> dict[str, Any]:
+        """删除指定会话（级联清理消息、运行记录、纪元状态及历史 1:1 绑定的旧标签）。
+
+        参数：
+            thread_id：目标会话 ID。
+
+        返回：
+            包含 `deleted`、`thread_id`、`paper_id` 与 `annotation_id` 的确认字典。
+        """
+        row = self._require_thread(thread_id)
+        paper_id = str(row["paper_id"])
+        ann_id = row["annotation_id"]
+        with self._conn:
+            self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thread_id,))
+        return {
+            "deleted": True,
+            "thread_id": thread_id,
+            "paper_id": paper_id,
+            "annotation_id": ann_id,
+        }
+
     def list_threads(self, paper_id: str | None = None) -> list[dict[str, Any]]:
         """列出全部会话或指定论文的会话，按最近更新时间倒序排列。
 
@@ -741,6 +830,7 @@ class AgentStore:
         citation_targets: dict[str, Any] | None = None,
         user_images: list[dict[str, Any]] | None = None,
         region_crops: dict[str, Any] | None = None,
+        region_meta: dict[str, Any] | None = None,
         message_id: str | None = None,
     ) -> dict[str, Any]:
         """向指定会话追加一条用户或助手消息，并同步更新会话的 updated_at。
@@ -753,6 +843,7 @@ class AgentStore:
             citation_targets：可选引用回指高亮字典（键为 `E1`/`R1` 等引用编号），默认空字典。
             user_images：可选用户附图轻量元数据列表（仅存相对路径 `path` 与文件名 `name`）。
             region_crops：可选前端选区裁图元数据字典（键为 `focus` / `context`）。
+            region_meta：可选持久化选区上下文元数据 `{pdf_page, bbox, selected_text?}`。
             message_id：可选自定义消息 ID；省略时自动生成唯一 ID。
 
         返回：
@@ -781,14 +872,15 @@ class AgentStore:
                         "path": str(slot.get("path") or ""),
                         "name": str(slot.get("name") or ""),
                     }
+        safe_region_meta = _parse_region_meta(region_meta) if region_meta is not None else None
         with self._conn:
             self._conn.execute(
                 """
                 INSERT INTO messages (
                     message_id, thread_id, run_id, role, content,
-                    citation_targets_json, user_images_json, region_crops_json, created_at
+                    citation_targets_json, user_images_json, region_crops_json, region_json, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     msg_id,
@@ -799,6 +891,7 @@ class AgentStore:
                     _dump_json(targets),
                     _dump_json(safe_user_images),
                     _dump_json(safe_region_crops),
+                    _dump_json(safe_region_meta or {}),
                     now,
                 ),
             )

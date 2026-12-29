@@ -100,6 +100,7 @@ class AiConfigControllerWebTest {
                 .mineruTokenMasked(null)
                 .platformMineruUsed(2)
                 .platformMineruLimit(3)
+                .customHeaders(java.util.Collections.singletonMap("CommandCode-Session-Id", "{{session_id}}"))
                 .build();
 
         when(userAiConfigService.getConfig(7L)).thenReturn(resp);
@@ -128,7 +129,8 @@ class AiConfigControllerWebTest {
                 .andExpect(jsonPath("$.data.llm_configured").value(true))
                 .andExpect(jsonPath("$.data.api_key_masked").value("sk-****9f3a"))
                 .andExpect(jsonPath("$.data.platform_mineru_used").value(2))
-                .andExpect(jsonPath("$.data.platform_mineru_limit").value(3));
+                .andExpect(jsonPath("$.data.platform_mineru_limit").value(3))
+                .andExpect(jsonPath("$.data.custom_headers.CommandCode-Session-Id").value("{{session_id}}"));
 
         mockMvc.perform(put("/api/v1/ai-config")
                         .header("Authorization", "Bearer " + token)

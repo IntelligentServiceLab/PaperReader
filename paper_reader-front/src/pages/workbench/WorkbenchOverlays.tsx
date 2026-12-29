@@ -1,12 +1,28 @@
-import { AlertCircle, KeyRound, X } from 'lucide-react';
+import { AlertCircle, Check, KeyRound, RotateCcw, X } from 'lucide-react';
 import { AccountSecurityModal } from '../../components/AccountSecurityModal';
 import { AiSettingsModal } from '../../components/AiSettingsModal';
 import { ImagePreviewModal } from '../../components/ImagePreviewModal';
 import { PptStudioModal } from '../../components/PptStudioModal';
+import { SaveToNoteModal } from '../../components/SaveToNoteModal';
+import {
+  NoteEditorModal,
+  type NoteEditorSavePayload,
+  type NoteEditorTarget,
+} from '../../components/sidebar/NoteEditorModal';
 import { UploadPaperModal, type BatchUploadSummary } from '../../components/UploadPaperModal';
 import { UsageModal } from '../../components/UsageModal';
 import { UserGuideModal } from '../../components/UserGuideModal';
-import type { AiConfigStatus } from '../../types/workbench';
+import type {
+  AiConfigStatus,
+  AppendNoteTagPayload,
+  CreateNoteTagPayload,
+  NoteTagItem,
+  OrganizeNotePreviewPayload,
+  OrganizeNotePreviewResponse,
+  SaveToNoteDraft,
+  UndoNoteBannerState,
+  UpdateNoteTagPayload,
+} from '../../types/workbench';
 
 interface WorkbenchOverlaysProps {
   uploadOpen: boolean;
@@ -37,6 +53,30 @@ interface WorkbenchOverlaysProps {
   onLogoutAll: () => Promise<void>;
   previewImg: { src: string; caption: string } | null;
   onClosePreview: () => void;
+  saveToNoteDraft: SaveToNoteDraft | null;
+  noteTags: NoteTagItem[];
+  onCloseSaveToNote: () => void;
+  onCreateNoteTag: (payload: CreateNoteTagPayload) => Promise<NoteTagItem>;
+  onAppendNoteTag: (id: number, payload: AppendNoteTagPayload) => Promise<NoteTagItem>;
+  onUpdateNoteTag: (
+    id: number,
+    payload: UpdateNoteTagPayload,
+    options?: { recordUndo?: boolean }
+  ) => Promise<NoteTagItem>;
+  onOrganizePreview: (
+    payload: OrganizeNotePreviewPayload,
+    signal?: AbortSignal
+  ) => Promise<OrganizeNotePreviewResponse>;
+  onBeforeAiOrganize?: () => boolean;
+  onSavedNoteNotice?: (message: string) => void;
+  createRegionNoteTarget: NoteEditorTarget | null;
+  onCloseCreateRegionNote: () => void;
+  onSaveCreateRegionNote: (target: NoteEditorTarget, payload: NoteEditorSavePayload) => Promise<void>;
+  undoNoteBanner: UndoNoteBannerState | null;
+  onUndoNoteOverwrite: () => void;
+  onDismissUndoBanner: () => void;
+  toastNotice: string | null;
+  onDismissToast: () => void;
   gateHint: string | null;
   bannerError: string | null;
   onDismissBanner: () => void;
@@ -68,6 +108,23 @@ export function WorkbenchOverlays({
   onLogoutAll,
   previewImg,
   onClosePreview,
+  saveToNoteDraft,
+  noteTags,
+  onCloseSaveToNote,
+  onCreateNoteTag,
+  onAppendNoteTag,
+  onUpdateNoteTag,
+  onOrganizePreview,
+  onBeforeAiOrganize,
+  onSavedNoteNotice,
+  createRegionNoteTarget,
+  onCloseCreateRegionNote,
+  onSaveCreateRegionNote,
+  undoNoteBanner,
+  onUndoNoteOverwrite,
+  onDismissUndoBanner,
+  toastNotice,
+  onDismissToast,
   gateHint,
   bannerError,
   onDismissBanner,
@@ -110,6 +167,73 @@ export function WorkbenchOverlays({
         caption={previewImg?.caption ?? ''}
         onClose={onClosePreview}
       />
+
+      <SaveToNoteModal
+        draft={saveToNoteDraft}
+        noteTags={noteTags}
+        onClose={onCloseSaveToNote}
+        onCreateNoteTag={onCreateNoteTag}
+        onAppendNoteTag={onAppendNoteTag}
+        onUpdateNoteTag={onUpdateNoteTag}
+        onOrganizePreview={onOrganizePreview}
+        onBeforeAiOrganize={onBeforeAiOrganize}
+        onSavedNotice={onSavedNoteNotice}
+      />
+
+      <NoteEditorModal
+        target={createRegionNoteTarget}
+        onClose={onCloseCreateRegionNote}
+        onSave={onSaveCreateRegionNote}
+      />
+
+      {/* 覆盖精读笔记后的 8 秒撤销横幅 */}
+      {undoNoteBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ios-card fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-[#1C1917] text-white border border-white/15 rounded-2xl shadow-2xl px-4 py-2.5 flex items-center gap-3 max-w-[92vw]"
+        >
+          <span className="text-[12.5px] truncate">
+            已更新精读笔记「{undoNoteBanner.title}」
+          </span>
+          <button
+            type="button"
+            onClick={onUndoNoteOverwrite}
+            className="ios-press h-7 px-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>撤销</span>
+          </button>
+          <button
+            type="button"
+            onClick={onDismissUndoBanner}
+            aria-label="关闭撤销提示"
+            className="p-1 rounded-md text-white/60 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 轻量成功提示 */}
+      {toastNotice && !undoNoteBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="ios-card fixed bottom-5 left-1/2 -translate-x-1/2 z-40 bg-white border border-[#A7F3D0] shadow-lg rounded-2xl px-3.5 py-2 flex items-center gap-2 max-w-[90vw]"
+        >
+          <Check className="w-4 h-4 text-[#059669] shrink-0" />
+          <span className="text-[12.5px] text-[#065F46] truncate">{toastNotice}</span>
+          <button
+            type="button"
+            onClick={onDismissToast}
+            aria-label="关闭提示"
+            className="p-0.5 rounded text-[#6EE7B7] hover:text-[#065F46] cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {gateHint && (
         <div

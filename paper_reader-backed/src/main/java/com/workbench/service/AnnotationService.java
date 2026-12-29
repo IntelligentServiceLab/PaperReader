@@ -6,6 +6,7 @@ import com.workbench.common.BizException;
 import com.workbench.common.CropUrlRewriter;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAnnotationAcl;
@@ -35,6 +36,12 @@ public class AnnotationService {
     private final PythonAiClient pythonAiClient;
     private final UserAiConfigService userAiConfigService;
     private final AiUsageLedgerMapper aiUsageLedgerMapper;
+    private NoteTagService noteTagService;
+
+    @Autowired(required = false)
+    public void setNoteTagService(NoteTagService noteTagService) {
+        this.noteTagService = noteTagService;
+    }
 
     @Autowired
     public AnnotationService(UserAnnotationAclMapper userAnnotationAclMapper,
@@ -168,6 +175,9 @@ public class AnnotationService {
                 throw ex;
             }
         }
+        if (noteTagService != null && StringUtils.hasText(acl.getAnnotationId()) && StringUtils.hasText(acl.getNote())) {
+            noteTagService.migrateSingleLegacyAclIfNeeded(acl);
+        }
         userAnnotationAclMapper.deleteById(acl.getId());
         return deletedResp;
     }
@@ -180,37 +190,110 @@ public class AnnotationService {
             return empty;
         }
 
+        // 全量查出当前用户在该论文下的全部会话（含历史带 annotation_id 的旧会话），统一收敛到「对话」Tab。
         List<UserAnnotationAcl> userAcls = userAnnotationAclMapper.selectList(
                 Wrappers.<UserAnnotationAcl>lambdaQuery()
                         .eq(UserAnnotationAcl::getUserId, userId)
                         .eq(UserAnnotationAcl::getPaperId, paperId)
         );
-        Set<String> allowedThreadIds = userAcls == null
-                ? Collections.emptySet()
-                : userAcls.stream()
-                        .map(UserAnnotationAcl::getThreadId)
-                        .collect(Collectors.toSet());
+        Map<String, UserAnnotationAcl> aclByThreadId = new HashMap<>();
+        if (userAcls != null) {
+            for (UserAnnotationAcl acl : userAcls) {
+                if (StringUtils.hasText(acl.getThreadId())) {
+                    aclByThreadId.put(acl.getThreadId(), acl);
+                }
+            }
+        }
 
         Map<String, Object> pythonResp = pythonAiClient.getPaperThreads(paperId);
         List<Map<String, Object>> filtered = filterByIdKey(
                 pythonResp != null ? pythonResp.get("threads") : null,
                 "thread_id",
-                allowedThreadIds
-        );
+                aclByThreadId.keySet()
+        ).stream()
+                .map(item -> {
+                    Map<String, Object> copy = new HashMap<>(item);
+                    UserAnnotationAcl acl = aclByThreadId.get(copy.get("thread_id"));
+                    if (acl != null && StringUtils.hasText(acl.getTitle())) {
+                        copy.put("title", acl.getTitle());
+                    }
+                    return copy;
+                })
+                .collect(Collectors.toList());
 
         Map<String, Object> result = new HashMap<>();
         result.put("threads", filtered);
         return result;
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> openThread(Long userId, String threadId) {
         UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
         paperService.assertUserHasPaper(userId, acl.getPaperId());
 
-        Map<String, Object> opened = pythonAiClient.openThread(threadId);
+        Map<String, Object> opened = new HashMap<>(pythonAiClient.openThread(threadId));
         CropUrlRewriter.rewriteSentImagesInMap(opened);
         CropUrlRewriter.rewriteMessageUserImagesInMap(opened);
+        Object thrObj = opened.get("thread");
+        if (thrObj instanceof Map && StringUtils.hasText(acl.getTitle())) {
+            Map<String, Object> thrCopy = new HashMap<>((Map<String, Object>) thrObj);
+            thrCopy.put("title", acl.getTitle());
+            opened.put("thread", thrCopy);
+        }
         return opened;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> renameThread(Long userId, String threadId, UpdateThreadRequest request) {
+        UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+        String rawTitle = request != null ? request.getTitle() : null;
+        String trimmed = rawTitle != null ? rawTitle.trim() : "";
+        if (!StringUtils.hasText(trimmed)) {
+            throw BizException.badRequest("对话标题不能为空");
+        }
+        if (trimmed.length() > 120) {
+            trimmed = trimmed.substring(0, 120);
+        }
+
+        Map<String, Object> pyResp = pythonAiClient.renameThread(threadId, trimmed);
+        LocalDateTime now = LocalDateTime.now();
+        acl.setTitle(trimmed);
+        acl.setUpdatedAt(now);
+        userAnnotationAclMapper.updateById(acl);
+
+        Map<String, Object> updated = pyResp != null ? new HashMap<>(pyResp) : new HashMap<>();
+        updated.put("thread_id", threadId);
+        updated.put("paper_id", acl.getPaperId());
+        updated.put("title", trimmed);
+        return updated;
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> deleteThread(Long userId, String threadId) {
+        UserAnnotationAcl acl = requireOwnedThread(userId, threadId);
+        paperService.assertUserHasPaper(userId, acl.getPaperId());
+
+        Map<String, Object> deletedResp;
+        try {
+            deletedResp = pythonAiClient.deleteThread(threadId);
+        } catch (BizException ex) {
+            // Python 侧已不存在时幂等放行，确保 MySQL ACL 孤儿记录可被清理。
+            if (ex.getCode() == 404) {
+                deletedResp = new HashMap<>();
+                deletedResp.put("deleted", true);
+                deletedResp.put("thread_id", threadId);
+                deletedResp.put("paper_id", acl.getPaperId());
+                deletedResp.put("annotation_id", acl.getAnnotationId());
+            } else {
+                throw ex;
+            }
+        }
+        if (noteTagService != null && StringUtils.hasText(acl.getAnnotationId()) && StringUtils.hasText(acl.getNote())) {
+            noteTagService.migrateSingleLegacyAclIfNeeded(acl);
+        }
+        userAnnotationAclMapper.deleteById(acl.getId());
+        return deletedResp;
     }
 
     public Map<String, Object> compactThread(Long userId, String threadId) {

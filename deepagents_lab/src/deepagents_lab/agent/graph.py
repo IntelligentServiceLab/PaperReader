@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -102,6 +103,21 @@ from .tools import PaperToolchain
 
 _VALID_ROUTES = {"chitchat", "clarify", "paper_qa", "visual_direct"}
 _DEFAULT_VISUAL_QUESTION = "请结合图片内容进行详细解析。"
+_GENERIC_TITLES_RE = re.compile(
+    r"^(?:第\s*\d+\s*页选区|选区对话|新对话|未命名对话|图片提问|解释这段|解释一下|这是什么)$"
+)
+
+
+def _clean_planner_thread_title(raw: Any) -> str:
+    """清洗 planner 顺手生成的会话短标题，过滤引号、尾部标点及无意义泛化词。"""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = re.sub(r"\s+", " ", raw).strip()
+    cleaned = cleaned.strip("\"'“”‘’「」『』《》`")
+    cleaned = cleaned.rstrip("。！？!?.,，;；:：").strip()
+    if not cleaned or _GENERIC_TITLES_RE.match(cleaned):
+        return ""
+    return cleaned[:40]
 
 
 class GraphState(AgentState, total=False):
@@ -116,6 +132,7 @@ class GraphState(AgentState, total=False):
     calculations: list[CalculationRecord]
     available_objects: list[AvailableObject]
     clarify_message: str
+    thread_title: str
     sent_images: list[SentImage]
     user_images: list[dict[str, Any]]
     region_crops: dict[str, Any]
@@ -218,6 +235,8 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     need_parent_ids = _filter_parent_ids(decision.get("need_parent_ids"))
     calculations = _clean_str_list(decision.get("calculations"))
     clarify_message = "" if ((user_images or origin_anchor or has_region_crops) and route != "clarify") else str(decision.get("clarify_message") or "").strip()
+    # 仅首轮对话（history 为空）采纳 planner 生成的语义短标题，后续追问不篡改既有标题。
+    thread_title = _clean_planner_thread_title(decision.get("thread_title")) if not history else ""
 
     if route == "paper_qa":
         # 若用户已框选图表/公式对象且未附带前端局部裁图、规划器又漏填 need_visual_ids，则确定性补齐重叠度最高的对象。
@@ -251,6 +270,7 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         "pending_calculations": calculations,
         "executed_queries": [],
         "clarify_message": clarify_message,
+        "thread_title": thread_title,
     }
     # 带图 paper_qa 强制收紧硬预算：最多 1 步、最多 2 次工具调用，杜绝多轮反思空转。
     if user_images and route == "paper_qa":
@@ -968,8 +988,14 @@ def verify_and_persist_node(state: GraphState, deps: AgentDependencies) -> dict[
 
     thread_id = state.get("thread_id") or ""
     run_id = state.get("run_id") or ""
+    planner_title = _clean_planner_thread_title(state.get("thread_title"))
     usage_snapshot = _snapshot_usage()
     if deps.store is not None and thread_id and run_id:
+        if planner_title and not (state.get("history") or []):
+            try:
+                deps.store.rename_thread(thread_id, planner_title)
+            except (KeyError, ValueError):
+                pass
         deps.store.append_message(
             thread_id,
             "assistant",
@@ -1098,6 +1124,7 @@ def run_paper_agent(
     run_id: str | None = None,
     user_images: list[dict[str, Any]] | None = None,
     region_crops: dict[str, Any] | None = None,
+    user_region_meta: dict[str, Any] | None = None,
     force_reattach_visuals: bool = False,
     context_window_tokens: int | None = None,
     context_window_source: str | None = None,
@@ -1170,6 +1197,7 @@ def run_paper_agent(
             run_id=active_run_id,
             user_images=stored_user_images,
             region_crops=stored_region_crops,
+            region_meta=user_region_meta,
         )
 
     graph = build_paper_agent_graph(
@@ -1280,6 +1308,7 @@ def run_paper_agent(
     return {
         "paper_id": paper_id,
         "thread_id": thread_id,
+        "thread_title": _clean_planner_thread_title(final_state.get("thread_title")),
         "run_id": active_run_id,
         "route": final_state.get("route", "paper_qa"),
         "complexity": final_state.get("complexity", "complex"),

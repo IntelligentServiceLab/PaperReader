@@ -1,16 +1,20 @@
 /**
- * 左侧栏入口组件：编排 ./sidebar 下的目录大纲、页面缩略图、批注面板与全篇会话面板。
+ * 左侧栏入口组件：编排 ./sidebar 下的目录大纲、页面缩略图、精读笔记/批注面板与统一对话面板。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TocItem, ViewportAnchor } from '../types/workbench';
 import {
-  isCommentedAnnotation,
   isCommentedHighlight,
   isPlainHighlight,
   isTextBoxHighlight,
 } from '../utils/exportNotes';
 import { AnnotationsPanel } from './sidebar/AnnotationsPanel';
 import { AnnotationsToolbar } from './sidebar/AnnotationsToolbar';
+import {
+  NoteEditorModal,
+  type NoteEditorSavePayload,
+  type NoteEditorTarget,
+} from './sidebar/NoteEditorModal';
 import { OutlinePanel } from './sidebar/OutlinePanel';
 import { SidebarTabs } from './sidebar/SidebarTabs';
 import { ThumbnailsPanel } from './sidebar/ThumbnailsPanel';
@@ -60,10 +64,10 @@ export function LeftSidebar({
   toc,
   viewportAnchor = null,
   scrollIntentVersion = 0,
-  annotations,
+  noteTags,
   highlights,
   threads,
-  activeAnnotationId,
+  activeNoteTagId,
   activeHighlightId = null,
   activeThreadId,
   busy,
@@ -71,13 +75,18 @@ export function LeftSidebar({
   onJumpToPage,
   onJumpToTocItem,
   onJumpToHighlightRect,
-  onOpenAnnotation,
-  onUpdateAnnotation,
-  onDeleteAnnotation,
+  onJumpToNoteTag,
+  onCreateNoteTag,
+  onUpdateNoteTag,
+  onDeleteNoteTag,
+  onStartBindRegion,
   onUpdateHighlightContent,
   onChangeHighlightColor,
   onDeleteHighlight,
   onOpenThread,
+  onNewThread,
+  onRenameThread,
+  onDeleteThread,
   onExportNotes,
 }: LeftSidebarProps) {
   const [tocSubTab, setTocSubTab] = useState<TocSubTab>(() => readStoredTocSubTab());
@@ -92,15 +101,14 @@ export function LeftSidebar({
 
   const [annFilter, setAnnFilter] = useState<AnnotationFilter>('commented');
   const [filterText, setFilterText] = useState('');
+  const [editingState, setEditingState] = useState<{
+    target: NoteEditorTarget;
+    onSave: (target: NoteEditorTarget, payload: NoteEditorSavePayload) => Promise<void>;
+  } | null>(null);
 
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const freeThreads = useMemo(
-    () => threads.filter((t) => !t.annotation_id),
-    [threads]
-  );
-
-  const totalNotesCount = highlights.length + annotations.length;
+  const totalNotesCount = highlights.length + noteTags.length;
 
   const { commentedCount, plainHighlightsCount, visibleNotesCount } = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -114,7 +122,7 @@ export function LeftSidebar({
       if (isCommented) commented += 1;
       if (isPlain) plain += 1;
 
-      if (annFilter === 'ai') continue;
+      if (annFilter === 'note_tag') continue;
       if (annFilter === 'commented' && !isCommented) continue;
       if (annFilter === 'highlight_only' && !isPlain) continue;
       if (annFilter === 'textbox' && !isTextBoxHighlight(hl)) continue;
@@ -136,17 +144,18 @@ export function LeftSidebar({
       visible += 1;
     }
 
-    for (const ann of annotations) {
-      const isCommented = isCommentedAnnotation(ann);
-      if (isCommented) commented += 1;
+    for (const tag of noteTags) {
+      // 精读笔记始终计入「批注」总数
+      commented += 1;
 
-      if (annFilter !== 'all' && annFilter !== 'ai' && annFilter !== 'commented') continue;
-      if (annFilter === 'commented' && !isCommented) continue;
+      if (annFilter !== 'all' && annFilter !== 'note_tag' && annFilter !== 'commented') continue;
       if (q) {
-        const textMatch = (ann.selected_text ?? '').toLowerCase().includes(q);
-        const noteMatch = (ann.note ?? '').toLowerCase().includes(q);
-        const titleMatch = (ann.title ?? '').toLowerCase().includes(q);
-        const pageMatch = `p.${ann.pdf_page} 第${ann.pdf_page}页`.toLowerCase().includes(q);
+        const textMatch = (tag.selected_text ?? '').toLowerCase().includes(q);
+        const noteMatch = (tag.content_md ?? '').toLowerCase().includes(q);
+        const titleMatch = (tag.title ?? '').toLowerCase().includes(q);
+        const pageMatch = tag.pdf_page
+          ? `p.${tag.pdf_page} 第${tag.pdf_page}页`.toLowerCase().includes(q)
+          : '全篇主题'.includes(q);
         if (!textMatch && !noteMatch && !titleMatch && !pageMatch) continue;
       }
       visible += 1;
@@ -157,7 +166,33 @@ export function LeftSidebar({
       plainHighlightsCount: plain,
       visibleNotesCount: visible,
     };
-  }, [highlights, annotations, annFilter, filterText]);
+  }, [highlights, noteTags, annFilter, filterText]);
+
+  const handleOpenCreateGlobalNote = () => {
+    setEditingState({
+      target: {
+        kind: 'note_tag',
+        id: 'new-global',
+        page: null,
+        modalTitle: '新建全篇主题精读笔记',
+        badgeText: '精读笔记',
+        initialTitle: '',
+        titlePlaceholder: '例如：本文核心方法与实验局限总结',
+        titleRequired: true,
+        titleMaxLength: 255,
+        initialValue: '',
+        placeholder: '记录全篇主旨、推导或跨章节关联（支持 Markdown 与 $LaTeX$ 公式）…',
+      },
+      onSave: async (_target, payload) => {
+        await onCreateNoteTag({
+          title: payload.title,
+          content_md: payload.note,
+          pdf_page: null,
+          bbox: null,
+        });
+      },
+    });
+  };
 
   const [tocLock, setTocLock] = useState<TocLock | null>(null);
   const latestAnchorRef = useRef<ViewportAnchor | null>(null);
@@ -253,7 +288,7 @@ export function LeftSidebar({
         tocSubTab={tocSubTab}
         onTocSubTabChange={updateTocSubTab}
         totalNotesCount={totalNotesCount}
-        freeThreadsCount={freeThreads.length}
+        freeThreadsCount={threads.length}
       />
 
       {/* Annotations Search + Color Filter + Export Bar */}
@@ -263,14 +298,17 @@ export function LeftSidebar({
           onFilterTextChange={setFilterText}
           annFilter={annFilter}
           onAnnFilterChange={setAnnFilter}
-          annotations={annotations}
+          noteTags={noteTags}
           highlights={highlights}
+          threads={threads}
           commentedCount={commentedCount}
           plainHighlightsCount={plainHighlightsCount}
+          noteTagsCount={noteTags.length}
           visibleCount={visibleNotesCount}
           totalNotesCount={totalNotesCount}
           exportingNotes={exportingNotes}
-          exportDisabled={(!annotations.length && !highlights.length) || exportingNotes}
+          exportDisabled={(!noteTags.length && !highlights.length && !threads.length) || exportingNotes}
+          onCreateGlobalNote={handleOpenCreateGlobalNote}
           onExportNotes={onExportNotes}
         />
       )}
@@ -304,20 +342,25 @@ export function LeftSidebar({
 
         {activeTab === 'annotations' && (
           <AnnotationsPanel
-            annotations={annotations}
+            noteTags={noteTags}
             highlights={highlights}
+            threads={threads}
             totalNotesCount={totalNotesCount}
             plainHighlightsCount={plainHighlightsCount}
-            activeAnnotationId={activeAnnotationId}
+            activeNoteTagId={activeNoteTagId}
             activeHighlightId={activeHighlightId}
             busy={busy}
             annFilter={annFilter}
             onAnnFilterChange={setAnnFilter}
             filterText={filterText}
             onJumpToHighlightRect={onJumpToHighlightRect}
-            onOpenAnnotation={onOpenAnnotation}
-            onUpdateAnnotation={onUpdateAnnotation}
-            onDeleteAnnotation={onDeleteAnnotation}
+            onJumpToNoteTag={onJumpToNoteTag}
+            onOpenEditor={(target, onSave) => setEditingState({ target, onSave })}
+            onCreateGlobalNote={handleOpenCreateGlobalNote}
+            onUpdateNoteTag={onUpdateNoteTag}
+            onDeleteNoteTag={onDeleteNoteTag}
+            onStartBindRegion={onStartBindRegion}
+            onOpenSourceThread={onOpenThread}
             onUpdateHighlightContent={onUpdateHighlightContent}
             onChangeHighlightColor={onChangeHighlightColor}
             onDeleteHighlight={onDeleteHighlight}
@@ -326,14 +369,27 @@ export function LeftSidebar({
 
         {activeTab === 'threads' && (
           <ThreadsPanel
-            freeThreads={freeThreads}
+            threads={threads}
             activeThreadId={activeThreadId}
-            activeAnnotationId={activeAnnotationId}
+            busy={busy}
             onOpenThread={onOpenThread}
+            onNewThread={onNewThread}
+            onRenameThread={onRenameThread}
+            onDeleteThread={onDeleteThread}
           />
         )}
         </div>
       </div>
+
+      <NoteEditorModal
+        target={editingState?.target ?? null}
+        onClose={() => setEditingState(null)}
+        onSave={async (target, payload) => {
+          if (editingState) {
+            await editingState.onSave(target, payload);
+          }
+        }}
+      />
     </aside>
   );
 }

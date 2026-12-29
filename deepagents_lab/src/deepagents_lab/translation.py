@@ -2381,3 +2381,62 @@ class TranslationCoordinator:
             self.rate_limiter.remove_backoff_listener(_on_backoff)
             with self._lock:
                 self._active_runs = max(0, self._active_runs - 1)
+
+
+def quick_translate_text(
+    text: str,
+    llm_caller: TranslationLLM,
+    *,
+    target_lang: str = "zh-CN",
+    context_hint: str = "",
+) -> dict[str, Any]:
+    """无状态轻量学术划词快译（不写 SQLite 缓存、不建对话/标签，返回译文与 Token 用量）。
+
+    参数：
+        text：用户划选的原文文本（1–4000 字符）。
+        llm_caller：调用上游 OpenAI 兼容模型的回调，返回 `(content, usage)`。
+        target_lang：目标翻译语种（默认 `"zh-CN"`）。
+        context_hint：可选论文标题或语境提示，提升术语一致性。
+
+    返回：
+        包含 `translated_text` 与 `usage` 的字典。
+    """
+    cleaned_text = (text or "").strip()
+    if not cleaned_text:
+        raise ValueError("待翻译文本不能为空。")
+    lang = (target_lang or "zh-CN").strip() or "zh-CN"
+    hint = (context_hint or "").strip()[:300]
+
+    sys_prompt = (
+        f"你是严谨的学术论文翻译助手，请将用户给出的文本精准直译为 {lang}。\n"
+        "要求：\n"
+        "1. 保留关键英文专业术语/缩写（必要时用括号标注）、数学符号与 LaTeX 公式原样不动；\n"
+        "2. 语言自然凝练、忠实原文逻辑，不增删事实；\n"
+        "3. 直接输出译文正文，不要输出任何开场白、解释或多余引号。"
+    )
+    user_content = f"论文语境：{hint}\n\n待翻译文本：\n{cleaned_text}" if hint else cleaned_text
+
+    t0 = time.perf_counter()
+    raw_reply, call_usage = llm_caller(
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_content},
+        ]
+    )
+    duration_ms = max(0, int((time.perf_counter() - t0) * 1000))
+    translated = (raw_reply or "").strip()
+    prompt_tokens = int((call_usage or {}).get("prompt_tokens") or 0)
+    completion_tokens = int((call_usage or {}).get("completion_tokens") or 0)
+    cached_tokens = int((call_usage or {}).get("cached_tokens") or 0)
+    total_tokens = int((call_usage or {}).get("total_tokens") or (prompt_tokens + completion_tokens))
+    return {
+        "translated_text": translated,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "cached_tokens": cached_tokens,
+            "duration_ms": duration_ms,
+            "llm_calls": 1,
+        },
+    }

@@ -220,6 +220,22 @@ export async function openThreadApi(threadId: string): Promise<OpenThreadRespons
   return apiJson<OpenThreadResponse>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
 }
 
+export async function renameThreadApi(
+  threadId: string,
+  title: string
+): Promise<ThreadItem> {
+  return apiJson<ThreadItem>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteThreadApi(threadId: string): Promise<void> {
+  await apiJson<unknown>(`/api/v1/threads/${encodeURIComponent(threadId)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function compactThreadApi(threadId: string): Promise<CompactThreadResponse> {
   return apiJson<CompactThreadResponse>(
     `/api/v1/threads/${encodeURIComponent(threadId)}/compact`,

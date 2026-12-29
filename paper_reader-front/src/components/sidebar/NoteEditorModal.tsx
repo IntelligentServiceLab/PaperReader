@@ -28,14 +28,16 @@ import { MarkdownContent } from '../MarkdownContent';
 export type NoteEditorViewMode = 'edit' | 'split' | 'preview';
 
 export interface NoteEditorTarget {
-  kind: 'annotation' | 'highlight';
+  kind: 'annotation' | 'highlight' | 'note_tag';
   id: string | number;
-  page: number;
+  page?: number | null;
   modalTitle: string;
   badgeText: string;
   badgeBg?: string;
   badgeColor?: string;
   metaText?: string;
+  /** 是否允许在编辑精读笔记时点击 × 解除区域绑定（转为全篇主题笔记）。 */
+  allowClearRegion?: boolean;
   initialTitle: string;
   titlePlaceholder: string;
   titleRequired?: boolean;
@@ -50,6 +52,7 @@ export interface NoteEditorSavePayload {
   note: string;
   titleChanged: boolean;
   noteChanged: boolean;
+  clearRegion?: boolean;
 }
 
 interface NoteEditorModalProps {
@@ -188,6 +191,7 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [regionCleared, setRegionCleared] = useState(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -203,12 +207,13 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
       setSaving(false);
       setErrorMsg(null);
       setConfirmDiscard(false);
+      setRegionCleared(false);
     }
   }
 
   const titleChanged = target ? titleDraft !== target.initialTitle : false;
   const noteChanged = target ? draft !== target.initialValue : false;
-  const isDirty = titleChanged || noteChanged;
+  const isDirty = titleChanged || noteChanged || regionCleared;
 
   useEffect(() => {
     if (!target) return;
@@ -282,6 +287,7 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
         note: draft,
         titleChanged,
         noteChanged,
+        clearRegion: regionCleared || undefined,
       });
       onClose();
     } catch (err) {
@@ -405,16 +411,42 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
                 <h2 className="text-[15px] font-semibold text-[#1C1917] tracking-[-0.01em]">
                   {target.modalTitle}
                 </h2>
-                <span
-                  style={
-                    target.badgeBg || target.badgeColor
-                      ? { backgroundColor: target.badgeBg, color: target.badgeColor }
-                      : undefined
-                  }
-                  className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums"
-                >
-                  P.{target.page}
-                </span>
+                {target.page && target.page >= 1 && !regionCleared ? (
+                  <span
+                    style={
+                      target.badgeBg || target.badgeColor
+                        ? { backgroundColor: target.badgeBg, color: target.badgeColor }
+                        : undefined
+                    }
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-semibold font-mono tabular-nums"
+                  >
+                    <span>P.{target.page}</span>
+                    {target.allowClearRegion && (
+                      <button
+                        type="button"
+                        onClick={() => setRegionCleared(true)}
+                        title="解除 PDF 区域绑定，转为全篇主题笔记"
+                        aria-label="解除区域绑定"
+                        className="p-0.5 -mr-0.5 rounded hover:bg-[#FDE68A] cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] text-[#57606A] text-[10.5px] font-medium">
+                    <span>全篇主题</span>
+                    {regionCleared && target.page && (
+                      <button
+                        type="button"
+                        onClick={() => setRegionCleared(false)}
+                        className="text-[#B45309] hover:underline cursor-pointer"
+                      >
+                        恢复 P.{target.page}
+                      </button>
+                    )}
+                  </span>
+                )}
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#F5F3EE] border border-[#E6E4DD] text-[#57606A] text-[10.5px] font-medium">
                   {target.badgeText}
                 </span>
@@ -455,6 +487,9 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
             type="text"
             value={titleDraft}
             maxLength={target.titleMaxLength}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             onChange={(e) => {
               setTitleDraft(e.target.value);
               if (confirmDiscard) setConfirmDiscard(false);
@@ -533,6 +568,9 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
               <textarea
                 ref={textareaRef}
                 value={draft}
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
                 onChange={(e) => {
                   setDraft(e.target.value);
                   if (confirmDiscard) setConfirmDiscard(false);
@@ -546,7 +584,7 @@ export function NoteEditorModal({ target, onClose, onSave }: NoteEditorModalProp
           )}
 
           {viewMode !== 'edit' && (
-            <div className="flex flex-col min-h-0 bg-[#FAF9F6] overflow-y-auto p-4">
+            <div className="flex flex-col min-h-0 bg-white overflow-y-auto p-4">
               {draft.trim() ? (
                 <MarkdownContent
                   content={draft}

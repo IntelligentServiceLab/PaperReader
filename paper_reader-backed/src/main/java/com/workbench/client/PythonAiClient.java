@@ -3,12 +3,15 @@ package com.workbench.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.common.CustomLlmHeadersHelper;
 import com.workbench.common.UpstreamErrorFormatter;
 import com.workbench.dto.AskRequest;
 import com.workbench.dto.DecryptedLlmConfig;
 import com.workbench.dto.InterruptRequest;
+import com.workbench.dto.OrganizeNotePreviewRequest;
 import com.workbench.dto.PythonIngestResponse;
 import com.workbench.dto.PythonJobStatusResponse;
+import com.workbench.dto.QuickTranslateRequest;
 import com.workbench.dto.TranslateLangRequest;
 import com.workbench.dto.TranslatePagesRequest;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +34,7 @@ import reactor.core.publisher.Mono;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +62,7 @@ public class PythonAiClient {
     public static final String HEADER_USER_LLM_MODEL = "X-User-LLM-Model";
     public static final String HEADER_USER_LLM_CONTEXT_WINDOW = "X-User-LLM-Context-Window";
     public static final String HEADER_USER_LLM_CONTEXT_SOURCE = "X-User-LLM-Context-Source";
+    public static final String HEADER_USER_LLM_CUSTOM_HEADERS = "X-User-LLM-Custom-Headers";
     public static final String HEADER_USER_MINERU_TOKEN = "X-User-Mineru-Token";
 
     private final WebClient pythonWebClient;
@@ -192,6 +197,57 @@ public class PythonAiClient {
         );
     }
 
+    public Map<String, Object> renameThread(String threadId, String title) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("title", title);
+        return executeMono(
+                pythonWebClient.patch()
+                        .uri("/api/threads/{threadId}", threadId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .bodyValue(body)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    public Map<String, Object> deleteThread(String threadId) {
+        return executeMono(
+                pythonWebClient.delete()
+                        .uri("/api/threads/{threadId}", threadId)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    public Map<String, Object> quickTranslate(QuickTranslateRequest request, DecryptedLlmConfig llmConfig) {
+        return executeMono(
+                pythonWebClient.post()
+                        .uri("/api/translate/quick")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, false))
+                        .bodyValue(request)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+        );
+    }
+
+    /**
+     * 调用 Python 无锁无状态 /api/notes/organize 端点做精读笔记 AI 梳理预览（60s 超时保护）。
+     */
+    public Map<String, Object> organizeNote(OrganizeNotePreviewRequest request, DecryptedLlmConfig llmConfig) {
+        return executeMono(
+                pythonWebClient.post()
+                        .uri("/api/notes/organize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
+                        .headers(headers -> applyByokHeaders(headers, llmConfig, false))
+                        .bodyValue(request)
+                        .exchangeToMono(resp -> handleJsonResponse(resp, MAP_TYPE))
+                        .timeout(Duration.ofSeconds(60),
+                                Mono.error(BizException.badGateway("AI 梳理笔记超时，请稍后重试或改用直接保存")))
+        );
+    }
+
     public Map<String, Object> compactThread(String threadId) {
         return compactThread(threadId, null);
     }
@@ -305,6 +361,12 @@ public class PythonAiClient {
         }
         if (StringUtils.hasText(config.getContextWindowSource())) {
             headers.set(HEADER_USER_LLM_CONTEXT_SOURCE, config.getContextWindowSource().trim());
+        }
+        if (config.getCustomHeaders() != null && !config.getCustomHeaders().isEmpty()) {
+            String encodedHeaders = CustomLlmHeadersHelper.encodeBase64Header(config.getCustomHeaders());
+            if (StringUtils.hasText(encodedHeaders)) {
+                headers.set(HEADER_USER_LLM_CUSTOM_HEADERS, encodedHeaders);
+            }
         }
         if (includeMineruToken && StringUtils.hasText(config.getMineruToken())) {
             headers.set(HEADER_USER_MINERU_TOKEN, config.getMineruToken().trim());

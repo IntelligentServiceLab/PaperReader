@@ -9,9 +9,12 @@ import com.workbench.config.AiProperties;
 import com.workbench.config.AuthUserPrincipal;
 import com.workbench.controller.TranslationController;
 import com.workbench.dto.DecryptedLlmConfig;
+import com.workbench.dto.QuickTranslateRequest;
 import com.workbench.dto.TranslatePagesRequest;
+import com.workbench.entity.AiUsageLedger;
 import com.workbench.entity.GroupMember;
 import com.workbench.entity.PaperDoc;
+import com.workbench.mapper.AiUsageLedgerMapper;
 import com.workbench.mapper.GroupMemberMapper;
 import com.workbench.mapper.GroupPaperMapper;
 import com.workbench.mapper.PaperDocMapper;
@@ -19,6 +22,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.codec.ServerSentEvent;
@@ -297,5 +301,67 @@ class TranslationProxyServiceTest {
         BizException retryEx = assertThrows(BizException.class,
                 () -> translationProxyService.retryBlock(99L, "paper-1", "b1", null));
         assertEquals(403, retryEx.getCode());
+    }
+
+    @Test
+    void quickTranslateRecordsUsageLedgerAndAllowsLocalOnlyPaper() {
+        AiUsageLedgerMapper ledgerMapper = org.mockito.Mockito.mock(AiUsageLedgerMapper.class);
+        AiProperties aiProperties = new AiProperties();
+        aiProperties.setSseTimeoutMs(30000L);
+        TranslationProxyService serviceWithLedger = new TranslationProxyService(
+                paperService,
+                userAiConfigService,
+                pythonAiClient,
+                groupMemberMapper,
+                groupPaperMapper,
+                paperDocMapper,
+                ledgerMapper,
+                objectMapper,
+                aiProperties
+        );
+
+        PaperDoc localOnlyDoc = new PaperDoc();
+        localOnlyDoc.setPaperId("paper-local");
+        localOnlyDoc.setParseStatus("LOCAL_ONLY");
+        when(paperService.assertUserHasPaperDoc(12L, "paper-local")).thenReturn(localOnlyDoc);
+        DecryptedLlmConfig llmConfig = sampleLlmConfig();
+        when(userAiConfigService.requireDecryptedLlmConfig(12L)).thenReturn(llmConfig);
+
+        Map<String, Object> usage = new HashMap<>();
+        usage.put("prompt_tokens", 28);
+        usage.put("completion_tokens", 16);
+        usage.put("total_tokens", 44);
+        usage.put("cached_tokens", 0);
+        usage.put("duration_ms", 320);
+        usage.put("llm_calls", 1);
+        Map<String, Object> pyResp = new HashMap<>();
+        pyResp.put("translated_text", "中文学术译文");
+        pyResp.put("usage", usage);
+        when(pythonAiClient.quickTranslate(any(QuickTranslateRequest.class), eq(llmConfig))).thenReturn(pyResp);
+
+        QuickTranslateRequest req = new QuickTranslateRequest();
+        req.setText("Attention is all you need.");
+        req.setTargetLang("zh-CN");
+        req.setContextHint("Transformer");
+
+        Map<String, Object> res = serviceWithLedger.quickTranslate(12L, "paper-local", req);
+        assertEquals("中文学术译文", res.get("translated_text"));
+
+        ArgumentCaptor<AiUsageLedger> captor = ArgumentCaptor.forClass(AiUsageLedger.class);
+        verify(ledgerMapper).insert(captor.capture());
+        AiUsageLedger ledger = captor.getValue();
+        assertEquals(12L, ledger.getUserId());
+        assertEquals("paper-local", ledger.getPaperId());
+        assertEquals("quick_translate", ledger.getRoute());
+        assertEquals("completed", ledger.getStatus());
+        assertEquals(44, ledger.getTotalTokens());
+        assertEquals(320, ledger.getDurationMs());
+
+        // 未配置 BYOK 返回 403 且不记账
+        when(userAiConfigService.requireDecryptedLlmConfig(99L))
+                .thenThrow(BizException.forbidden("请先配置 API Key"));
+        when(paperService.assertUserHasPaperDoc(99L, "paper-local")).thenReturn(localOnlyDoc);
+        assertEquals(403, assertThrows(BizException.class,
+                () -> serviceWithLedger.quickTranslate(99L, "paper-local", req)).getCode());
     }
 }

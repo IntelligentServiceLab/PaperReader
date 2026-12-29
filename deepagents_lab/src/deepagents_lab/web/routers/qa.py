@@ -25,7 +25,7 @@ from ...agent.model_limits import build_context_status, resolve_effective_contex
 from ...agent.state import Region, RunBudget
 from ...llm_errors import log_llm_error
 from ...rag_answer import AnswerCaller
-from ..security import extract_user_llm_context_window
+from ..security import extract_user_llm_context_window, extract_user_llm_custom_headers
 from ..context import (
     DEFAULT_VISUAL_QUESTION,
     AppContext,
@@ -39,7 +39,7 @@ from ..context import (
     validate_and_decode_region_crops,
     validate_and_decode_user_images,
 )
-from ..schemas import AskRequest, InterruptRequest
+from ..schemas import AskRequest, InterruptRequest, UpdateThreadRequest
 
 
 def build_qa_router(ctx: AppContext) -> APIRouter:
@@ -87,6 +87,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         req: AskRequest,
         *,
         user_llm: tuple[str, str, str] | None = None,
+        user_custom_headers: dict[str, str] | None = None,
         context_window_tokens: int | None = None,
         context_window_source: str | None = None,
         error_usage_out: dict[str, Any] | None = None,
@@ -97,6 +98,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             paper_id：目标论文标识。
             req：问答请求体。
             user_llm：可选按请求透传的 `(api_key, base_url, model)`，仅用于本次请求并在结束后关闭客户端。
+            user_custom_headers：可选自定义上游请求头（按最终稳定 `thread_id` 渲染 `{{session_id}}`）。
         """
         cleaned_question = (req.question or "").strip()
         decoded_images = validate_and_decode_user_images(req.images)
@@ -119,20 +121,18 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         )
 
         with ExitStack() as req_stack:
-            p_ovr: PlannerCaller | None = None
-            r_ovr: ReflectorCaller | None = None
-            a_ovr: AnswerCaller | None = None
-            if user_llm is not None:
-                req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
+            def _open_callers_for_session(session_id: str) -> tuple[PlannerCaller | None, ReflectorCaller | None, AnswerCaller | None]:
+                if user_llm is None:
+                    return None, None, None
+                req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(
+                    *user_llm,
+                    custom_headers=user_custom_headers,
+                    session_id=session_id,
+                )
                 req_stack.enter_context(req_client)
+                return p_ovr, r_ovr, a_ovr
 
             with ctx.lock:
-                service, mineru_dir = ctx.get_service(
-                    paper_id,
-                    planner_override=p_ovr,
-                    reflector_override=r_ovr,
-                    answerer_override=a_ovr,
-                )
                 store_inst = ctx.get_store()
                 if req.thread_id:
                     thread_record = next(
@@ -143,6 +143,13 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         raise HTTPException(status_code=404, detail=f"未找到会话：{req.thread_id}")
                     if thread_record["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="会话与当前论文不匹配。")
+                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(req.thread_id)
+                    service, mineru_dir = ctx.get_service(
+                        paper_id,
+                        planner_override=p_ovr,
+                        reflector_override=r_ovr,
+                        answerer_override=a_ovr,
+                    )
                     try:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=req.thread_id
@@ -177,6 +184,13 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         ) from exc
                     if opened["annotation"]["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="标签与当前论文不匹配。")
+                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(opened["thread_id"])
+                    service, mineru_dir = ctx.get_service(
+                        paper_id,
+                        planner_override=p_ovr,
+                        reflector_override=r_ovr,
+                        answerer_override=a_ovr,
+                    )
                     try:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
@@ -204,6 +218,13 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         raise
                 elif validated_region is not None:
                     new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(new_thread_id)
+                    service, mineru_dir = ctx.get_service(
+                        paper_id,
+                        planner_override=p_ovr,
+                        reflector_override=r_ovr,
+                        answerer_override=a_ovr,
+                    )
                     saved_user_images = save_user_images(
                         decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
@@ -211,25 +232,47 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         decoded_region_crops, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
                     try:
-                        result = service.ask_with_selection(
-                            cleaned_question,
-                            validated_region,
-                            selected_text=req.selected_text,
-                            note=req.note,
-                            thread_id=new_thread_id,
-                            budget=budget,
-                            user_images=saved_user_images or None,
-                            region_crops=saved_region_crops or None,
-                            context_window_tokens=context_window_tokens,
-                            context_window_source=context_window_source,
-                            error_usage_out=error_usage_out,
-                        )
+                        if req.pin_annotation:
+                            result = service.ask_with_selection(
+                                cleaned_question,
+                                validated_region,
+                                selected_text=req.selected_text,
+                                note=req.note,
+                                thread_id=new_thread_id,
+                                budget=budget,
+                                user_images=saved_user_images or None,
+                                region_crops=saved_region_crops or None,
+                                context_window_tokens=context_window_tokens,
+                                context_window_source=context_window_source,
+                                error_usage_out=error_usage_out,
+                            )
+                        else:
+                            # 统一会话模式：携带选区作为首轮上下文芯片落盘至 messages.region_json，不钉永久标签框。
+                            result = service.ask_new_thread(
+                                cleaned_question,
+                                region=validated_region,
+                                selected_text=req.selected_text,
+                                thread_id=new_thread_id,
+                                budget=budget,
+                                user_images=saved_user_images or None,
+                                region_crops=saved_region_crops or None,
+                                context_window_tokens=context_window_tokens,
+                                context_window_source=context_window_source,
+                                error_usage_out=error_usage_out,
+                            )
                     except Exception:
                         if saved_user_images or saved_region_crops:
                             delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
                         raise
                 else:
                     new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(new_thread_id)
+                    service, mineru_dir = ctx.get_service(
+                        paper_id,
+                        planner_override=p_ovr,
+                        reflector_override=r_ovr,
+                        answerer_override=a_ovr,
+                    )
                     saved_user_images = save_user_images(
                         decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
@@ -401,10 +444,43 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             "context_status": context_status,
         }
 
+    @router.patch("/api/threads/{thread_id}")
+    def rename_thread(thread_id: str, req: UpdateThreadRequest) -> dict[str, Any]:
+        """重命名指定会话并刷新更新时间。"""
+        with ctx.lock:
+            try:
+                thread = ctx.get_store().rename_thread(thread_id, req.title)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return thread
+
+    @router.delete("/api/threads/{thread_id}")
+    def delete_thread(thread_id: str) -> dict[str, Any]:
+        """删除指定会话（级联清理消息、运行记录、纪元状态、旧标签与该会话上传图片目录）。"""
+        with ctx.lock:
+            try:
+                deleted = ctx.get_store().delete_thread(thread_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=f"未找到会话：{thread_id}") from exc
+            pid = str(deleted.get("paper_id") or "")
+            if pid:
+                try:
+                    paper = ctx.get_paper_record(pid)
+                    delete_thread_user_images(
+                        mineru_dir=Path(paper["mineru_dir"]),
+                        thread_id=thread_id,
+                    )
+                except HTTPException:
+                    pass
+            return deleted
+
     @router.post("/api/papers/{paper_id}/ask")
     def ask_paper(paper_id: str, req: AskRequest, request: Request) -> Any:
         """统一多模态 Agent 问答入口，支持选区新建标签、同标签续聊或全篇自由对话。"""
         user_llm = ctx.require_user_llm(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         req_window, req_source = extract_user_llm_context_window(request)
         eff_window, eff_source = resolve_effective_context_window(
             explicit_tokens=req_window,
@@ -416,6 +492,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                 paper_id,
                 req,
                 user_llm=user_llm,
+                user_custom_headers=user_custom_headers,
                 context_window_tokens=eff_window,
                 context_window_source=eff_source,
             )
@@ -442,6 +519,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
     def compact_thread(thread_id: str, request: Request) -> Any:
         """手动压缩指定会话的当前上下文纪元并释放旧图，适合在同一会话中切换话题。"""
         user_llm = ctx.require_user_llm(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         req_window, req_source = extract_user_llm_context_window(request)
         eff_window, eff_source = resolve_effective_context_window(
             explicit_tokens=req_window,
@@ -454,7 +532,11 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                 r_ovr: ReflectorCaller | None = None
                 a_ovr: AnswerCaller | None = None
                 if user_llm is not None:
-                    req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(*user_llm)
+                    req_client, p_ovr, r_ovr, a_ovr = create_callers_from_config(
+                        *user_llm,
+                        custom_headers=user_custom_headers,
+                        session_id=thread_id,
+                    )
                     req_stack.enter_context(req_client)
                 with ctx.lock:
                     store_inst = ctx.get_store()
@@ -498,6 +580,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
     def ask_paper_stream(paper_id: str, req: AskRequest, request: Request) -> StreamingResponse:
         """SSE 流式问答入口：实时推送节点进度（status）、回答增量（token）与最终结果（done）。"""
         user_llm = ctx.require_user_llm(request)
+        user_custom_headers = extract_user_llm_custom_headers(request)
         req_window, req_source = extract_user_llm_context_window(request)
         eff_window, eff_source = resolve_effective_context_window(
             explicit_tokens=req_window,
@@ -529,6 +612,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     paper_id,
                     req,
                     user_llm=user_llm,
+                    user_custom_headers=user_custom_headers,
                     context_window_tokens=eff_window,
                     context_window_source=eff_source,
                     error_usage_out=error_usage,

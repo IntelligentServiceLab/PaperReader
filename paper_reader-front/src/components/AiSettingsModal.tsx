@@ -3,13 +3,17 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
   FileSearch2,
   KeyRound,
   Loader2,
+  Plus,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wifi,
@@ -102,6 +106,115 @@ const MULTIMODAL_KEYWORDS = [
 
 const THINKING_MODEL_KEYWORDS = ['thinking', 'reasoner', '-r1', 'qwq', 'qvq'];
 
+const MAX_CUSTOM_HEADERS = 8;
+const MAX_HEADER_KEY_LENGTH = 64;
+const MAX_HEADER_VALUE_LENGTH = 256;
+const HEADER_KEY_REGEX = /^[A-Za-z0-9-]+$/;
+
+const FORBIDDEN_HEADER_EXACT = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'host',
+  'content-length',
+  'content-type',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'accept-encoding',
+  'x-real-ip',
+]);
+
+const FORBIDDEN_HEADER_PREFIXES = [
+  'x-forwarded-',
+  'x-user-llm-',
+  'x-user-mineru-',
+  'x-internal-',
+];
+
+interface CustomHeaderRow {
+  id: string;
+  key: string;
+  value: string;
+}
+
+function isForbiddenHeaderKey(key: string): boolean {
+  const lower = key.trim().toLowerCase();
+  if (!lower) return true;
+  if (FORBIDDEN_HEADER_EXACT.has(lower)) return true;
+  return FORBIDDEN_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function isVisibleAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function validateCustomHeaderRows(rows: CustomHeaderRow[]): {
+  map: Record<string, string>;
+  rowErrors: Record<string, string>;
+  firstError: string | null;
+} {
+  const map: Record<string, string> = {};
+  const rowErrors: Record<string, string> = {};
+  const seenLower = new Set<string>();
+  let firstError: string | null = null;
+  let validCount = 0;
+
+  for (const row of rows) {
+    const k = row.key.trim();
+    const v = row.value.trim();
+    if (!k && !v) continue;
+
+    let msg: string | null = null;
+    if (!k) {
+      msg = '请填写请求头名称';
+    } else if (k.length > MAX_HEADER_KEY_LENGTH) {
+      msg = `名称长度不能超过 ${MAX_HEADER_KEY_LENGTH}`;
+    } else if (!HEADER_KEY_REGEX.test(k)) {
+      msg = '仅允许英文字母、数字和连字符(-)';
+    } else if (isForbiddenHeaderKey(k)) {
+      msg = `不允许覆盖受保护的系统请求头「${k}」`;
+    } else if (seenLower.has(k.toLowerCase())) {
+      msg = `请求头「${k}」重复（忽略大小写）`;
+    } else if (!v) {
+      msg = '请填写请求头值';
+    } else if (v.length > MAX_HEADER_VALUE_LENGTH) {
+      msg = `值长度不能超过 ${MAX_HEADER_VALUE_LENGTH}`;
+    } else if (!isVisibleAscii(v)) {
+      msg = '值仅允许可见 ASCII 字符且禁止换行/控制字符';
+    } else if (validCount >= MAX_CUSTOM_HEADERS) {
+      msg = `最多支持 ${MAX_CUSTOM_HEADERS} 条自定义请求头`;
+    }
+
+    if (msg) {
+      rowErrors[row.id] = msg;
+      if (!firstError) firstError = msg;
+    } else {
+      seenLower.add(k.toLowerCase());
+      map[k] = v;
+      validCount += 1;
+    }
+  }
+
+  return { map, rowErrors, firstError };
+}
+
+function recordToHeaderRows(headers?: Record<string, string> | null): CustomHeaderRow[] {
+  if (!headers) return [];
+  return Object.entries(headers)
+    .filter(([k, v]) => k.trim() && v.trim())
+    .map(([key, value], idx) => ({
+      id: `hdr-init-${idx}-${key.trim().toLowerCase()}`,
+      key: key.trim(),
+      value: value.trim(),
+    }));
+}
+
 function isMultimodalModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
   return MULTIMODAL_KEYWORDS.some((kw) => lower.includes(kw));
@@ -143,11 +256,15 @@ export function AiSettingsModal({
   const [modelName, setModelName] = useState(PROVIDER_PRESETS[0].defaultModel);
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [editingApiKey, setEditingApiKey] = useState(false);
   const [autoEnrichOnShelf, setAutoEnrichOnShelf] = useState(true);
   const [contextWindowInput, setContextWindowInput] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [customHeaderRows, setCustomHeaderRows] = useState<CustomHeaderRow[]>([]);
 
   const [mineruToken, setMineruToken] = useState('');
   const [showMineruToken, setShowMineruToken] = useState(false);
+  const [editingMineruToken, setEditingMineruToken] = useState(false);
   const [clearMineruToken, setClearMineruToken] = useState(false);
 
   const [testing, setTesting] = useState(false);
@@ -162,6 +279,9 @@ export function AiSettingsModal({
   const [deletingAll, setDeletingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const modelDropdownRef = useRef<HTMLDivElement | null>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const mineruTokenInputRef = useRef<HTMLInputElement | null>(null);
+  const headerSeqRef = useRef(1);
 
   const clearFetchedModels = () => {
     setFetchedModels([]);
@@ -181,13 +301,19 @@ export function AiSettingsModal({
     setBaseUrl(cfg?.base_url ?? preset.baseUrl);
     setModelName(cfg?.model_name ?? preset.defaultModel);
     setApiKey('');
+    setShowApiKey(false);
+    setEditingApiKey(false);
     setAutoEnrichOnShelf(cfg?.auto_enrich_on_shelf ?? true);
     setContextWindowInput(
       cfg?.context_window_source === 'user' && cfg?.context_window_tokens
         ? String(cfg.context_window_tokens)
         : ''
     );
+    setCustomHeaderRows(recordToHeaderRows(cfg?.custom_headers));
+    setAdvancedOpen(false);
     setMineruToken('');
+    setShowMineruToken(false);
+    setEditingMineruToken(false);
     setClearMineruToken(false);
     setTestResult(null);
     clearFetchedModels();
@@ -247,6 +373,18 @@ export function AiSettingsModal({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [modelsDropdownOpen]);
 
+  useEffect(() => {
+    if (editingApiKey) {
+      apiKeyInputRef.current?.focus();
+    }
+  }, [editingApiKey]);
+
+  useEffect(() => {
+    if (editingMineruToken) {
+      mineruTokenInputRef.current?.focus();
+    }
+  }, [editingMineruToken]);
+
   if (!open) return null;
 
   const activePreset =
@@ -254,6 +392,42 @@ export function AiSettingsModal({
   const busy = saving || testing || deletingAll;
   const hasUsableKey = Boolean(apiKey.trim() || config?.llm_configured);
   const canFetchModels = Boolean(baseUrl.trim()) && hasUsableKey;
+  const headerValidation = validateCustomHeaderRows(customHeaderRows);
+  const validHeaderCount = Object.keys(headerValidation.map).length;
+  const advancedConfiguredCount =
+    (contextWindowInput.trim() ? 1 : 0) + validHeaderCount;
+  const baseUrlChangedWhileKeyKept = Boolean(
+    config?.llm_configured &&
+      !editingApiKey &&
+      baseUrl.trim() !== (config.base_url ?? '').trim()
+  );
+
+  const addHeaderRow = (key = '', value = '') => {
+    if (customHeaderRows.length >= MAX_CUSTOM_HEADERS) return;
+    const nextId = `hdr-${headerSeqRef.current}`;
+    headerSeqRef.current += 1;
+    setCustomHeaderRows((prev) => [...prev, { id: nextId, key, value }]);
+    setTestResult(null);
+  };
+
+  const applyHeaderTemplate = (key: string, value: string) => {
+    setAdvancedOpen(true);
+    setTestResult(null);
+    setCustomHeaderRows((prev) => {
+      const existingIdx = prev.findIndex(
+        (row) => row.key.trim().toLowerCase() === key.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        return prev.map((row, idx) => (idx === existingIdx ? { ...row, key, value } : row));
+      }
+      if (prev.length >= MAX_CUSTOM_HEADERS) {
+        return prev;
+      }
+      const nextId = `hdr-${headerSeqRef.current}`;
+      headerSeqRef.current += 1;
+      return [...prev, { id: nextId, key, value }];
+    });
+  };
 
   const filteredModels =
     filterModelsByInput && modelName.trim()
@@ -287,6 +461,11 @@ export function AiSettingsModal({
       setModelsError('请先填写 API Key');
       return;
     }
+    if (headerValidation.firstError) {
+      setAdvancedOpen(true);
+      setModelsError(`自定义请求头有误：${headerValidation.firstError}`);
+      return;
+    }
 
     setFetchingModels(true);
     setModelsError(null);
@@ -294,6 +473,7 @@ export function AiSettingsModal({
       const models = await fetchProviderModelsApi({
         base_url: baseUrl.trim(),
         api_key: apiKey.trim() || undefined,
+        custom_headers: headerValidation.map,
       });
       setFetchedModels(models);
       setFilterModelsByInput(false);
@@ -319,6 +499,7 @@ export function AiSettingsModal({
       base_url: baseUrl.trim(),
       model_name: modelName.trim(),
       auto_enrich_on_shelf: autoEnrichOnShelf,
+      custom_headers: headerValidation.map,
     };
     const trimmedCtx = contextWindowInput.trim();
     if (trimmedCtx) {
@@ -356,6 +537,11 @@ export function AiSettingsModal({
       setError('请填写 API Key 后再测试连接。');
       return;
     }
+    if (headerValidation.firstError) {
+      setAdvancedOpen(true);
+      setError(`自定义请求头有误：${headerValidation.firstError}`);
+      return;
+    }
 
     setTesting(true);
     try {
@@ -363,6 +549,7 @@ export function AiSettingsModal({
         provider_name: providerId,
         base_url: baseUrl.trim(),
         model_name: modelName.trim(),
+        custom_headers: headerValidation.map,
       };
       if (apiKey.trim()) {
         testPayload.api_key = apiKey.trim();
@@ -406,6 +593,12 @@ export function AiSettingsModal({
     if (!trimmedKey && !config?.llm_configured) {
       setActiveTab('llm');
       setError('首次配置请填写 LLM API Key。');
+      return;
+    }
+    if (headerValidation.firstError) {
+      setActiveTab('llm');
+      setAdvancedOpen(true);
+      setError(`自定义请求头有误：${headerValidation.firstError}`);
       return;
     }
 
@@ -781,83 +974,92 @@ export function AiSettingsModal({
                   <span className="font-mono">gpt-4o</span>），仍可正常保存使用。
                 </div>
               )}
-
-              {/* Optional Context Window override with auto-detected status */}
-              <div className="pt-1 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="aiContextWindow" className="text-[11.5px] font-medium text-[#57534E]">
-                    上下文窗口上限（可选）
-                  </label>
-                  <span className="text-[11px] font-mono text-[#78716C]">
-                    {config?.context_window_tokens
-                      ? `当前：${
-                          config.context_window_tokens % 1024 === 0
-                            ? `${config.context_window_tokens / 1024}k`
-                            : `${Math.round(config.context_window_tokens / 1000)}k`
-                        }（${
-                          config.context_window_source === 'user'
-                            ? '手动设置'
-                            : config.context_window_source === 'api'
-                              ? '接口探测'
-                              : config.context_window_source === 'registry'
-                                ? '内置目录'
-                                : '默认 128k'
-                        }）`
-                      : '留空自动识别（默认 128k）'}
-                  </span>
-                </div>
-                <input
-                  id="aiContextWindow"
-                  type="number"
-                  min={8192}
-                  max={2000000}
-                  step={1024}
-                  disabled={busy}
-                  value={contextWindowInput}
-                  onChange={(e) => setContextWindowInput(e.target.value)}
-                  placeholder="留空自动探测 / 匹配目录，或手动填入如 131072 / 262144"
-                  className="w-full h-9 px-3 rounded-xl border border-[#E5E2DB] bg-[#FAF9F6] focus:bg-white focus:border-[#D97706] focus:outline-none text-[12.5px] font-mono text-[#1C1917] placeholder:text-[#A8A29E] placeholder:font-sans transition-colors"
-                />
-              </div>
             </div>
 
-            {/* API Key */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
+            {/* API Key (A35: Read-only green status card vs edit mode) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <label htmlFor="aiApiKey" className="block text-[12px] font-medium text-[#57534E]">
                   API Key
                 </label>
-                {config?.llm_configured && (
-                  <span className="text-[11px] text-[#78716C]">留空则保持原密钥不变</span>
+                {config?.llm_configured && editingApiKey && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditingApiKey(false);
+                      setApiKey('');
+                      setShowApiKey(false);
+                      setTestResult(null);
+                    }}
+                    className="text-[11px] font-medium text-[#57534E] hover:text-[#1C1917] hover:underline cursor-pointer"
+                  >
+                    取消更换
+                  </button>
                 )}
               </div>
-              <div className="relative">
-                <input
-                  id="aiApiKey"
-                  type={showApiKey ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  disabled={busy}
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    setTestResult(null);
-                  }}
-                  placeholder={
-                    config?.api_key_masked
-                      ? `${config.api_key_masked}（留空则保持原密钥不变）`
-                      : 'sk-...'
-                  }
-                  className="ios-input w-full h-9.5 pl-3 pr-9 text-[12.5px] font-mono bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKey((v) => !v)}
-                  aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C959F] hover:text-[#1F2328] cursor-pointer"
-                >
-                  {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+
+              {config?.llm_configured && !editingApiKey ? (
+                <div className="px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-[#2E9E5B] shrink-0" />
+                    <span className="text-[12px] font-medium text-[#047857] shrink-0">
+                      已加密保存
+                    </span>
+                    <span className="text-[12px] font-mono text-[#047857]/85 truncate">
+                      {config.api_key_masked ? `· ${config.api_key_masked}` : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditingApiKey(true);
+                      setApiKey('');
+                      setTestResult(null);
+                    }}
+                    className="ios-press shrink-0 h-7 px-2.5 rounded-lg bg-white border border-[#A7F3D0] hover:border-[#2E9E5B] text-[11.5px] font-medium text-[#047857] cursor-pointer disabled:opacity-50"
+                  >
+                    更换 Key
+                  </button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <input
+                    ref={apiKeyInputRef}
+                    id="aiApiKey"
+                    type={showApiKey ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    disabled={busy}
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value);
+                      setTestResult(null);
+                    }}
+                    placeholder={
+                      config?.llm_configured
+                        ? '输入新的 API Key（留空保存将保留原密钥）'
+                        : 'sk-...'
+                    }
+                    className="ios-input w-full h-9.5 pl-3 pr-9 text-[12.5px] font-mono bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((v) => !v)}
+                    aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C959F] hover:text-[#1F2328] cursor-pointer"
+                  >
+                    {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              )}
+
+              {baseUrlChangedWhileKeyKept && (
+                <div className="px-2.5 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11.5px] leading-relaxed flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                  <span>检测到 Base URL 已变更，若切换了服务商请点击「更换 Key」同步更新密钥</span>
+                </div>
+              )}
             </div>
 
             {/* Test Connection Row */}
@@ -933,6 +1135,193 @@ export function AiSettingsModal({
                 />
               </button>
             </div>
+
+            {/* Collapsible Advanced Settings (A35 + A39) */}
+            <div className="pt-2 border-t border-[#ECEAE4]">
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                aria-expanded={advancedOpen}
+                className="w-full py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer group"
+              >
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#57534E] group-hover:text-[#1C1917]">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#78716C]" />
+                  <span>高级设置</span>
+                  <span className="text-[11px] font-normal text-[#8C959F]">
+                    上下文窗口 · 自定义请求头
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  {advancedConfiguredCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] text-[10.5px] font-medium tabular-nums">
+                      已配 {advancedConfiguredCount} 项
+                    </span>
+                  )}
+                  {advancedOpen ? (
+                    <ChevronUp className="w-4 h-4 text-[#78716C]" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#78716C]" />
+                  )}
+                </span>
+              </button>
+
+              {advancedOpen && (
+                <div className="mt-2.5 p-3 rounded-xl bg-white border border-[#E6E4DD] space-y-3.5">
+                  {/* Context Window Override */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="aiContextWindow" className="text-[11.5px] font-medium text-[#57534E]">
+                        上下文窗口上限（可选）
+                      </label>
+                      <span className="text-[11px] font-mono text-[#78716C]">
+                        {config?.context_window_tokens
+                          ? `当前：${
+                              config.context_window_tokens % 1024 === 0
+                                ? `${config.context_window_tokens / 1024}k`
+                                : `${Math.round(config.context_window_tokens / 1000)}k`
+                            }（${
+                              config.context_window_source === 'user'
+                                ? '手动设置'
+                                : config.context_window_source === 'api'
+                                  ? '接口探测'
+                                  : config.context_window_source === 'registry'
+                                    ? '内置目录'
+                                    : '默认 128k'
+                            }）`
+                          : '留空自动识别（默认 128k）'}
+                      </span>
+                    </div>
+                    <input
+                      id="aiContextWindow"
+                      type="number"
+                      min={8192}
+                      max={2000000}
+                      step={1024}
+                      disabled={busy}
+                      value={contextWindowInput}
+                      onChange={(e) => setContextWindowInput(e.target.value)}
+                      placeholder="留空自动探测 / 匹配目录，或手动填入如 131072 / 262144"
+                      className="ios-input w-full h-9 px-3 text-[12px] font-mono bg-[#FAF9F6]"
+                    />
+                  </div>
+
+                  {/* Custom Request Headers Editor */}
+                  <div className="pt-2.5 border-t border-[#ECEAE4] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[#57534E]">
+                        自定义请求头（可选 · 最多 {MAX_CUSTOM_HEADERS} 条）
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy || customHeaderRows.length >= MAX_CUSTOM_HEADERS}
+                        onClick={() => addHeaderRow()}
+                        className="ios-press h-6.5 px-2 rounded-lg border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FFFBEB] hover:border-[#FDE68A] disabled:opacity-45 text-[11px] font-medium text-[#57534E] hover:text-[#B45309] inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>添加请求头</span>
+                      </button>
+                    </div>
+
+                    {/* Quick Template Chips */}
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || customHeaderRows.length >= MAX_CUSTOM_HEADERS}
+                        onClick={() =>
+                          applyHeaderTemplate('CommandCode-Session-Id', '{{session_id}}')
+                        }
+                        className="ios-press h-6 px-2 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] disabled:opacity-45 text-[10.5px] font-medium text-[#92400E] cursor-pointer"
+                      >
+                        + Command Code 会话头
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || customHeaderRows.length >= MAX_CUSTOM_HEADERS}
+                        onClick={() => applyHeaderTemplate('X-Title', 'PaperReader')}
+                        className="ios-press h-6 px-2 rounded-full border border-[#E6E4DD] bg-[#FAF9F6] hover:bg-[#FFFBEB] hover:border-[#FDE68A] disabled:opacity-45 text-[10.5px] font-medium text-[#57534E] cursor-pointer"
+                      >
+                        + OpenRouter 标识头
+                      </button>
+                    </div>
+
+                    {customHeaderRows.length === 0 ? (
+                      <p className="text-[11px] text-[#8C959F] py-1">
+                        暂无自定义请求头。若使用 Command Code、OpenRouter 或中转网关要求附加请求头，可点击上方快捷模板或「添加请求头」。
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {customHeaderRows.map((row) => {
+                          const rowError = headerValidation.rowErrors[row.id];
+                          return (
+                            <div key={row.id} className="space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  disabled={busy}
+                                  value={row.key}
+                                  onChange={(e) => {
+                                    const nextKey = e.target.value;
+                                    setCustomHeaderRows((prev) =>
+                                      prev.map((item) =>
+                                        item.id === row.id ? { ...item, key: nextKey } : item
+                                      )
+                                    );
+                                    setTestResult(null);
+                                  }}
+                                  placeholder="Header 名称"
+                                  aria-label="自定义请求头名称"
+                                  className="ios-input w-[42%] min-w-0 h-8 px-2.5 text-[11.5px] font-mono bg-[#FAF9F6]"
+                                />
+                                <input
+                                  type="text"
+                                  disabled={busy}
+                                  value={row.value}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    setCustomHeaderRows((prev) =>
+                                      prev.map((item) =>
+                                        item.id === row.id ? { ...item, value: nextVal } : item
+                                      )
+                                    );
+                                    setTestResult(null);
+                                  }}
+                                  placeholder="值或 {{session_id}}"
+                                  aria-label="自定义请求头值"
+                                  className="ios-input flex-1 min-w-0 h-8 px-2.5 text-[11.5px] font-mono bg-[#FAF9F6]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setCustomHeaderRows((prev) =>
+                                      prev.filter((item) => item.id !== row.id)
+                                    );
+                                    setTestResult(null);
+                                  }}
+                                  title="删除该请求头"
+                                  aria-label="删除该请求头"
+                                  className="ios-press h-8 w-8 shrink-0 rounded-lg border border-transparent hover:border-[#FECACA] hover:bg-[#FEF2F2] text-[#8C959F] hover:text-[#DC2626] inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              {rowError && (
+                                <p className="text-[10.5px] text-[#DC2626] pl-0.5">{rowError}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <p className="text-[10.5px] text-[#78716C] leading-relaxed">
+                      支持模板变量 <span className="font-mono">{'{{session_id}}'}</span>（同一对话保持稳定 ID）与{' '}
+                      <span className="font-mono">{'{{request_id}}'}</span>（每次请求生成唯一 ID）。请勿在此填写主 API Key 或覆盖 Authorization / Cookie / Host 等受保护头。测试连接与获取模型将实时携带未保存草稿。
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
           )}
 
@@ -1001,55 +1390,100 @@ export function AiSettingsModal({
                 <label htmlFor="mineruToken" className="block text-[12px] font-medium text-[#57534E]">
                   MinerU API Token
                 </label>
-                {config?.mineru_configured && (
+                {config?.mineru_configured && (clearMineruToken || editingMineruToken) && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => {
-                      setClearMineruToken((v) => !v);
+                      if (clearMineruToken) {
+                        setClearMineruToken(false);
+                      } else {
+                        setEditingMineruToken(false);
+                      }
                       setMineruToken('');
+                      setShowMineruToken(false);
                     }}
                     className={`text-[11px] font-medium cursor-pointer ${
                       clearMineruToken
                         ? 'text-[#D97706] hover:underline'
-                        : 'text-[#DC2626] hover:underline'
+                        : 'text-[#57534E] hover:text-[#1C1917] hover:underline'
                     }`}
                   >
-                    {clearMineruToken ? '已标记清除（点击撤销）' : '清除 Token'}
+                    {clearMineruToken ? '已标记清除（点击撤销）' : '取消更换'}
                   </button>
                 )}
               </div>
 
-              <div className="relative">
-                <input
-                  id="mineruToken"
-                  type={showMineruToken ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  disabled={busy || clearMineruToken}
-                  value={mineruToken}
-                  onChange={(e) => setMineruToken(e.target.value)}
-                  placeholder={
-                    clearMineruToken
-                      ? '保存后将移除个人 MinerU Token'
-                      : config?.mineru_token_masked
-                        ? `${config.mineru_token_masked}（留空则保持不变）`
-                        : '可选，粘贴个人 MinerU API Token'
-                  }
-                  className="ios-input w-full h-9.5 pl-3 pr-9 text-[12.5px] font-mono bg-white disabled:opacity-60"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowMineruToken((v) => !v)}
-                  aria-label={showMineruToken ? '隐藏 MinerU Token' : '显示 MinerU Token'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C959F] hover:text-[#1F2328] cursor-pointer"
-                >
-                  {showMineruToken ? (
-                    <EyeOff className="w-3.5 h-3.5" />
-                  ) : (
-                    <Eye className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
+              {hasPersonalMineru && !editingMineruToken ? (
+                <div className="px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-[#2E9E5B] shrink-0" />
+                    <span className="text-[12px] font-medium text-[#047857] shrink-0">
+                      已加密保存
+                    </span>
+                    <span className="text-[12px] font-mono text-[#047857]/85 truncate">
+                      {config?.mineru_token_masked ? `· ${config.mineru_token_masked}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditingMineruToken(true);
+                        setMineruToken('');
+                      }}
+                      className="ios-press h-7 px-2.5 rounded-lg bg-white border border-[#A7F3D0] hover:border-[#2E9E5B] text-[11.5px] font-medium text-[#047857] cursor-pointer disabled:opacity-50"
+                    >
+                      更换
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setClearMineruToken(true);
+                        setEditingMineruToken(false);
+                        setMineruToken('');
+                      }}
+                      className="ios-press h-7 px-2.5 rounded-lg bg-white border border-[#FECACA] hover:bg-[#FEF2F2] text-[11.5px] font-medium text-[#DC2626] cursor-pointer disabled:opacity-50"
+                    >
+                      清除
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="relative">
+                  <input
+                    ref={mineruTokenInputRef}
+                    id="mineruToken"
+                    type={showMineruToken ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    disabled={busy || clearMineruToken}
+                    value={mineruToken}
+                    onChange={(e) => setMineruToken(e.target.value)}
+                    placeholder={
+                      clearMineruToken
+                        ? '保存后将移除个人 MinerU Token'
+                        : config?.mineru_configured
+                          ? '输入新的 MinerU Token（留空保存将保留原 Token）'
+                          : '可选，粘贴个人 MinerU API Token'
+                    }
+                    className="ios-input w-full h-9.5 pl-3 pr-9 text-[12.5px] font-mono bg-white disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowMineruToken((v) => !v)}
+                    aria-label={showMineruToken ? '隐藏 MinerU Token' : '显示 MinerU Token'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#8C959F] hover:text-[#1F2328] cursor-pointer"
+                  >
+                    {showMineruToken ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           </section>
           )}

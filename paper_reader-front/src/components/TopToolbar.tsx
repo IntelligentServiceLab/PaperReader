@@ -248,7 +248,7 @@ export function TopToolbar({
     key: keyof AnnotationLayerVisibility;
     label: string;
   }> = [
-    { key: 'aiAnnotations', label: 'AI 标签' },
+    { key: 'aiAnnotations', label: '精读笔记' },
     { key: 'highlights', label: '高亮 / 下划线' },
     { key: 'textBoxes', label: '文字框' },
   ];

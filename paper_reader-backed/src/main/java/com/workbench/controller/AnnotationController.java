@@ -3,6 +3,7 @@ package com.workbench.controller;
 import com.workbench.common.ApiResult;
 import com.workbench.config.SecurityUtils;
 import com.workbench.dto.UpdateAnnotationRequest;
+import com.workbench.dto.UpdateThreadRequest;
 import com.workbench.service.AnnotationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -58,6 +59,19 @@ public class AnnotationController {
     @GetMapping("/threads/{threadId}")
     public ApiResult<Map<String, Object>> openThread(@PathVariable("threadId") String threadId) {
         return ApiResult.ok(annotationService.openThread(SecurityUtils.currentUserId(), threadId));
+    }
+
+    @PatchMapping("/threads/{threadId}")
+    public ApiResult<Map<String, Object>> renameThread(
+            @PathVariable("threadId") String threadId,
+            @Valid @RequestBody UpdateThreadRequest request) {
+        return ApiResult.ok(annotationService.renameThread(
+                SecurityUtils.currentUserId(), threadId, request));
+    }
+
+    @DeleteMapping("/threads/{threadId}")
+    public ApiResult<Map<String, Object>> deleteThread(@PathVariable("threadId") String threadId) {
+        return ApiResult.ok(annotationService.deleteThread(SecurityUtils.currentUserId(), threadId));
     }
 
     @PostMapping("/threads/{threadId}/compact")

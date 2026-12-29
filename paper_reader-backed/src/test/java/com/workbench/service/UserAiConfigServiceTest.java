@@ -478,4 +478,76 @@ class UserAiConfigServiceTest {
         assertEquals(400, notFoundEx.getCode());
         assertTrue(notFoundEx.getMessage().contains("/models"));
     }
+
+    @Test
+    void customHeadersPersistClearAndApplyToProbeAndListModels() {
+        UserAiConfig existing = new UserAiConfig();
+        existing.setId(5L);
+        existing.setUserId(10L);
+        existing.setProviderName("custom");
+        existing.setBaseUrl("https://api.openai.com/v1");
+        existing.setModelName("gpt-4o");
+        existing.setApiKeyEncrypted(cryptoService.encrypt("sk-demo-key"));
+        existing.setApiKeyMasked("sk-****-key");
+        when(userAiConfigMapper.selectOne(any())).thenReturn(existing);
+        when(paperDocMapper.selectCount(any())).thenReturn(0L);
+
+        // 1. 黑名单头必须返回 400 拦截
+        UpdateAiConfigRequest badUpdate = new UpdateAiConfigRequest();
+        badUpdate.setCustomHeaders(Collections.singletonMap("Authorization", "Bearer evil"));
+        BizException badEx = assertThrows(BizException.class, () -> service.updateConfig(10L, badUpdate));
+        assertEquals(400, badEx.getCode());
+
+        // 2. 保存合法自定义头（支持 {{session_id}} 模板）
+        UpdateAiConfigRequest saveReq = new UpdateAiConfigRequest();
+        Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("CommandCode-Session-Id", "{{session_id}}");
+        headers.put("X-Title", "PaperReader");
+        saveReq.setCustomHeaders(headers);
+
+        nextProbeResponse.set(ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .body("{\"data\":[]}")
+                .build());
+        service.updateConfig(10L, saveReq);
+        assertNotNull(capturedModelsRequest.get());
+        String autoProbeSid = capturedModelsRequest.get().headers().getFirst("CommandCode-Session-Id");
+        assertNotNull(autoProbeSid);
+        assertTrue(autoProbeSid.startsWith("probe-10-"));
+        assertEquals("PaperReader", capturedModelsRequest.get().headers().getFirst("X-Title"));
+
+        // 3. testConfig 支持未保存草稿实时透传自定义头并渲染 {{session_id}}
+        TestAiConfigRequest draftProbe = new TestAiConfigRequest();
+        draftProbe.setBaseUrl("https://api.openai.com/v1");
+        draftProbe.setModelName("gpt-4o");
+        draftProbe.setApiKey("sk-draft");
+        draftProbe.setCustomHeaders(Collections.singletonMap("CommandCode-Session-Id", "{{session_id}}"));
+        nextProbeResponse.set(ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .body("{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}")
+                .build());
+        TestAiConfigResp testResp = service.testConfig(10L, draftProbe);
+        assertTrue(testResp.isOk());
+        String probeSid = capturedProbeRequest.get().headers().getFirst("CommandCode-Session-Id");
+        assertNotNull(probeSid);
+        assertTrue(probeSid.startsWith("probe-10-"));
+
+        // 4. 显式传空 Map {} 清空自定义头，且 DecryptedLlmConfig 回填空 Map
+        UpdateAiConfigRequest clearReq = new UpdateAiConfigRequest();
+        clearReq.setCustomHeaders(Collections.emptyMap());
+        service.updateConfig(10L, clearReq);
+        existing.setCustomHeadersJson(null);
+        AiConfigResp resp = service.getConfig(10L);
+        assertNotNull(resp.getCustomHeaders());
+        assertTrue(resp.getCustomHeaders().isEmpty());
+        DecryptedLlmConfig decrypted = service.getOptionalDecryptedConfig(10L);
+        assertNotNull(decrypted);
+        assertTrue(decrypted.getCustomHeaders().isEmpty());
+
+        // 5. PythonAiClient 编码透传验证（Base64 UTF-8 JSON）
+        String encoded = com.workbench.common.CustomLlmHeadersHelper.encodeBase64Header(headers);
+        assertNotNull(encoded);
+        String decoded = new String(java.util.Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+        assertTrue(decoded.contains("CommandCode-Session-Id"));
+    }
 }

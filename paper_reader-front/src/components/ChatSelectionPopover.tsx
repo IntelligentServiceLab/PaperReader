@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, MessageSquareQuote } from 'lucide-react';
+import { BookmarkPlus, Check, Copy, MessageSquareQuote } from 'lucide-react';
 import { copyTextToClipboard } from '../utils/clipboard';
 
 export interface ChatSelectionState {
@@ -7,18 +7,21 @@ export interface ChatSelectionState {
   left: number;
   top: number;
   placeBelow: boolean;
+  messageIndex?: number;
 }
 
 interface ChatSelectionPopoverProps {
   selection: ChatSelectionState;
   onFollowup: () => void;
+  onSaveToNote?: () => void;
   onDismiss: () => void;
 }
 
-/** 右侧 AI 回复气泡划词轻量暗色浮层：提供「追问」与「复制」两个快捷动作。 */
+/** 右侧 AI 回复气泡划词轻量暗色浮层：提供「追问」「复制」「存为笔记」三个快捷动作。 */
 export function ChatSelectionPopover({
   selection,
   onFollowup,
+  onSaveToNote,
   onDismiss,
 }: ChatSelectionPopoverProps) {
   const [copied, setCopied] = useState(false);
@@ -94,6 +97,20 @@ export function ChatSelectionPopover({
             </>
           )}
         </button>
+
+        {onSaveToNote && (
+          <>
+            <div className="w-px h-4 bg-white/15" />
+            <button
+              type="button"
+              onClick={onSaveToNote}
+              className="ios-press h-7 px-2.5 rounded-xl hover:bg-white/15 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-[#FBBF24]" />
+              <span>存为笔记</span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

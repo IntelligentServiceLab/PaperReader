@@ -9,20 +9,23 @@ import {
 import { formatClientError } from '../../../api/client';
 import {
   compactThreadApi,
+  deleteThreadApi,
   fetchAnnotationsApi,
   fetchThreadsApi,
   interruptRunApi,
   openAnnotationApi,
   openThreadApi,
+  renameThreadApi,
 } from '../../../api/papers';
 import { streamAskPaperApi } from '../../../api/stream';
 import type { PdfWorkspaceHandle } from '../../../components/PdfWorkspace';
 import type {
   AnnotationItem,
   AskStreamRequest,
+  BBox,
   ChatMessage,
+  ChatRetryContext,
   ContextStatus,
-  PaperItem,
   PdfHighlightItem,
   PendingRegion,
   RunMeta,
@@ -33,6 +36,7 @@ import {
   DEFAULT_VISUAL_QUESTION,
   type PendingChatImage,
 } from '../../../utils/imageUpload';
+import { writeLastThreadForPaper } from '../storage';
 
 interface UsePaperConversationOptions {
   activePaperId: string | null;
@@ -42,7 +46,6 @@ interface UsePaperConversationOptions {
   requireLlmKey: (reason: string) => boolean;
   updateRightCollapsed: (next: boolean | ((prev: boolean) => boolean)) => void;
   setBannerError: Dispatch<SetStateAction<string | null>>;
-  setPapers: Dispatch<SetStateAction<PaperItem[]>>;
   setAnnotations: Dispatch<SetStateAction<AnnotationItem[]>>;
   setThreads: Dispatch<SetStateAction<ThreadItem[]>>;
   activeAnnotationId: string | null;
@@ -64,7 +67,6 @@ export function usePaperConversation({
   requireLlmKey,
   updateRightCollapsed,
   setBannerError,
-  setPapers,
   setAnnotations,
   setThreads,
   activeAnnotationId,
@@ -82,6 +84,8 @@ export function usePaperConversation({
   const [busy, setBusy] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [chatFocusTrigger, setChatFocusTrigger] = useState(0);
+  const [prefillInput, setPrefillInput] = useState<{ text: string; token: number } | null>(null);
+  const prefillSeqRef = useRef(0);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
@@ -110,6 +114,9 @@ export function usePaperConversation({
       const data = await openAnnotationApi(annotationId);
       setActiveAnnotationId(annotationId);
       setActiveThreadId(data.thread_id);
+      if (activePaperId) {
+        writeLastThreadForPaper(activePaperId, data.thread_id);
+      }
       setPendingRegion(null);
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
@@ -123,26 +130,53 @@ export function usePaperConversation({
     }
   };
 
-  const handleOpenThread = async (threadId: string) => {
-    if (busy) return;
-    setBannerError(null);
-    updateRightCollapsed(false);
-    try {
-      const data = await openThreadApi(threadId);
-      setActiveAnnotationId(null);
-      setActiveThreadId(threadId);
-      setPendingRegion(null);
-      setMessages(data.messages ?? []);
-      setLatestRun(data.latest_run ?? null);
-      setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
-      clearCitationHighlight();
-    } catch (err) {
-      setBannerError(formatClientError(err, '打开全篇会话失败'));
-    }
-  };
+  const handleOpenThread = useCallback(
+    async (
+      threadId: string,
+      options?: { silentExpand?: boolean; paperIdOverride?: string }
+    ) => {
+      if (busy) return;
+      setBannerError(null);
+      if (!options?.silentExpand) {
+        updateRightCollapsed(false);
+      }
+      try {
+        const data = await openThreadApi(threadId);
+        // 若该会话是历史旧标签会话，保留 annotation_id 仅用于兼容「存为笔记」等旧能力。
+        setActiveAnnotationId(data.thread?.annotation_id ?? null);
+        setActiveThreadId(threadId);
+        const targetPaperId = options?.paperIdOverride ?? activePaperId;
+        if (targetPaperId) {
+          writeLastThreadForPaper(targetPaperId, threadId);
+        }
+        setPendingRegion(null);
+        setMessages(data.messages ?? []);
+        setLatestRun(data.latest_run ?? null);
+        setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
+        clearCitationHighlight();
+      } catch (err) {
+        if (!options?.silentExpand) {
+          setBannerError(formatClientError(err, '打开对话失败'));
+        }
+      }
+    },
+    [
+      busy,
+      activePaperId,
+      setBannerError,
+      updateRightCollapsed,
+      setActiveAnnotationId,
+      setActiveThreadId,
+      setPendingRegion,
+      clearCitationHighlight,
+    ]
+  );
 
   const handleNewThread = () => {
     if (busy) return;
+    if (activePaperId) {
+      writeLastThreadForPaper(activePaperId, null);
+    }
     setActiveAnnotationId(null);
     setActiveThreadId(null);
     setPendingRegion(null);
@@ -150,7 +184,71 @@ export function usePaperConversation({
     setLatestRun(null);
     setContextStatus(null);
     clearCitationHighlight();
+    setChatFocusTrigger((v) => v + 1);
   };
+
+  const handleRenameThread = async (threadId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    setBannerError(null);
+    try {
+      await renameThreadApi(threadId, trimmed);
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.thread_id === threadId
+            ? { ...t, title: trimmed, updated_at: new Date().toISOString() }
+            : t
+        )
+      );
+    } catch (err) {
+      setBannerError(formatClientError(err, '重命名对话失败'));
+      throw err;
+    }
+  };
+
+  const handleDeleteThread = async (threadId: string) => {
+    if (busy) return;
+    setBannerError(null);
+    try {
+      const target = threadsFindHelper(activeThreadId, threadId);
+      await deleteThreadApi(threadId);
+      setThreads((prev) => prev.filter((t) => t.thread_id !== threadId));
+      // 同步刷新可能被级联移除的旧标签列表，保证旧兼容层一致（绝不改写精读笔记计数）。
+      if (activePaperId) {
+        void fetchAnnotationsApi(activePaperId)
+          .then((annRes) => {
+            setAnnotations(annRes);
+          })
+          .catch(() => {
+            // ignore background sync errors
+          });
+      }
+      if (target) {
+        if (activePaperId) {
+          writeLastThreadForPaper(activePaperId, null);
+        }
+        setActiveAnnotationId(null);
+        setActiveThreadId(null);
+        setPendingRegion(null);
+        setMessages([]);
+        setLatestRun(null);
+        setContextStatus(null);
+        clearCitationHighlight();
+      }
+    } catch (err) {
+      setBannerError(formatClientError(err, '删除对话失败'));
+      throw err;
+    }
+  };
+
+  const handleJumpToRegion = useCallback(
+    (pdfPage: number, bbox: BBox) => {
+      if (pdfPage >= 1) {
+        pdfRef.current?.scrollToHighlight(pdfPage, bbox);
+      }
+    },
+    [pdfRef]
+  );
 
   const handleCompactThread = async () => {
     if (!activeThreadId || busy || compacting) return;
@@ -253,7 +351,11 @@ export function usePaperConversation({
     const focusCrop =
       !overrideRegion && effectiveRegion?.crop_focus ? effectiveRegion.crop_focus : null;
 
-    const payload: AskStreamRequest = { question: effectiveQuestion };
+    const payload: AskStreamRequest = {
+      question: effectiveQuestion,
+      // Wave 1 统一会话模式：不再因携带选区而自动在 PDF 上钉永久黄色标签框。
+      pin_annotation: false,
+    };
     if (hasImages && attachedImages) {
       payload.images = attachedImages.map((img) => ({
         data_url: img.dataUrl,
@@ -269,6 +371,11 @@ export function usePaperConversation({
       };
     }
     if (overrideRegion) {
+      if (activeThreadId) {
+        payload.thread_id = activeThreadId;
+      } else if (activeAnnotationId) {
+        payload.annotation_id = activeAnnotationId;
+      }
       payload.region = { pdf_page: overrideRegion.pdf_page, bbox: overrideRegion.bbox };
       if (overrideRegion.selected_text) {
         payload.selected_text = overrideRegion.selected_text;
@@ -288,12 +395,35 @@ export function usePaperConversation({
       }
     }
 
+    const retryContext: ChatRetryContext = {
+      question: effectiveQuestion,
+      region: effectiveRegion ?? null,
+      images:
+        hasImages && attachedImages
+          ? attachedImages.map((img) => ({
+              id: img.id,
+              name: img.name,
+              dataUrl: img.dataUrl,
+              sizeBytes: img.sizeBytes,
+            }))
+          : undefined,
+    };
+
+    const userRegionMeta = effectiveRegion
+      ? {
+          pdf_page: effectiveRegion.pdf_page,
+          bbox: effectiveRegion.bbox,
+          ...(effectiveRegion.selected_text
+            ? { selected_text: effectiveRegion.selected_text }
+            : {}),
+        }
+      : null;
+
     const userMsg: ChatMessage = {
       role: 'user',
       content: effectiveQuestion,
-      region_badge: effectiveRegion
-        ? { pdf_page: effectiveRegion.pdf_page, bbox: effectiveRegion.bbox }
-        : undefined,
+      region_meta: userRegionMeta,
+      region_badge: userRegionMeta ?? undefined,
       region_crops: focusCrop
         ? {
             focus: {
@@ -382,6 +512,9 @@ export function usePaperConversation({
         activeRunIdRef.current = finalResult.run_id;
       }
       setActiveThreadId(finalResult.thread_id);
+      if (activePaperId && finalResult.thread_id) {
+        writeLastThreadForPaper(activePaperId, finalResult.thread_id);
+      }
       if (finalResult.annotation_id) {
         setActiveAnnotationId(finalResult.annotation_id);
       }
@@ -435,11 +568,6 @@ export function usePaperConversation({
       ]);
       if (annRes) {
         setAnnotations(annRes);
-        setPapers((prev) =>
-          prev.map((p) =>
-            p.paper_id === activePaperId ? { ...p, annotation_count: annRes.length } : p
-          )
-        );
       }
       if (thrRes) {
         setThreads(thrRes);
@@ -458,6 +586,8 @@ export function usePaperConversation({
             ...next[lastIdx],
             content: errText,
             isStreaming: false,
+            isError: true,
+            retryContext,
             statusMessage: undefined,
           };
         }
@@ -482,23 +612,56 @@ export function usePaperConversation({
     }
   };
 
-  const handleTranslateTextSelection = (region: PendingRegion) => {
+  const handleRetryMessage = (ctx: ChatRetryContext) => {
     if (busy) return;
-    if (!requireLlmKey('请先配置个人 LLM API Key，即可使用划词翻译功能。')) {
+    // 移除末尾失败/中断的助手占位及紧邻的同轮用户消息，避免重试产生重复气泡。
+    setMessages((prev) => {
+      const next = [...prev];
+      if (next.length > 0 && next[next.length - 1].role === 'assistant' && next[next.length - 1].isError) {
+        next.pop();
+        if (next.length > 0 && next[next.length - 1].role === 'user') {
+          next.pop();
+        }
+      }
+      return next;
+    });
+    const retryImages: PendingChatImage[] | undefined = ctx.images?.length
+      ? ctx.images.map((img) => ({
+          id: img.id,
+          name: img.name,
+          dataUrl: img.dataUrl,
+          sizeBytes: img.sizeBytes,
+        }))
+      : undefined;
+    void sendQuestionInternal(ctx.question, ctx.region ?? null, retryImages);
+  };
+
+  /** 将轻量划词快译气泡转入右侧追问：绝不清空当前对话，仅挂载选区并预填引导文本。 */
+  const handlePromoteQuickTranslateToChat = (
+    region: PendingRegion,
+    translatedText: string
+  ) => {
+    if (busy) {
+      setBannerError('当前正在生成回答，请等待本轮结束或点击停止后再追问。');
+      return;
+    }
+    if (!requireLlmKey('请先配置个人 LLM API Key，即可在右侧继续追问。')) {
       return;
     }
     updateRightCollapsed(false);
-    setActiveAnnotationId(null);
-    setActiveThreadId(null);
     setPendingRegion(region);
-    setMessages([]);
-    setLatestRun(null);
-    setContextStatus(null);
     clearCitationHighlight();
-    void sendQuestionInternal(
-      '请将我选中的这段内容准确翻译为中文，保留专业术语',
-      region
-    );
+    const cleanedTranslation = translatedText.trim();
+    const snippet =
+      cleanedTranslation.length > 260
+        ? `${cleanedTranslation.slice(0, 260).trimEnd()}…`
+        : cleanedTranslation;
+    const prefill = snippet
+      ? `参考译文：「${snippet}」\n请结合论文上下文进一步解释这部分：`
+      : '请结合论文上下文详细解释这段内容：';
+    prefillSeqRef.current += 1;
+    setPrefillInput({ text: prefill, token: prefillSeqRef.current });
+    setChatFocusTrigger((v) => v + 1);
   };
 
   return {
@@ -508,19 +671,28 @@ export function usePaperConversation({
     busy,
     compacting,
     chatFocusTrigger,
+    prefillInput,
     focusChatInput,
     abortChatStream,
     resetConversation,
     handleOpenAnnotation,
     handleOpenThread,
     handleNewThread,
+    handleRenameThread,
+    handleDeleteThread,
+    handleJumpToRegion,
     handleCompactThread,
     handleRegionSelected,
     handleClearPendingRegionCrop,
     handleConvertRegionToNewAnnotation,
     handleAskHighlight,
     sendQuestionInternal,
+    handleRetryMessage,
     handleStopStreaming,
-    handleTranslateTextSelection,
+    handlePromoteQuickTranslateToChat,
   };
+}
+
+function threadsFindHelper(activeThreadId: string | null, deletedThreadId: string): boolean {
+  return Boolean(activeThreadId && activeThreadId === deletedThreadId);
 }

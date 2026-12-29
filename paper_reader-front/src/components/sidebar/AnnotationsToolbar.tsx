@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Search, X } from 'lucide-react';
-import type { AnnotationItem, PdfHighlightItem } from '../../types/workbench';
+import { Download, Loader2, Plus, Search, X } from 'lucide-react';
+import type { NoteTagItem, PdfHighlightItem, ThreadItem } from '../../types/workbench';
 import {
   computeExportNotesSummary,
   readStoredExportNotesOptions,
@@ -15,14 +15,17 @@ interface AnnotationsToolbarProps {
   onFilterTextChange: (value: string) => void;
   annFilter: AnnotationFilter;
   onAnnFilterChange: (updater: (prev: AnnotationFilter) => AnnotationFilter) => void;
-  annotations: AnnotationItem[];
+  noteTags: NoteTagItem[];
   highlights: PdfHighlightItem[];
+  threads: ThreadItem[];
   commentedCount: number;
   plainHighlightsCount: number;
+  noteTagsCount: number;
   visibleCount: number;
   totalNotesCount: number;
   exportingNotes: boolean;
   exportDisabled: boolean;
+  onCreateGlobalNote: () => void;
   onExportNotes: (options: ExportNotesOptions) => void;
 }
 
@@ -31,14 +34,17 @@ export function AnnotationsToolbar({
   onFilterTextChange,
   annFilter,
   onAnnFilterChange,
-  annotations,
+  noteTags,
   highlights,
+  threads,
   commentedCount,
   plainHighlightsCount,
+  noteTagsCount,
   visibleCount,
   totalNotesCount,
   exportingNotes,
   exportDisabled,
+  onCreateGlobalNote,
   onExportNotes,
 }: AnnotationsToolbarProps) {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -48,8 +54,8 @@ export function AnnotationsToolbar({
   const exportWrapRef = useRef<HTMLDivElement | null>(null);
 
   const exportSummary = useMemo(
-    () => computeExportNotesSummary(annotations, highlights, exportOptions),
-    [annotations, highlights, exportOptions]
+    () => computeExportNotesSummary(noteTags, highlights, exportOptions, threads),
+    [noteTags, highlights, exportOptions, threads]
   );
 
   useEffect(() => {
@@ -94,7 +100,7 @@ export function AnnotationsToolbar({
   };
 
   const typeChips: Array<{
-    key: 'commented' | 'highlight_only' | 'ai' | 'textbox' | 'all';
+    key: 'commented' | 'highlight_only' | 'note_tag' | 'textbox' | 'all';
     label: string;
     count?: number;
     activeClass: string;
@@ -113,8 +119,9 @@ export function AnnotationsToolbar({
       activeClass: 'bg-[#D97706] text-white',
     },
     {
-      key: 'ai',
-      label: 'AI 标签',
+      key: 'note_tag',
+      label: '精读笔记',
+      count: noteTagsCount,
       activeClass: 'bg-[#D97706] text-white',
       toggleToAll: true,
     },
@@ -138,7 +145,7 @@ export function AnnotationsToolbar({
 
   return (
     <div className="px-2.5 pt-2.5 pb-2 border-b border-[#E6E4DD] bg-[#FAF9F6] space-y-2 shrink-0">
-      {/* Search + Export Notes Popover */}
+      {/* Search + New Global Note + Export Notes Popover */}
       <div ref={exportWrapRef} className="relative flex items-center gap-1.5">
         <div className="relative flex-1 min-w-0">
           <Search className="w-3.5 h-3.5 text-[#8C959F] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -146,7 +153,7 @@ export function AnnotationsToolbar({
             type="text"
             value={filterText}
             onChange={(e) => onFilterTextChange(e.target.value)}
-            placeholder="筛选笔记、高亮或页码…"
+            placeholder="筛选精读笔记、高亮或页码…"
             className="ios-input w-full h-7.5 pl-7.5 pr-6 text-[12px] rounded-xl text-[#1F2328] placeholder:text-[#8C959F]"
           />
           {filterText && (
@@ -163,12 +170,23 @@ export function AnnotationsToolbar({
 
         <button
           type="button"
+          onClick={onCreateGlobalNote}
+          title="新建全篇主题精读笔记（不绑定 PDF 区域）"
+          aria-label="新建主题笔记"
+          className="ios-press h-7.5 px-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] text-[11.5px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">笔记</span>
+        </button>
+
+        <button
+          type="button"
           disabled={exportDisabled}
           aria-haspopup="dialog"
           aria-expanded={exportMenuOpen}
           onClick={() => setExportMenuOpen((v) => !v)}
-          title="选择内容并导出为 Markdown 笔记"
-          className={`ios-press h-7.5 px-2.5 rounded-xl border disabled:opacity-45 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors ${
+          title="选择内容并导出为 Obsidian/Notion Markdown 笔记"
+          className={`ios-press h-7.5 px-2 rounded-xl border disabled:opacity-45 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors ${
             exportMenuOpen
               ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#92400E]'
               : 'border-[#D1D5DB] bg-white hover:bg-[#FFFBEB] hover:border-[#F59E0B] text-[#1F2328]'
@@ -179,14 +197,14 @@ export function AnnotationsToolbar({
           ) : (
             <Download className="w-3 h-3 text-[#D97706]" />
           )}
-          <span>导出笔记</span>
+          <span>导出</span>
         </button>
 
         {exportMenuOpen && (
           <div
             role="dialog"
             aria-label="导出笔记选项"
-            className="ios-floating-menu ios-popover-enter absolute right-0 top-full mt-1.5 z-40 w-[244px] max-w-full rounded-2xl p-3 space-y-2.5"
+            className="ios-floating-menu ios-popover-enter absolute right-0 top-full mt-1.5 z-40 w-[248px] max-w-full rounded-2xl p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E6E4DD]">
               <span className="text-[12px] font-semibold text-[#1F2328]">
@@ -212,13 +230,13 @@ export function AnnotationsToolbar({
                 />
                 <span className="min-w-0 flex-1 leading-snug">
                   <span className="flex items-center justify-between gap-1 text-[11.5px] font-medium text-[#1F2328]">
-                    <span>手写批注与文字框</span>
+                    <span>精读笔记与批注</span>
                     <span className="font-mono tabular-nums text-[10.5px] text-[#8C959F]">
                       {exportSummary.commentsCount}
                     </span>
                   </span>
                   <span className="block text-[10.5px] text-[#8C959F]">
-                    含带评论高亮、文字框与带笔记标签
+                    含全篇/区域精读笔记、带评论高亮与文字框
                   </span>
                 </span>
               </label>
@@ -249,13 +267,13 @@ export function AnnotationsToolbar({
                 />
                 <span className="min-w-0 flex-1 leading-snug">
                   <span className="flex items-center justify-between gap-1 text-[11.5px] font-medium text-[#1F2328]">
-                    <span>AI 标签问答记录</span>
+                    <span>附带来源 AI 对话记录</span>
                     <span className="font-mono tabular-nums text-[10.5px] text-[#8C959F]">
                       {exportSummary.aiChatsCount}
                     </span>
                   </span>
                   <span className="block text-[10.5px] text-[#8C959F]">
-                    勾选时拉取记录，同条标签自动去重
+                    默认关闭；勾选时按 source_refs 按需拉取
                   </span>
                 </span>
               </label>

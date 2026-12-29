@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -39,6 +40,54 @@ from .spatial import resolve_selection
 from .state import Region, RunBudget, SelectionAnchor
 from .store import AgentStore
 from .tools import PaperToolchain
+
+
+_GENERIC_DEFAULT_QUESTIONS = {
+    "请结合图片内容进行详细解析。",
+    "请结合图片内容进行详细解析",
+    "请将我选中的这段内容准确翻译为中文，保留专业术语",
+    "请进一步详细解释上述内容",
+}
+
+
+def _build_region_meta(region: Region | None, selected_text: str = "") -> dict[str, Any] | None:
+    """将选区坐标与原文摘录投影为可持久化到 `messages.region_json` 的轻量字典。"""
+    if region is None:
+        return None
+    meta: dict[str, Any] = {
+        "pdf_page": int(region.pdf_page),
+        "bbox": [round(float(v), 2) for v in region.bbox],
+    }
+    cleaned_text = (selected_text or "").strip()
+    if cleaned_text:
+        meta["selected_text"] = cleaned_text[:300]
+    return meta
+
+
+def _derive_thread_title(
+    question: str,
+    selected_text: str = "",
+    *,
+    has_images: bool = False,
+) -> str:
+    """从首轮提问与选区摘录提炼干净的会话标题（剥离引用块前缀与通用默认提问文案）。"""
+    raw = (question or "").strip()
+    # 剥离「> 引用内容\n\n追问」中的 Markdown 引用前缀，优先取用户的核心问题。
+    non_quote_lines = [
+        line.strip()
+        for line in raw.splitlines()
+        if line.strip() and not line.lstrip().startswith(">")
+    ]
+    core_question = re.sub(r"\s+", " ", " ".join(non_quote_lines)).strip()
+    if core_question and core_question not in _GENERIC_DEFAULT_QUESTIONS:
+        return core_question[:40]
+    cleaned_sel = re.sub(r"\s+", " ", (selected_text or "").strip())
+    if cleaned_sel:
+        return cleaned_sel[:36]
+    if has_images:
+        return "图表/截图问答"
+    cleaned_raw = re.sub(r"\s+", " ", raw).strip()
+    return cleaned_raw[:40] if cleaned_raw else "新对话"
 
 
 def parse_bbox_arg(raw_bbox: str) -> tuple[float, float, float, float]:
@@ -209,6 +258,7 @@ class PaperAgentService:
             budget=effective_budget,
             user_images=user_images,
             region_crops=region_crops,
+            user_region_meta=_build_region_meta(region, selected_text),
             context_window_tokens=context_window_tokens,
             context_window_source=context_window_source,
             error_usage_out=error_usage_out,
@@ -286,6 +336,7 @@ class PaperAgentService:
             budget=effective_budget,
             user_images=user_images,
             region_crops=region_crops,
+            user_region_meta=_build_region_meta(override_region, override_selected_text),
             force_reattach_visuals=force_reattach_visuals,
             context_window_tokens=context_window_tokens,
             context_window_source=context_window_source,
@@ -301,6 +352,8 @@ class PaperAgentService:
         self,
         question: str,
         *,
+        region: Region | None = None,
+        selected_text: str = "",
         title: str | None = None,
         thread_id: str | None = None,
         budget: RunBudget | None = None,
@@ -310,11 +363,13 @@ class PaperAgentService:
         context_window_source: str | None = None,
         error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """新建不绑定文档选区的全篇自由问答会话并执行首轮问答。
+        """新建统一对话会话并执行首轮问答（支持携带可选选区上下文，不创建旧 annotations 标签）。
 
         参数：
             question：用户本轮提问文本。
-            title：可选会话标题；省略时截取问题前 40 个字符作为默认标题。
+            region：可选首轮选区坐标；提供时解析为 `origin_anchor` 并持久化至消息 `region_json`，不钉永久标签框。
+            selected_text：可选划选原文摘录，用于标题生成与选区锚定。
+            title：可选会话标题；省略时通过 `_derive_thread_title` 提炼干净标题。
             thread_id：可选预分配会话 ID，用于按最终会话 ID 隔离归档上传图片。
             budget：可选本轮预算覆盖配置。
             user_images：可选用户上传截图元数据列表。
@@ -323,9 +378,32 @@ class PaperAgentService:
             包含 `annotation_id`（为 None）、`thread_id`、`run_id`、`answer`、`citations`、
             `citation_targets`、`sent_images`、`tool_traces`、`stop_reason` 的完整字典。
         """
+        has_images = bool(
+            user_images
+            or (
+                isinstance(region_crops, dict)
+                and (region_crops.get("focus") or region_crops.get("context"))
+            )
+        )
+        resolved_title = (
+            title
+            if title is not None
+            else _derive_thread_title(question, selected_text, has_images=has_images)
+        )
+        anchor = (
+            resolve_selection(
+                self.document,
+                region,
+                selected_text=selected_text,
+                paper_id=self.paper_id,
+            )
+            if region is not None
+            else None
+        )
+        user_region_meta = _build_region_meta(region, selected_text)
         thread = self.store.create_thread(
             self.paper_id,
-            title=title if title is not None else (question.strip()[:40] or "图片提问"),
+            title=resolved_title,
             thread_id=thread_id,
         )
         effective_budget = budget if budget is not None else self.budget
@@ -339,11 +417,12 @@ class PaperAgentService:
             reflector=self.reflector,
             answerer=self.answerer,
             store=self.store,
-            origin_anchor=None,
+            origin_anchor=anchor,
             history=[],
             budget=effective_budget,
             user_images=user_images,
             region_crops=region_crops,
+            user_region_meta=user_region_meta,
             context_window_tokens=context_window_tokens,
             context_window_source=context_window_source,
             error_usage_out=error_usage_out,
@@ -351,7 +430,7 @@ class PaperAgentService:
         return {
             **result,
             "annotation_id": None,
-            "origin_anchor": None,
+            "origin_anchor": anchor.to_dict() if anchor is not None else None,
         }
 
     def list_annotations(self, paper_id: str | None = None) -> list[dict[str, Any]]:

@@ -323,6 +323,110 @@ class AgentStoreTests(unittest.TestCase):
                 self.assertEqual(updated["abort_reason_code"], "vision_unsupported")
                 self.assertEqual(updated["pending_enrich_count"], 4)
 
+    def test_messages_region_json_migration_and_thread_lifecycle(self) -> None:
+        """验证 B12：messages.region_json 增量迁移、选区持久化读写、rename_thread 与 delete_thread 级联清理。"""
+        with TempDir(prefix="agent-store-b12-") as tmp:
+            db_path = Path(tmp) / "legacy_msg.sqlite3"
+            conn = sqlite3.connect(str(db_path))
+            conn.executescript(
+                """
+                CREATE TABLE threads (
+                    thread_id TEXT PRIMARY KEY,
+                    paper_id TEXT NOT NULL,
+                    annotation_id TEXT UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE annotations (
+                    annotation_id TEXT PRIMARY KEY,
+                    paper_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL UNIQUE,
+                    pdf_page INTEGER NOT NULL,
+                    bbox_json TEXT NOT NULL,
+                    coord_space TEXT NOT NULL,
+                    selected_text TEXT NOT NULL DEFAULT '',
+                    anchor_block_ids_json TEXT NOT NULL DEFAULT '[]',
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
+                );
+                CREATE TABLE runs (
+                    run_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    resolved_question TEXT NOT NULL DEFAULT '',
+                    trace_json TEXT NOT NULL DEFAULT '[]',
+                    sent_images_json TEXT NOT NULL DEFAULT '[]',
+                    usage_json TEXT NOT NULL DEFAULT '{}',
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
+                );
+                CREATE TABLE messages (
+                    message_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    run_id TEXT,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    citation_targets_json TEXT NOT NULL DEFAULT '{}',
+                    user_images_json TEXT NOT NULL DEFAULT '[]',
+                    region_crops_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (thread_id) REFERENCES threads(thread_id) ON DELETE CASCADE
+                );
+                INSERT INTO threads VALUES ('thr_legacy', 'p1', NULL, '旧标题', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO messages VALUES ('msg_legacy', 'thr_legacy', NULL, 'user', '你好', '{}', '[]', '{}', '2026-01-01T00:00:00Z');
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            with AgentStore(db_path) as store:
+                # 1. 旧消息 region_meta 平滑返回 None
+                history = store.get_thread_history("thr_legacy")
+                self.assertEqual(len(history), 1)
+                self.assertIsNone(history[0]["region_meta"])
+
+                # 2. 新消息持久化 region_meta
+                meta = {"pdf_page": 3, "bbox": [100, 200, 500, 400], "selected_text": "Attention is all you need"}
+                store.append_message("thr_legacy", "user", "解释这段", region_meta=meta)
+                history2 = store.get_thread_history("thr_legacy")
+                self.assertEqual(history2[1]["region_meta"], {
+                    "pdf_page": 3,
+                    "bbox": [100.0, 200.0, 500.0, 400.0],
+                    "selected_text": "Attention is all you need",
+                })
+
+                # 3. rename_thread 清洗空白与 120 字截断
+                renamed = store.rename_thread("thr_legacy", "  " + "标" * 135 + "  ")
+                self.assertEqual(len(renamed["title"]), 120)
+                with self.assertRaises(ValueError):
+                    store.rename_thread("thr_legacy", "   ")
+                with self.assertRaises(KeyError):
+                    store.rename_thread("thr_missing", "ok")
+
+                # 4. delete_thread 级联清理消息与旧标签
+                ann = store.create_annotation_thread(
+                    paper_id="p1",
+                    region=Region(pdf_page=1, bbox=(10, 10, 200, 200)),
+                    selected_text="legacy ann",
+                )
+                run = store.start_run(ann["thread_id"], "q")
+                store.append_message(ann["thread_id"], "user", "q", run_id=run["run_id"])
+                store.finish_run(run["run_id"], status="completed")
+
+                deleted = store.delete_thread(ann["thread_id"])
+                self.assertTrue(deleted["deleted"])
+                self.assertEqual(deleted["annotation_id"], ann["annotation_id"])
+                self.assertEqual(store.list_annotations("p1"), [])
+                with self.assertRaises(KeyError):
+                    store.get_run(run["run_id"])
+                with self.assertRaises(KeyError):
+                    store.delete_thread(ann["thread_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from openai import OpenAI
 
 from ..answer_schema import SubQuery
+from ..llm_client_factory import build_openai_client
 from ..llm_compat import create_chat_completion_compat, is_vision_unsupported_error
 from ..llm_errors import classify_llm_error, extract_first_choice_content
 from ..object_enrich import _encode_image_data_url, _resolve_vlm_config
@@ -477,6 +478,8 @@ def create_callers_from_config(
     model: str,
     *,
     timeout: float = 120.0,
+    custom_headers: Mapping[str, str] | None = None,
+    session_id: str | None = None,
 ) -> tuple[OpenAI, PlannerCaller, ReflectorCaller, AnswerCaller]:
     """根据显式传入的模型配置构造独立的 OpenAI 客户端及 planner、reflector、answerer。
 
@@ -485,6 +488,8 @@ def create_callers_from_config(
         base_url：OpenAI 兼容接口地址。
         model：目标对话/视觉模型 ID。
         timeout：OpenAI 客户端单次请求超时时间（秒），默认 120.0。
+        custom_headers：可选自定义上游请求头（支持 `{{session_id}}` / `{{request_id}}`）。
+        session_id：可选稳定会话 ID，用于渲染 `{{session_id}}`。
 
     返回：
         四元组 `(client, planner, reflector, answerer)`，调用方负责关闭 `client`。
@@ -495,7 +500,14 @@ def create_callers_from_config(
     if not cleaned_key or not cleaned_url or not cleaned_model:
         raise ValueError("api_key、base_url 与 model 均不能为空。")
 
-    client = OpenAI(api_key=cleaned_key, base_url=cleaned_url, timeout=timeout, max_retries=0)
+    client = build_openai_client(
+        cleaned_key,
+        cleaned_url,
+        timeout=timeout,
+        max_retries=0,
+        custom_headers=custom_headers,
+        session_id=session_id,
+    )
     raw_answerer = make_vlm_answerer(
         client,
         cleaned_model,

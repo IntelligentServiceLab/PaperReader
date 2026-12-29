@@ -376,7 +376,7 @@ public class ChatProxyService {
         JsonNode annNode = resultNode.get("annotation");
         Integer pdfPage = extractPdfPage(annNode, request);
         String bboxJson = extractBboxJson(annNode, request);
-        String title = extractTitle(annNode, request);
+        String title = extractTitle(resultNode, annNode, request);
 
         UserAnnotationAcl acl = new UserAnnotationAcl();
         acl.setUserId(userId);
@@ -415,24 +415,59 @@ public class ChatProxyService {
         return null;
     }
 
-    private String extractTitle(JsonNode annNode, AskRequest request) {
-        String candidate = null;
-        if (annNode != null) {
-            candidate = textOrNull(annNode.get("selected_text"));
+    private String extractTitle(JsonNode resultNode, JsonNode annNode, AskRequest request) {
+        // 1. 优先采用 planner 节点首轮顺手生成的简洁语义标题（零额外 LLM 调用）。
+        String plannerTitle = textOrNull(resultNode != null ? resultNode.get("thread_title") : null);
+        if (StringUtils.hasText(plannerTitle)) {
+            String clean = plannerTitle.trim();
+            return clean.length() > 120 ? clean.substring(0, 120) : clean;
         }
-        if (!StringUtils.hasText(candidate) && request != null) {
-            candidate = StringUtils.hasText(request.getSelectedText())
-                    ? request.getSelectedText()
-                    : request.getQuestion();
-        }
-        if (!StringUtils.hasText(candidate)) {
-            if (request != null && request.getImages() != null && !request.getImages().isEmpty()) {
-                return "图片提问";
+        // 2. 兜底取清洗后的用户核心提问（剥离引用块前缀），避免用原始长段 selected_text 覆盖语义标题。
+        if (request != null && StringUtils.hasText(request.getQuestion())) {
+            String coreQuestion = stripQuotePrefix(request.getQuestion());
+            if (StringUtils.hasText(coreQuestion) && !isGenericPrompt(coreQuestion)) {
+                return coreQuestion.length() > 40 ? coreQuestion.substring(0, 40) : coreQuestion;
             }
-            return "";
         }
-        String trimmed = candidate.trim();
-        return trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed;
+        // 3. 提问本身为空或过于泛化时，再回退到选区摘录或图片占位。
+        String sel = annNode != null ? textOrNull(annNode.get("selected_text")) : null;
+        if (!StringUtils.hasText(sel) && request != null) {
+            sel = request.getSelectedText();
+        }
+        if (StringUtils.hasText(sel)) {
+            String cleanSel = sel.replaceAll("\\s+", " ").trim();
+            return cleanSel.length() > 36 ? cleanSel.substring(0, 36) : cleanSel;
+        }
+        if (request != null) {
+            boolean hasImages = request.getImages() != null && !request.getImages().isEmpty();
+            boolean hasCrops = request.getRegionCrops() != null
+                    && (request.getRegionCrops().getFocus() != null || request.getRegionCrops().getContext() != null);
+            if (hasImages || hasCrops) {
+                return "图表/截图问答";
+            }
+        }
+        return "";
+    }
+
+    private String stripQuotePrefix(String raw) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty() && !trimmed.startsWith(">")) {
+                if (sb.length() > 0) {
+                    sb.append(' ');
+                }
+                sb.append(trimmed);
+            }
+        }
+        return sb.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    private boolean isGenericPrompt(String text) {
+        return "请结合图片内容进行详细解析。".equals(text)
+                || "请结合图片内容进行详细解析".equals(text)
+                || "请进一步详细解释上述内容".equals(text)
+                || "请将我选中的这段内容准确翻译为中文，保留专业术语".equals(text);
     }
 
     private String textOrNull(JsonNode node) {

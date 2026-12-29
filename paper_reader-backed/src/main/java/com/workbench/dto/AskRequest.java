@@ -65,6 +65,11 @@ public class AskRequest {
 
     private String note = "";
 
+    /** 默认保兼容；新统一对话前端显式传 false，选区提问走统一 Thread 不再自动钉永久标签框。 */
+    @JsonProperty("pin_annotation")
+    @JsonAlias("pinAnnotation")
+    private Boolean pinAnnotation;
+
     @JsonProperty("annotation_id")
     @JsonAlias("annotationId")
     private String annotationId;

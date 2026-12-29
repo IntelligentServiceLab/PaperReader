@@ -5,19 +5,26 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workbench.common.BizException;
+import com.workbench.common.CustomLlmHeadersHelper;
 import com.workbench.common.ModelContextWindowResolver;
 import com.workbench.common.UpstreamErrorFormatter;
 import com.workbench.config.AiProperties;
 import com.workbench.dto.AiConfigResp;
 import com.workbench.dto.AiModelsResp;
 import com.workbench.dto.DecryptedLlmConfig;
+import com.workbench.dto.LlmProfileResp;
+import com.workbench.dto.ProviderQuotaResp;
 import com.workbench.dto.TestAiConfigRequest;
 import com.workbench.dto.TestAiConfigResp;
 import com.workbench.dto.UpdateAiConfigRequest;
+import com.workbench.dto.UpsertLlmProfileRequest;
 import com.workbench.entity.PaperDoc;
 import com.workbench.entity.UserAiConfig;
+import com.workbench.entity.UserLlmProfile;
 import com.workbench.mapper.PaperDocMapper;
 import com.workbench.mapper.UserAiConfigMapper;
+import com.workbench.mapper.UserLlmProfileMapper;
+import com.workbench.service.quota.ProviderQuotaService;
 import io.netty.channel.ChannelOption;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -58,6 +66,7 @@ import java.util.regex.Pattern;
 public class UserAiConfigService {
 
     private static final int PROBE_TIMEOUT_SECONDS = 20;
+    public static final int MAX_LLM_PROFILES_PER_USER = 20;
     private static final Pattern IPV4_LITERAL_PATTERN =
             Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
     private static final List<String> MULTIMODAL_KEYWORDS = Collections.unmodifiableList(
@@ -80,10 +89,22 @@ public class UserAiConfigService {
     private final ObjectMapper objectMapper;
     private final WebClient probeWebClient;
     private BackgroundEnrichService backgroundEnrichService;
+    private UserLlmProfileMapper userLlmProfileMapper;
+    private ProviderQuotaService providerQuotaService;
 
     @Autowired(required = false)
     public void setBackgroundEnrichService(@org.springframework.context.annotation.Lazy BackgroundEnrichService backgroundEnrichService) {
         this.backgroundEnrichService = backgroundEnrichService;
+    }
+
+    @Autowired(required = false)
+    public void setUserLlmProfileMapper(UserLlmProfileMapper userLlmProfileMapper) {
+        this.userLlmProfileMapper = userLlmProfileMapper;
+    }
+
+    @Autowired(required = false)
+    public void setProviderQuotaService(ProviderQuotaService providerQuotaService) {
+        this.providerQuotaService = providerQuotaService;
     }
 
     @Autowired
@@ -123,24 +144,66 @@ public class UserAiConfigService {
         int used = countPlatformMineruUsed(userId);
         int limit = aiProperties.getPlatformMineruFreeLimit();
 
-        boolean llmConfigured = isLlmConfigComplete(config);
+        List<UserLlmProfile> profileEntities = listProfileEntities(userId);
+        UserLlmProfile activeProfile = pickActiveProfile(config, profileEntities);
+
         boolean mineruConfigured = config != null && StringUtils.hasText(config.getMineruTokenEncrypted());
-        Integer effWindow = config != null ? ModelContextWindowResolver.normalize(config.getContextWindowTokens()) : null;
-        String effSource = config != null ? config.getContextWindowSource() : null;
-        if (effWindow == null && config != null && StringUtils.hasText(config.getModelName())) {
+        boolean llmConfigured;
+        String providerName;
+        String baseUrl;
+        String modelName;
+        String apiKeyMasked;
+        Integer effWindow;
+        String effSource;
+        Map<String, String> customHeaders;
+        LocalDateTime lastVerifiedAt;
+
+        if (activeProfile != null) {
+            llmConfigured = isProfileComplete(activeProfile);
+            providerName = StringUtils.hasText(activeProfile.getProviderName())
+                    ? activeProfile.getProviderName() : "custom";
+            baseUrl = activeProfile.getBaseUrl();
+            modelName = activeProfile.getModelName();
+            apiKeyMasked = activeProfile.getApiKeyMasked();
+            effWindow = ModelContextWindowResolver.normalize(activeProfile.getContextWindowTokens());
+            effSource = activeProfile.getContextWindowSource();
+            customHeaders = CustomLlmHeadersHelper.fromJson(activeProfile.getCustomHeadersJson());
+            lastVerifiedAt = activeProfile.getLastVerifiedAt();
+        } else {
+            llmConfigured = isLlmConfigComplete(config);
+            providerName = config != null && StringUtils.hasText(config.getProviderName())
+                    ? config.getProviderName() : "custom";
+            baseUrl = config != null ? config.getBaseUrl() : null;
+            modelName = config != null ? config.getModelName() : null;
+            apiKeyMasked = config != null ? config.getApiKeyMasked() : null;
+            effWindow = config != null ? ModelContextWindowResolver.normalize(config.getContextWindowTokens()) : null;
+            effSource = config != null ? config.getContextWindowSource() : null;
+            customHeaders = config != null
+                    ? CustomLlmHeadersHelper.fromJson(config.getCustomHeadersJson())
+                    : Collections.emptyMap();
+            lastVerifiedAt = config != null ? config.getLastVerifiedAt() : null;
+        }
+
+        if (effWindow == null && StringUtils.hasText(modelName)) {
             ModelContextWindowResolver.ResolvedWindow resolved =
-                    ModelContextWindowResolver.resolveFromRegistry(config.getModelName());
+                    ModelContextWindowResolver.resolveFromRegistry(modelName);
             effWindow = resolved.getTokens();
             effSource = resolved.getSource();
         }
 
+        Long activeProfileId = activeProfile != null ? activeProfile.getId() : null;
+        String activeProfileName = activeProfile != null ? activeProfile.getDisplayName() : null;
+        List<LlmProfileResp> profileResps = new ArrayList<>(profileEntities.size());
+        for (UserLlmProfile p : profileEntities) {
+            profileResps.add(toProfileResp(p, activeProfileId));
+        }
+
         return AiConfigResp.builder()
                 .llmConfigured(llmConfigured)
-                .providerName(config != null && StringUtils.hasText(config.getProviderName())
-                        ? config.getProviderName() : "custom")
-                .baseUrl(config != null ? config.getBaseUrl() : null)
-                .modelName(config != null ? config.getModelName() : null)
-                .apiKeyMasked(config != null ? config.getApiKeyMasked() : null)
+                .providerName(providerName)
+                .baseUrl(baseUrl)
+                .modelName(modelName)
+                .apiKeyMasked(apiKeyMasked)
                 .mineruConfigured(mineruConfigured)
                 .mineruTokenMasked(config != null ? config.getMineruTokenMasked() : null)
                 .platformMineruUsed(used)
@@ -148,7 +211,11 @@ public class UserAiConfigService {
                 .autoEnrichOnShelf(config == null || !Boolean.FALSE.equals(config.getAutoEnrichOnShelf()))
                 .contextWindowTokens(effWindow)
                 .contextWindowSource(effSource)
-                .lastVerifiedAt(config != null ? config.getLastVerifiedAt() : null)
+                .customHeaders(customHeaders)
+                .activeProfileId(activeProfileId)
+                .activeProfileName(activeProfileName)
+                .profiles(profileResps)
+                .lastVerifiedAt(lastVerifiedAt)
                 .build();
     }
 
@@ -208,6 +275,19 @@ public class UserAiConfigService {
             llmCredentialChanged = true;
         }
 
+        Map<String, String> existingCustomHeaders = existing != null
+                ? CustomLlmHeadersHelper.fromJson(existing.getCustomHeadersJson())
+                : Collections.emptyMap();
+        Map<String, String> nextCustomHeaders = existingCustomHeaders;
+        String nextCustomHeadersJson = existing != null ? existing.getCustomHeadersJson() : null;
+        if (request.getCustomHeaders() != null) {
+            nextCustomHeaders = CustomLlmHeadersHelper.validateAndNormalize(request.getCustomHeaders());
+            nextCustomHeadersJson = CustomLlmHeadersHelper.toJson(nextCustomHeaders);
+            if (!Objects.equals(existingCustomHeaders, nextCustomHeaders)) {
+                llmCredentialChanged = true;
+            }
+        }
+
         String nextMineruEncrypted = existing != null ? existing.getMineruTokenEncrypted() : null;
         String nextMineruMasked = existing != null ? existing.getMineruTokenMasked() : null;
         if (Boolean.TRUE.equals(request.getClearMineruToken())) {
@@ -248,7 +328,9 @@ public class UserAiConfigService {
                     nextModelName,
                     StringUtils.hasText(nextApiKeyEncrypted)
                             ? aiKeyCryptoService.decrypt(nextApiKeyEncrypted)
-                            : null
+                            : null,
+                    nextCustomHeaders,
+                    buildProbeSessionId(userId)
             );
             nextContextWindow = resolved.getTokens();
             nextContextSource = resolved.getSource();
@@ -267,6 +349,7 @@ public class UserAiConfigService {
             entity.setAutoEnrichOnShelf(nextAutoEnrichOnShelf);
             entity.setContextWindowTokens(nextContextWindow);
             entity.setContextWindowSource(nextContextSource);
+            entity.setCustomHeadersJson(nextCustomHeadersJson);
             entity.setLastVerifiedAt(nextVerifiedAt);
             entity.setCreatedAt(now);
             entity.setUpdatedAt(now);
@@ -284,6 +367,7 @@ public class UserAiConfigService {
                     .set(UserAiConfig::getAutoEnrichOnShelf, nextAutoEnrichOnShelf)
                     .set(UserAiConfig::getContextWindowTokens, nextContextWindow)
                     .set(UserAiConfig::getContextWindowSource, nextContextSource)
+                    .set(UserAiConfig::getCustomHeadersJson, nextCustomHeadersJson)
                     .set(UserAiConfig::getLastVerifiedAt, nextVerifiedAt)
                     .set(UserAiConfig::getUpdatedAt, now);
             userAiConfigMapper.update(null, wrapper);
@@ -306,6 +390,7 @@ public class UserAiConfigService {
                                     ? aiKeyCryptoService.decrypt(nextMineruEncrypted)
                                     : null)
                             .autoEnrichOnShelf(nextAutoEnrichOnShelf)
+                            .customHeaders(nextCustomHeaders)
                             .build()
                     : null;
 
@@ -321,21 +406,363 @@ public class UserAiConfigService {
             }
         }
 
+        // 兼容老 PUT /api/v1/ai-config 同步维护激活档案（仅当启用了 user_llm_profile 且传入了 LLM 凭据变更时）
+        if (userLlmProfileMapper != null && llmCredentialChanged
+                && StringUtils.hasText(nextApiKeyEncrypted)
+                && StringUtils.hasText(nextBaseUrl)
+                && StringUtils.hasText(nextModelName)) {
+            syncLegacyUpdateToActiveProfile(userId, providerName, nextBaseUrl, nextModelName,
+                    nextApiKeyEncrypted, nextApiKeyMasked, nextContextWindow, nextContextSource,
+                    nextCustomHeadersJson, nextVerifiedAt, now);
+        }
+
         return getConfig(userId);
+    }
+
+    /**
+     * 新建一条 LLM 供应商配置档案（首条档案或默认 activateImmediately 时立即切换生效）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AiConfigResp createProfile(Long userId, UpsertLlmProfileRequest request) {
+        ensureProfileMapperReady();
+        if (request == null) {
+            throw BizException.badRequest("请求体不能为空");
+        }
+        List<UserLlmProfile> existingProfiles = listProfileEntities(userId);
+        if (existingProfiles.size() >= MAX_LLM_PROFILES_PER_USER) {
+            throw BizException.badRequest("最多支持保存 " + MAX_LLM_PROFILES_PER_USER + " 个供应商配置档案");
+        }
+
+        String providerName = StringUtils.hasText(request.getProviderName())
+                ? truncate(request.getProviderName().trim(), 64) : "custom";
+        String baseUrl = validateAndNormalizeBaseUrl(request.getBaseUrl());
+        if (!StringUtils.hasText(request.getModelName())) {
+            throw BizException.badRequest("模型名称不能为空");
+        }
+        String modelName = truncate(request.getModelName().trim(), 128);
+        if (!StringUtils.hasText(request.getApiKey())) {
+            throw BizException.badRequest("新增供应商时 API Key 不能为空");
+        }
+        String rawKey = request.getApiKey().trim();
+        String apiKeyEncrypted = aiKeyCryptoService.encrypt(rawKey);
+        String apiKeyMasked = aiKeyCryptoService.maskKey(rawKey);
+        String displayName = resolveProfileDisplayName(request.getDisplayName(), providerName, modelName);
+
+        Map<String, String> customHeaders = request.getCustomHeaders() != null
+                ? CustomLlmHeadersHelper.validateAndNormalize(request.getCustomHeaders())
+                : Collections.emptyMap();
+        String customHeadersJson = CustomLlmHeadersHelper.toJson(customHeaders);
+
+        Integer explicitReqWindow = ModelContextWindowResolver.normalize(request.getContextWindowTokens());
+        if (request.getContextWindowTokens() != null && explicitReqWindow == null) {
+            throw BizException.badRequest("上下文窗口上限需在 8192 ~ 2000000 tokens 之间");
+        }
+        ModelContextWindowResolver.ResolvedWindow resolvedCtx = explicitReqWindow != null
+                ? new ModelContextWindowResolver.ResolvedWindow(explicitReqWindow, "user")
+                : resolveContextWindowAuto(baseUrl, modelName, rawKey, customHeaders, buildProbeSessionId(userId));
+
+        int nextSort = existingProfiles.isEmpty() ? 0
+                : existingProfiles.stream()
+                        .mapToInt(p -> p.getSortOrder() != null ? p.getSortOrder() : 0)
+                        .max().orElse(0) + 1;
+
+        LocalDateTime now = LocalDateTime.now();
+        UserLlmProfile entity = new UserLlmProfile();
+        entity.setUserId(userId);
+        entity.setDisplayName(displayName);
+        entity.setProviderName(providerName);
+        entity.setBaseUrl(baseUrl);
+        entity.setModelName(modelName);
+        entity.setApiKeyEncrypted(apiKeyEncrypted);
+        entity.setApiKeyMasked(apiKeyMasked);
+        entity.setContextWindowTokens(resolvedCtx.getTokens());
+        entity.setContextWindowSource(resolvedCtx.getSource());
+        entity.setCustomHeadersJson(customHeadersJson);
+        entity.setSortOrder(nextSort);
+        entity.setCreatedAt(now);
+        entity.setUpdatedAt(now);
+        userLlmProfileMapper.insert(entity);
+
+        boolean shouldActivate = existingProfiles.isEmpty()
+                || !Boolean.FALSE.equals(request.getActivateImmediately());
+        if (shouldActivate) {
+            setActiveProfileAndMirror(userId, entity, now);
+            scheduleCacheClearAndOptionalEnrich(userId, true, request.getActivePaperId(), entity);
+        }
+
+        return getConfig(userId);
+    }
+
+    /**
+     * 更新指定供应商配置档案（归属权严格校验；api_key 留空保持原密文不变）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AiConfigResp updateProfile(Long userId, Long profileId, UpsertLlmProfileRequest request) {
+        ensureProfileMapperReady();
+        if (request == null) {
+            throw BizException.badRequest("请求体不能为空");
+        }
+        UserLlmProfile existing = requireOwnedProfile(userId, profileId);
+
+        String providerName = StringUtils.hasText(request.getProviderName())
+                ? truncate(request.getProviderName().trim(), 64)
+                : (StringUtils.hasText(existing.getProviderName()) ? existing.getProviderName() : "custom");
+        String baseUrl = StringUtils.hasText(request.getBaseUrl())
+                ? validateAndNormalizeBaseUrl(request.getBaseUrl())
+                : existing.getBaseUrl();
+        String modelName = StringUtils.hasText(request.getModelName())
+                ? truncate(request.getModelName().trim(), 128)
+                : existing.getModelName();
+        String displayName = StringUtils.hasText(request.getDisplayName())
+                ? truncate(request.getDisplayName().trim(), 64)
+                : existing.getDisplayName();
+
+        String apiKeyEncrypted = existing.getApiKeyEncrypted();
+        String apiKeyMasked = existing.getApiKeyMasked();
+        boolean credentialChanged = !Objects.equals(existing.getBaseUrl(), baseUrl)
+                || !Objects.equals(existing.getModelName(), modelName);
+        if (StringUtils.hasText(request.getApiKey())) {
+            String rawKey = request.getApiKey().trim();
+            apiKeyEncrypted = aiKeyCryptoService.encrypt(rawKey);
+            apiKeyMasked = aiKeyCryptoService.maskKey(rawKey);
+            credentialChanged = true;
+        }
+
+        Map<String, String> existingHeaders = CustomLlmHeadersHelper.fromJson(existing.getCustomHeadersJson());
+        Map<String, String> nextHeaders = existingHeaders;
+        String nextHeadersJson = existing.getCustomHeadersJson();
+        if (request.getCustomHeaders() != null) {
+            nextHeaders = CustomLlmHeadersHelper.validateAndNormalize(request.getCustomHeaders());
+            nextHeadersJson = CustomLlmHeadersHelper.toJson(nextHeaders);
+            if (!Objects.equals(existingHeaders, nextHeaders)) {
+                credentialChanged = true;
+            }
+        }
+
+        Integer nextCtxWindow = existing.getContextWindowTokens();
+        String nextCtxSource = existing.getContextWindowSource();
+        Integer explicitReqWindow = ModelContextWindowResolver.normalize(request.getContextWindowTokens());
+        if (request.getContextWindowTokens() != null && explicitReqWindow == null) {
+            throw BizException.badRequest("上下文窗口上限需在 8192 ~ 2000000 tokens 之间");
+        }
+        if (explicitReqWindow != null) {
+            nextCtxWindow = explicitReqWindow;
+            nextCtxSource = "user";
+        } else if (Boolean.TRUE.equals(request.getClearContextWindow())
+                || credentialChanged
+                || nextCtxWindow == null) {
+            String plainKey = StringUtils.hasText(apiKeyEncrypted)
+                    ? aiKeyCryptoService.decrypt(apiKeyEncrypted) : null;
+            ModelContextWindowResolver.ResolvedWindow resolved = resolveContextWindowAuto(
+                    baseUrl, modelName, plainKey, nextHeaders, buildProbeSessionId(userId));
+            nextCtxWindow = resolved.getTokens();
+            nextCtxSource = resolved.getSource();
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime nextVerifiedAt = credentialChanged ? null : existing.getLastVerifiedAt();
+        Boolean nextTestOk = credentialChanged ? null : existing.getLastTestOk();
+        Integer nextTestLatency = credentialChanged ? null : existing.getLastTestLatencyMs();
+        String nextTestMsg = credentialChanged ? null : existing.getLastTestMessage();
+
+        userLlmProfileMapper.update(
+                null,
+                Wrappers.<UserLlmProfile>lambdaUpdate()
+                        .eq(UserLlmProfile::getId, existing.getId())
+                        .eq(UserLlmProfile::getUserId, userId)
+                        .set(UserLlmProfile::getDisplayName, displayName)
+                        .set(UserLlmProfile::getProviderName, providerName)
+                        .set(UserLlmProfile::getBaseUrl, baseUrl)
+                        .set(UserLlmProfile::getModelName, modelName)
+                        .set(UserLlmProfile::getApiKeyEncrypted, apiKeyEncrypted)
+                        .set(UserLlmProfile::getApiKeyMasked, apiKeyMasked)
+                        .set(UserLlmProfile::getContextWindowTokens, nextCtxWindow)
+                        .set(UserLlmProfile::getContextWindowSource, nextCtxSource)
+                        .set(UserLlmProfile::getCustomHeadersJson, nextHeadersJson)
+                        .set(UserLlmProfile::getLastVerifiedAt, nextVerifiedAt)
+                        .set(UserLlmProfile::getLastTestOk, nextTestOk)
+                        .set(UserLlmProfile::getLastTestLatencyMs, nextTestLatency)
+                        .set(UserLlmProfile::getLastTestMessage, nextTestMsg)
+                        .set(UserLlmProfile::getUpdatedAt, now)
+        );
+
+        if (providerQuotaService != null) {
+            providerQuotaService.evictCache(existing.getId());
+        }
+
+        UserLlmProfile updated = new UserLlmProfile();
+        updated.setId(existing.getId());
+        updated.setUserId(userId);
+        updated.setDisplayName(displayName);
+        updated.setProviderName(providerName);
+        updated.setBaseUrl(baseUrl);
+        updated.setModelName(modelName);
+        updated.setApiKeyEncrypted(apiKeyEncrypted);
+        updated.setApiKeyMasked(apiKeyMasked);
+        updated.setContextWindowTokens(nextCtxWindow);
+        updated.setContextWindowSource(nextCtxSource);
+        updated.setCustomHeadersJson(nextHeadersJson);
+        updated.setLastVerifiedAt(nextVerifiedAt);
+
+        UserAiConfig cfg = findByUserId(userId);
+        boolean isActive = cfg != null && Objects.equals(cfg.getActiveLlmProfileId(), existing.getId());
+        if (isActive || Boolean.TRUE.equals(request.getActivateImmediately())) {
+            setActiveProfileAndMirror(userId, updated, now);
+            scheduleCacheClearAndOptionalEnrich(userId, credentialChanged || !isActive, request.getActivePaperId(), updated);
+        }
+
+        return getConfig(userId);
+    }
+
+    /**
+     * 一键切换激活指定供应商档案（单事务更新指针 + 镜像旧列 + 清理旧模型缓存）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AiConfigResp activateProfile(Long userId, Long profileId, String activePaperId) {
+        ensureProfileMapperReady();
+        UserLlmProfile target = requireOwnedProfile(userId, profileId);
+        LocalDateTime now = LocalDateTime.now();
+        setActiveProfileAndMirror(userId, target, now);
+        scheduleCacheClearAndOptionalEnrich(userId, true, activePaperId, target);
+        return getConfig(userId);
+    }
+
+    /**
+     * 复制指定供应商档案（保留地址/预设/请求头与独立密文拷贝，方便配置同服务商多模型）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AiConfigResp duplicateProfile(Long userId, Long profileId) {
+        ensureProfileMapperReady();
+        UserLlmProfile src = requireOwnedProfile(userId, profileId);
+        List<UserLlmProfile> existingProfiles = listProfileEntities(userId);
+        if (existingProfiles.size() >= MAX_LLM_PROFILES_PER_USER) {
+            throw BizException.badRequest("最多支持保存 " + MAX_LLM_PROFILES_PER_USER + " 个供应商配置档案");
+        }
+        int nextSort = existingProfiles.stream()
+                .mapToInt(p -> p.getSortOrder() != null ? p.getSortOrder() : 0)
+                .max().orElse(0) + 1;
+        String baseName = StringUtils.hasText(src.getDisplayName()) ? src.getDisplayName().trim() : "供应商";
+        String copyName = baseName.length() + 3 <= 64 ? baseName + " 副本" : baseName.substring(0, 61) + " 副本";
+
+        LocalDateTime now = LocalDateTime.now();
+        UserLlmProfile copy = new UserLlmProfile();
+        copy.setUserId(userId);
+        copy.setDisplayName(copyName);
+        copy.setProviderName(src.getProviderName());
+        copy.setBaseUrl(src.getBaseUrl());
+        copy.setModelName(src.getModelName());
+        copy.setApiKeyEncrypted(src.getApiKeyEncrypted());
+        copy.setApiKeyMasked(src.getApiKeyMasked());
+        copy.setContextWindowTokens(src.getContextWindowTokens());
+        copy.setContextWindowSource(src.getContextWindowSource());
+        copy.setCustomHeadersJson(src.getCustomHeadersJson());
+        copy.setSortOrder(nextSort);
+        copy.setCreatedAt(now);
+        copy.setUpdatedAt(now);
+        userLlmProfileMapper.insert(copy);
+        return getConfig(userId);
+    }
+
+    /**
+     * 删除指定供应商档案（若删除的是当前激活档案，自动回退至剩余排序第一条，无剩余置 NULL）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AiConfigResp deleteProfile(Long userId, Long profileId) {
+        ensureProfileMapperReady();
+        UserLlmProfile target = requireOwnedProfile(userId, profileId);
+        userLlmProfileMapper.delete(
+                Wrappers.<UserLlmProfile>lambdaQuery()
+                        .eq(UserLlmProfile::getId, target.getId())
+                        .eq(UserLlmProfile::getUserId, userId)
+        );
+        if (providerQuotaService != null) {
+            providerQuotaService.evictCache(target.getId());
+        }
+
+        UserAiConfig cfg = findByUserId(userId);
+        if (cfg != null && Objects.equals(cfg.getActiveLlmProfileId(), target.getId())) {
+            List<UserLlmProfile> remaining = listProfileEntities(userId);
+            LocalDateTime now = LocalDateTime.now();
+            if (!remaining.isEmpty()) {
+                setActiveProfileAndMirror(userId, remaining.get(0), now);
+                scheduleCacheClearAndOptionalEnrich(userId, true, null, remaining.get(0));
+            } else {
+                clearActiveProfileAndMirror(userId, cfg, now);
+                if (backgroundEnrichService != null) {
+                    backgroundEnrichService.scheduleAfterCommitOrNow(
+                            () -> backgroundEnrichService.clearUserModelCaches(userId));
+                }
+            }
+        }
+        return getConfig(userId);
+    }
+
+    /**
+     * 查询指定供应商档案的余额 / 滚动窗口额度（仅对官方白名单支持的服务商发起外网请求）。
+     */
+    public ProviderQuotaResp queryProfileQuota(Long userId, Long profileId, boolean forceRefresh) {
+        ensureProfileMapperReady();
+        UserLlmProfile profile = requireOwnedProfile(userId, profileId);
+        if (providerQuotaService == null || !providerQuotaService.supportsQuota(profile)) {
+            return ProviderQuotaResp.builder()
+                    .profileId(profile.getId())
+                    .providerName(profile.getProviderName())
+                    .supported(false)
+                    .status("unsupported")
+                    .kind("none")
+                    .message("当前服务商不支持仅凭 API Key 直查余额")
+                    .queriedAt(LocalDateTime.now())
+                    .build();
+        }
+        String apiKey = StringUtils.hasText(profile.getApiKeyEncrypted())
+                ? aiKeyCryptoService.decrypt(profile.getApiKeyEncrypted())
+                : null;
+        if (!StringUtils.hasText(apiKey)) {
+            return ProviderQuotaResp.builder()
+                    .profileId(profile.getId())
+                    .providerName(profile.getProviderName())
+                    .supported(true)
+                    .status("error")
+                    .kind("none")
+                    .message("缺少有效 API Key")
+                    .queriedAt(LocalDateTime.now())
+                    .build();
+        }
+        return providerQuotaService.queryQuota(profile, apiKey, forceRefresh);
+    }
+
+    /**
+     * 测试指定已保存供应商档案的连通性（支持传入未保存草稿字段覆盖测通），并将结果回写至该档案。
+     */
+    public TestAiConfigResp testProfile(Long userId, Long profileId, TestAiConfigRequest request) {
+        ensureProfileMapperReady();
+        requireOwnedProfile(userId, profileId);
+        TestAiConfigRequest effectiveReq = request != null ? request : new TestAiConfigRequest();
+        effectiveReq.setProfileId(profileId);
+        return testConfig(userId, effectiveReq);
     }
 
     public TestAiConfigResp testConfig(Long userId, TestAiConfigRequest request) {
         UserAiConfig existing = findByUserId(userId);
-        String rawBaseUrl = request != null && StringUtils.hasText(request.getBaseUrl())
-                ? request.getBaseUrl()
+        UserLlmProfile targetProfile = resolveTargetProfileForProbe(userId, existing, request);
+
+        String fallbackBaseUrl = targetProfile != null ? targetProfile.getBaseUrl()
                 : (existing != null ? existing.getBaseUrl() : null);
-        String modelName = request != null && StringUtils.hasText(request.getModelName())
-                ? request.getModelName().trim()
+        String fallbackModelName = targetProfile != null ? targetProfile.getModelName()
                 : (existing != null ? existing.getModelName() : null);
+        String fallbackEncryptedKey = targetProfile != null ? targetProfile.getApiKeyEncrypted()
+                : (existing != null ? existing.getApiKeyEncrypted() : null);
+        String fallbackHeadersJson = targetProfile != null ? targetProfile.getCustomHeadersJson()
+                : (existing != null ? existing.getCustomHeadersJson() : null);
+
+        String rawBaseUrl = request != null && StringUtils.hasText(request.getBaseUrl())
+                ? request.getBaseUrl() : fallbackBaseUrl;
+        String modelName = request != null && StringUtils.hasText(request.getModelName())
+                ? request.getModelName().trim() : fallbackModelName;
         String apiKey = request != null && StringUtils.hasText(request.getApiKey())
                 ? request.getApiKey().trim()
-                : (existing != null && StringUtils.hasText(existing.getApiKeyEncrypted())
-                        ? aiKeyCryptoService.decrypt(existing.getApiKeyEncrypted())
+                : (StringUtils.hasText(fallbackEncryptedKey)
+                        ? aiKeyCryptoService.decrypt(fallbackEncryptedKey)
                         : null);
 
         if (!StringUtils.hasText(rawBaseUrl) || !StringUtils.hasText(modelName) || !StringUtils.hasText(apiKey)) {
@@ -343,6 +770,10 @@ public class UserAiConfigService {
         }
 
         String normalizedBaseUrl = validateAndNormalizeBaseUrl(rawBaseUrl);
+        Map<String, String> effectiveCustomHeaders = (request != null && request.getCustomHeaders() != null)
+                ? CustomLlmHeadersHelper.validateAndNormalize(request.getCustomHeaders())
+                : CustomLlmHeadersHelper.fromJson(fallbackHeadersJson);
+        String probeSessionId = buildProbeSessionId(userId);
         String probeUrl = normalizedBaseUrl.endsWith("/chat/completions")
                 ? normalizedBaseUrl
                 : normalizedBaseUrl + "/chat/completions";
@@ -360,30 +791,50 @@ public class UserAiConfigService {
 
         long startNanos = System.nanoTime();
         try {
-            ProbeOutcome outcome = sendChatProbe(probeUrl, apiKey, body);
+            ProbeOutcome outcome = sendChatProbe(probeUrl, apiKey, body, effectiveCustomHeaders, probeSessionId);
             // 仅对 400/422 快速返回逐级降级：先去掉 enable_thinking，仍 400/422 再去掉 max_tokens；401/403 与超时绝不重试
             if (outcome != null && !outcome.success && isParamDowngradeStatus(outcome.statusCode)) {
                 Map<String, Object> bodyNoThinking = new HashMap<>(body);
                 bodyNoThinking.remove("enable_thinking");
-                outcome = sendChatProbe(probeUrl, apiKey, bodyNoThinking);
+                outcome = sendChatProbe(probeUrl, apiKey, bodyNoThinking, effectiveCustomHeaders, probeSessionId);
 
                 if (outcome != null && !outcome.success && isParamDowngradeStatus(outcome.statusCode)) {
                     Map<String, Object> minimalBody = new HashMap<>(bodyNoThinking);
                     minimalBody.remove("max_tokens");
-                    outcome = sendChatProbe(probeUrl, apiKey, minimalBody);
+                    outcome = sendChatProbe(probeUrl, apiKey, minimalBody, effectiveCustomHeaders, probeSessionId);
                 }
             }
 
             long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
             if (outcome != null && outcome.success) {
+                Integer savedCtxWin = targetProfile != null ? targetProfile.getContextWindowTokens()
+                        : (existing != null ? existing.getContextWindowTokens() : null);
+                String savedCtxSrc = targetProfile != null ? targetProfile.getContextWindowSource()
+                        : (existing != null ? existing.getContextWindowSource() : null);
                 ModelContextWindowResolver.ResolvedWindow detected =
-                        (existing != null && "user".equals(existing.getContextWindowSource())
-                                && ModelContextWindowResolver.normalize(existing.getContextWindowTokens()) != null)
-                                ? new ModelContextWindowResolver.ResolvedWindow(
-                                        existing.getContextWindowTokens(), "user")
-                                : resolveContextWindowAuto(normalizedBaseUrl, modelName, apiKey);
-                if (existing != null) {
-                    LocalDateTime now = LocalDateTime.now();
+                        ("user".equals(savedCtxSrc)
+                                && ModelContextWindowResolver.normalize(savedCtxWin) != null)
+                                ? new ModelContextWindowResolver.ResolvedWindow(savedCtxWin, "user")
+                                : resolveContextWindowAuto(
+                                        normalizedBaseUrl, modelName, apiKey, effectiveCustomHeaders, probeSessionId);
+                LocalDateTime now = LocalDateTime.now();
+                if (targetProfile != null && userLlmProfileMapper != null) {
+                    userLlmProfileMapper.update(
+                            null,
+                            Wrappers.<UserLlmProfile>lambdaUpdate()
+                                    .eq(UserLlmProfile::getId, targetProfile.getId())
+                                    .eq(UserLlmProfile::getUserId, userId)
+                                    .set(UserLlmProfile::getLastVerifiedAt, now)
+                                    .set(UserLlmProfile::getLastTestOk, Boolean.TRUE)
+                                    .set(UserLlmProfile::getLastTestLatencyMs, (int) Math.min(Integer.MAX_VALUE, latencyMs))
+                                    .set(UserLlmProfile::getLastTestMessage, "连通性测试成功")
+                                    .set(UserLlmProfile::getContextWindowTokens, detected.getTokens())
+                                    .set(UserLlmProfile::getContextWindowSource, detected.getSource())
+                                    .set(UserLlmProfile::getUpdatedAt, now)
+                    );
+                }
+                if (existing != null && (targetProfile == null
+                        || Objects.equals(existing.getActiveLlmProfileId(), targetProfile.getId()))) {
                     userAiConfigMapper.update(
                             null,
                             Wrappers.<UserAiConfig>lambdaUpdate()
@@ -417,6 +868,7 @@ public class UserAiConfigService {
                     UpstreamErrorFormatter.formatBodyForLog(rawOutcomeBody, apiKey, aiKeyCryptoService.maskKey(apiKey))
             );
             String errMsg = extractUpstreamErrorMessage(statusCode, rawOutcomeBody);
+            persistProfileTestFailure(userId, targetProfile, latencyMs, errMsg);
             return TestAiConfigResp.builder()
                     .ok(false)
                     .latencyMs(latencyMs)
@@ -429,6 +881,7 @@ public class UserAiConfigService {
             String msgText = isTimeoutException(ex)
                     ? "请求目标服务超时（" + PROBE_TIMEOUT_SECONDS + "秒）。若配置了 Thinking/推理型模型，建议更换常规视觉模型（如 qwen3-vl-plus、gpt-4o）"
                     : UpstreamErrorFormatter.formatTransportError(ex, apiKey, aiKeyCryptoService.maskKey(apiKey));
+            persistProfileTestFailure(userId, targetProfile, latencyMs, msgText);
             return TestAiConfigResp.builder()
                     .ok(false)
                     .latencyMs(latencyMs)
@@ -438,10 +891,15 @@ public class UserAiConfigService {
         }
     }
 
-    private ProbeOutcome sendChatProbe(String probeUrl, String apiKey, Map<String, Object> body) {
+    private ProbeOutcome sendChatProbe(String probeUrl,
+                                       String apiKey,
+                                       Map<String, Object> body,
+                                       Map<String, String> customHeaders,
+                                       String sessionId) {
         return probeWebClient.post()
                 .uri(probeUrl)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .headers(headers -> CustomLlmHeadersHelper.applyToWebClientHeaders(headers, customHeaders, sessionId))
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.APPLICATION_JSON)
                 .bodyValue(body)
@@ -479,13 +937,21 @@ public class UserAiConfigService {
 
     public AiModelsResp listModels(Long userId, TestAiConfigRequest request) {
         UserAiConfig existing = findByUserId(userId);
-        String rawBaseUrl = request != null && StringUtils.hasText(request.getBaseUrl())
-                ? request.getBaseUrl()
+        UserLlmProfile targetProfile = resolveTargetProfileForProbe(userId, existing, request);
+
+        String fallbackBaseUrl = targetProfile != null ? targetProfile.getBaseUrl()
                 : (existing != null ? existing.getBaseUrl() : null);
+        String fallbackEncryptedKey = targetProfile != null ? targetProfile.getApiKeyEncrypted()
+                : (existing != null ? existing.getApiKeyEncrypted() : null);
+        String fallbackHeadersJson = targetProfile != null ? targetProfile.getCustomHeadersJson()
+                : (existing != null ? existing.getCustomHeadersJson() : null);
+
+        String rawBaseUrl = request != null && StringUtils.hasText(request.getBaseUrl())
+                ? request.getBaseUrl() : fallbackBaseUrl;
         String apiKey = request != null && StringUtils.hasText(request.getApiKey())
                 ? request.getApiKey().trim()
-                : (existing != null && StringUtils.hasText(existing.getApiKeyEncrypted())
-                        ? aiKeyCryptoService.decrypt(existing.getApiKeyEncrypted())
+                : (StringUtils.hasText(fallbackEncryptedKey)
+                        ? aiKeyCryptoService.decrypt(fallbackEncryptedKey)
                         : null);
 
         if (!StringUtils.hasText(rawBaseUrl) || !StringUtils.hasText(apiKey)) {
@@ -493,6 +959,10 @@ public class UserAiConfigService {
         }
 
         String normalizedBaseUrl = validateAndNormalizeBaseUrl(rawBaseUrl);
+        Map<String, String> effectiveCustomHeaders = (request != null && request.getCustomHeaders() != null)
+                ? CustomLlmHeadersHelper.validateAndNormalize(request.getCustomHeaders())
+                : CustomLlmHeadersHelper.fromJson(fallbackHeadersJson);
+        String probeSessionId = buildProbeSessionId(userId);
         if (normalizedBaseUrl.endsWith("/chat/completions")) {
             normalizedBaseUrl = normalizedBaseUrl.substring(0, normalizedBaseUrl.length() - "/chat/completions".length());
         }
@@ -503,6 +973,7 @@ public class UserAiConfigService {
             outcome = probeWebClient.get()
                     .uri(modelsUrl)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                    .headers(headers -> CustomLlmHeadersHelper.applyToWebClientHeaders(headers, effectiveCustomHeaders, probeSessionId))
                     .accept(MediaType.APPLICATION_JSON)
                     .exchangeToMono(resp -> {
                         HttpStatus status = resp.statusCode();
@@ -545,6 +1016,17 @@ public class UserAiConfigService {
 
     @Transactional(rollbackFor = Exception.class)
     public AiConfigResp deleteConfig(Long userId) {
+        if (userLlmProfileMapper != null) {
+            List<UserLlmProfile> existingProfiles = listProfileEntities(userId);
+            if (providerQuotaService != null) {
+                for (UserLlmProfile p : existingProfiles) {
+                    providerQuotaService.evictCache(p.getId());
+                }
+            }
+            userLlmProfileMapper.delete(
+                    Wrappers.<UserLlmProfile>lambdaQuery().eq(UserLlmProfile::getUserId, userId)
+            );
+        }
         userAiConfigMapper.delete(
                 Wrappers.<UserAiConfig>lambdaQuery().eq(UserAiConfig::getUserId, userId)
         );
@@ -553,32 +1035,62 @@ public class UserAiConfigService {
 
     public DecryptedLlmConfig getOptionalDecryptedConfig(Long userId) {
         UserAiConfig config = findByUserId(userId);
-        if (config == null) {
+        List<UserLlmProfile> profiles = listProfileEntities(userId);
+        UserLlmProfile activeProfile = pickActiveProfile(config, profiles);
+        if (config == null && activeProfile == null) {
             return null;
         }
-        String decryptedApiKey = StringUtils.hasText(config.getApiKeyEncrypted())
-                ? aiKeyCryptoService.decrypt(config.getApiKeyEncrypted())
-                : null;
-        String decryptedMineruToken = StringUtils.hasText(config.getMineruTokenEncrypted())
+        String decryptedMineruToken = config != null && StringUtils.hasText(config.getMineruTokenEncrypted())
                 ? aiKeyCryptoService.decrypt(config.getMineruTokenEncrypted())
                 : null;
-        Integer effWindow = ModelContextWindowResolver.normalize(config.getContextWindowTokens());
-        String effSource = config.getContextWindowSource();
-        if (effWindow == null && StringUtils.hasText(config.getModelName())) {
+        boolean autoEnrich = config == null || !Boolean.FALSE.equals(config.getAutoEnrichOnShelf());
+
+        String providerName;
+        String baseUrl;
+        String modelName;
+        String decryptedApiKey;
+        Integer effWindow;
+        String effSource;
+        Map<String, String> customHeaders;
+
+        if (activeProfile != null) {
+            providerName = activeProfile.getProviderName();
+            baseUrl = activeProfile.getBaseUrl();
+            modelName = activeProfile.getModelName();
+            decryptedApiKey = StringUtils.hasText(activeProfile.getApiKeyEncrypted())
+                    ? aiKeyCryptoService.decrypt(activeProfile.getApiKeyEncrypted())
+                    : null;
+            effWindow = ModelContextWindowResolver.normalize(activeProfile.getContextWindowTokens());
+            effSource = activeProfile.getContextWindowSource();
+            customHeaders = CustomLlmHeadersHelper.fromJson(activeProfile.getCustomHeadersJson());
+        } else {
+            providerName = config.getProviderName();
+            baseUrl = config.getBaseUrl();
+            modelName = config.getModelName();
+            decryptedApiKey = StringUtils.hasText(config.getApiKeyEncrypted())
+                    ? aiKeyCryptoService.decrypt(config.getApiKeyEncrypted())
+                    : null;
+            effWindow = ModelContextWindowResolver.normalize(config.getContextWindowTokens());
+            effSource = config.getContextWindowSource();
+            customHeaders = CustomLlmHeadersHelper.fromJson(config.getCustomHeadersJson());
+        }
+
+        if (effWindow == null && StringUtils.hasText(modelName)) {
             ModelContextWindowResolver.ResolvedWindow resolved =
-                    ModelContextWindowResolver.resolveFromRegistry(config.getModelName());
+                    ModelContextWindowResolver.resolveFromRegistry(modelName);
             effWindow = resolved.getTokens();
             effSource = resolved.getSource();
         }
         return DecryptedLlmConfig.builder()
-                .providerName(config.getProviderName())
-                .baseUrl(config.getBaseUrl())
-                .modelName(config.getModelName())
+                .providerName(providerName)
+                .baseUrl(baseUrl)
+                .modelName(modelName)
                 .apiKey(decryptedApiKey)
                 .mineruToken(decryptedMineruToken)
-                .autoEnrichOnShelf(config.getAutoEnrichOnShelf() != null ? config.getAutoEnrichOnShelf() : Boolean.TRUE)
+                .autoEnrichOnShelf(autoEnrich)
                 .contextWindowTokens(effWindow)
                 .contextWindowSource(effSource)
+                .customHeaders(customHeaders)
                 .build();
     }
 
@@ -587,13 +1099,16 @@ public class UserAiConfigService {
      */
     private ModelContextWindowResolver.ResolvedWindow resolveContextWindowAuto(String baseUrl,
                                                                                String modelName,
-                                                                               String apiKey) {
+                                                                               String apiKey,
+                                                                               Map<String, String> customHeaders,
+                                                                               String sessionId) {
         if (StringUtils.hasText(baseUrl) && StringUtils.hasText(modelName) && StringUtils.hasText(apiKey)) {
             try {
                 String normalizedBaseUrl = validateAndNormalizeBaseUrl(baseUrl);
                 ProbeOutcome outcome = probeWebClient.get()
                         .uri(normalizedBaseUrl + "/models")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                        .headers(headers -> CustomLlmHeadersHelper.applyToWebClientHeaders(headers, customHeaders, sessionId))
                         .accept(MediaType.APPLICATION_JSON)
                         .exchangeToMono(resp -> {
                             HttpStatus status = resp.statusCode();
@@ -776,6 +1291,289 @@ public class UserAiConfigService {
             return host.substring(1, host.length() - 1);
         }
         return host;
+    }
+
+    private void ensureProfileMapperReady() {
+        if (userLlmProfileMapper == null) {
+            throw BizException.badGateway("多供应商配置模块未就绪");
+        }
+    }
+
+    private List<UserLlmProfile> listProfileEntities(Long userId) {
+        if (userLlmProfileMapper == null || userId == null) {
+            return Collections.emptyList();
+        }
+        List<UserLlmProfile> list = userLlmProfileMapper.selectList(
+                Wrappers.<UserLlmProfile>lambdaQuery()
+                        .eq(UserLlmProfile::getUserId, userId)
+                        .orderByAsc(UserLlmProfile::getSortOrder)
+                        .orderByAsc(UserLlmProfile::getId)
+        );
+        return list != null ? list : Collections.emptyList();
+    }
+
+    private UserLlmProfile pickActiveProfile(UserAiConfig config, List<UserLlmProfile> profiles) {
+        if (profiles == null || profiles.isEmpty()) {
+            return null;
+        }
+        if (config != null && config.getActiveLlmProfileId() != null) {
+            for (UserLlmProfile p : profiles) {
+                if (Objects.equals(p.getId(), config.getActiveLlmProfileId())) {
+                    return p;
+                }
+            }
+        }
+        return profiles.get(0);
+    }
+
+    private UserLlmProfile requireOwnedProfile(Long userId, Long profileId) {
+        if (profileId == null || profileId <= 0) {
+            throw BizException.badRequest("无效的供应商档案 ID");
+        }
+        UserLlmProfile profile = userLlmProfileMapper.selectOne(
+                Wrappers.<UserLlmProfile>lambdaQuery()
+                        .eq(UserLlmProfile::getId, profileId)
+                        .eq(UserLlmProfile::getUserId, userId)
+        );
+        if (profile == null) {
+            throw BizException.notFound("未找到对应的供应商配置档案");
+        }
+        return profile;
+    }
+
+    private UserLlmProfile resolveTargetProfileForProbe(Long userId,
+                                                        UserAiConfig config,
+                                                        TestAiConfigRequest request) {
+        if (userLlmProfileMapper == null) {
+            return null;
+        }
+        if (request != null && request.getProfileId() != null) {
+            return requireOwnedProfile(userId, request.getProfileId());
+        }
+        return pickActiveProfile(config, listProfileEntities(userId));
+    }
+
+    private void setActiveProfileAndMirror(Long userId, UserLlmProfile active, LocalDateTime now) {
+        UserAiConfig cfg = findByUserId(userId);
+        if (cfg == null) {
+            UserAiConfig entity = new UserAiConfig();
+            entity.setUserId(userId);
+            entity.setProviderName(active.getProviderName());
+            entity.setBaseUrl(active.getBaseUrl());
+            entity.setModelName(active.getModelName());
+            entity.setApiKeyEncrypted(active.getApiKeyEncrypted());
+            entity.setApiKeyMasked(active.getApiKeyMasked());
+            entity.setAutoEnrichOnShelf(Boolean.TRUE);
+            entity.setContextWindowTokens(active.getContextWindowTokens());
+            entity.setContextWindowSource(active.getContextWindowSource());
+            entity.setCustomHeadersJson(active.getCustomHeadersJson());
+            entity.setActiveLlmProfileId(active.getId());
+            entity.setLastVerifiedAt(active.getLastVerifiedAt());
+            entity.setCreatedAt(now);
+            entity.setUpdatedAt(now);
+            userAiConfigMapper.insert(entity);
+        } else {
+            userAiConfigMapper.update(
+                    null,
+                    Wrappers.<UserAiConfig>lambdaUpdate()
+                            .eq(UserAiConfig::getId, cfg.getId())
+                            .set(UserAiConfig::getActiveLlmProfileId, active.getId())
+                            .set(UserAiConfig::getProviderName, active.getProviderName())
+                            .set(UserAiConfig::getBaseUrl, active.getBaseUrl())
+                            .set(UserAiConfig::getModelName, active.getModelName())
+                            .set(UserAiConfig::getApiKeyEncrypted, active.getApiKeyEncrypted())
+                            .set(UserAiConfig::getApiKeyMasked, active.getApiKeyMasked())
+                            .set(UserAiConfig::getContextWindowTokens, active.getContextWindowTokens())
+                            .set(UserAiConfig::getContextWindowSource, active.getContextWindowSource())
+                            .set(UserAiConfig::getCustomHeadersJson, active.getCustomHeadersJson())
+                            .set(UserAiConfig::getLastVerifiedAt, active.getLastVerifiedAt())
+                            .set(UserAiConfig::getUpdatedAt, now)
+            );
+        }
+    }
+
+    private void clearActiveProfileAndMirror(Long userId, UserAiConfig cfg, LocalDateTime now) {
+        if (cfg == null) {
+            return;
+        }
+        userAiConfigMapper.update(
+                null,
+                Wrappers.<UserAiConfig>lambdaUpdate()
+                        .eq(UserAiConfig::getId, cfg.getId())
+                        .set(UserAiConfig::getActiveLlmProfileId, null)
+                        .set(UserAiConfig::getProviderName, "custom")
+                        .set(UserAiConfig::getBaseUrl, null)
+                        .set(UserAiConfig::getModelName, null)
+                        .set(UserAiConfig::getApiKeyEncrypted, null)
+                        .set(UserAiConfig::getApiKeyMasked, null)
+                        .set(UserAiConfig::getContextWindowTokens, null)
+                        .set(UserAiConfig::getContextWindowSource, null)
+                        .set(UserAiConfig::getCustomHeadersJson, null)
+                        .set(UserAiConfig::getLastVerifiedAt, null)
+                        .set(UserAiConfig::getUpdatedAt, now)
+        );
+    }
+
+    private void syncLegacyUpdateToActiveProfile(Long userId,
+                                                 String providerName,
+                                                 String baseUrl,
+                                                 String modelName,
+                                                 String apiKeyEncrypted,
+                                                 String apiKeyMasked,
+                                                 Integer ctxWindow,
+                                                 String ctxSource,
+                                                 String customHeadersJson,
+                                                 LocalDateTime verifiedAt,
+                                                 LocalDateTime now) {
+        UserAiConfig cfg = findByUserId(userId);
+        List<UserLlmProfile> profiles = listProfileEntities(userId);
+        UserLlmProfile active = pickActiveProfile(cfg, profiles);
+        if (active == null) {
+            UserLlmProfile created = new UserLlmProfile();
+            created.setUserId(userId);
+            created.setDisplayName(resolveProfileDisplayName(null, providerName, modelName));
+            created.setProviderName(providerName);
+            created.setBaseUrl(baseUrl);
+            created.setModelName(modelName);
+            created.setApiKeyEncrypted(apiKeyEncrypted);
+            created.setApiKeyMasked(apiKeyMasked);
+            created.setContextWindowTokens(ctxWindow);
+            created.setContextWindowSource(ctxSource);
+            created.setCustomHeadersJson(customHeadersJson);
+            created.setLastVerifiedAt(verifiedAt);
+            created.setSortOrder(0);
+            created.setCreatedAt(now);
+            created.setUpdatedAt(now);
+            userLlmProfileMapper.insert(created);
+            setActiveProfileAndMirror(userId, created, now);
+        } else {
+            userLlmProfileMapper.update(
+                    null,
+                    Wrappers.<UserLlmProfile>lambdaUpdate()
+                            .eq(UserLlmProfile::getId, active.getId())
+                            .eq(UserLlmProfile::getUserId, userId)
+                            .set(UserLlmProfile::getProviderName, providerName)
+                            .set(UserLlmProfile::getBaseUrl, baseUrl)
+                            .set(UserLlmProfile::getModelName, modelName)
+                            .set(UserLlmProfile::getApiKeyEncrypted, apiKeyEncrypted)
+                            .set(UserLlmProfile::getApiKeyMasked, apiKeyMasked)
+                            .set(UserLlmProfile::getContextWindowTokens, ctxWindow)
+                            .set(UserLlmProfile::getContextWindowSource, ctxSource)
+                            .set(UserLlmProfile::getCustomHeadersJson, customHeadersJson)
+                            .set(UserLlmProfile::getLastVerifiedAt, verifiedAt)
+                            .set(UserLlmProfile::getUpdatedAt, now)
+            );
+            if (providerQuotaService != null) {
+                providerQuotaService.evictCache(active.getId());
+            }
+        }
+    }
+
+    private void persistProfileTestFailure(Long userId, UserLlmProfile targetProfile, long latencyMs, String message) {
+        if (targetProfile == null || userLlmProfileMapper == null) {
+            return;
+        }
+        String truncatedMsg = truncate(message, 250);
+        userLlmProfileMapper.update(
+                null,
+                Wrappers.<UserLlmProfile>lambdaUpdate()
+                        .eq(UserLlmProfile::getId, targetProfile.getId())
+                        .eq(UserLlmProfile::getUserId, userId)
+                        .set(UserLlmProfile::getLastTestOk, Boolean.FALSE)
+                        .set(UserLlmProfile::getLastTestLatencyMs, (int) Math.min(Integer.MAX_VALUE, latencyMs))
+                        .set(UserLlmProfile::getLastTestMessage, truncatedMsg)
+                        .set(UserLlmProfile::getUpdatedAt, LocalDateTime.now())
+        );
+    }
+
+    private void scheduleCacheClearAndOptionalEnrich(Long userId,
+                                                     boolean shouldClearCaches,
+                                                     String rawActivePaperId,
+                                                     UserLlmProfile profile) {
+        if (backgroundEnrichService == null) {
+            return;
+        }
+        String activePaperId = StringUtils.hasText(rawActivePaperId) ? rawActivePaperId.trim() : null;
+        UserAiConfig cfg = findByUserId(userId);
+        DecryptedLlmConfig nextDecrypted = (isProfileComplete(profile) && activePaperId != null)
+                ? DecryptedLlmConfig.builder()
+                        .providerName(profile.getProviderName())
+                        .baseUrl(profile.getBaseUrl())
+                        .modelName(profile.getModelName())
+                        .apiKey(aiKeyCryptoService.decrypt(profile.getApiKeyEncrypted()))
+                        .mineruToken(cfg != null && StringUtils.hasText(cfg.getMineruTokenEncrypted())
+                                ? aiKeyCryptoService.decrypt(cfg.getMineruTokenEncrypted()) : null)
+                        .autoEnrichOnShelf(cfg == null || !Boolean.FALSE.equals(cfg.getAutoEnrichOnShelf()))
+                        .customHeaders(CustomLlmHeadersHelper.fromJson(profile.getCustomHeadersJson()))
+                        .build()
+                : null;
+        if (shouldClearCaches || nextDecrypted != null) {
+            backgroundEnrichService.scheduleAfterCommitOrNow(() -> {
+                if (shouldClearCaches) {
+                    backgroundEnrichService.clearUserModelCaches(userId);
+                }
+                if (activePaperId != null && nextDecrypted != null) {
+                    backgroundEnrichService.enqueueOwnedPaperIfEligible(userId, activePaperId, nextDecrypted);
+                }
+            });
+        }
+    }
+
+    private LlmProfileResp toProfileResp(UserLlmProfile p, Long activeProfileId) {
+        Integer effWindow = ModelContextWindowResolver.normalize(p.getContextWindowTokens());
+        String effSource = p.getContextWindowSource();
+        if (effWindow == null && StringUtils.hasText(p.getModelName())) {
+            ModelContextWindowResolver.ResolvedWindow resolved =
+                    ModelContextWindowResolver.resolveFromRegistry(p.getModelName());
+            effWindow = resolved.getTokens();
+            effSource = resolved.getSource();
+        }
+        boolean quotaSupported = providerQuotaService != null && providerQuotaService.supportsQuota(p);
+        return LlmProfileResp.builder()
+                .id(p.getId())
+                .displayName(p.getDisplayName())
+                .providerName(StringUtils.hasText(p.getProviderName()) ? p.getProviderName() : "custom")
+                .baseUrl(p.getBaseUrl())
+                .modelName(p.getModelName())
+                .apiKeyMasked(p.getApiKeyMasked())
+                .contextWindowTokens(effWindow)
+                .contextWindowSource(effSource)
+                .customHeaders(CustomLlmHeadersHelper.fromJson(p.getCustomHeadersJson()))
+                .active(activeProfileId != null && Objects.equals(activeProfileId, p.getId()))
+                .quotaSupported(quotaSupported)
+                .lastVerifiedAt(p.getLastVerifiedAt())
+                .lastTestOk(p.getLastTestOk())
+                .lastTestLatencyMs(p.getLastTestLatencyMs())
+                .lastTestMessage(p.getLastTestMessage())
+                .sortOrder(p.getSortOrder())
+                .updatedAt(p.getUpdatedAt())
+                .build();
+    }
+
+    private boolean isProfileComplete(UserLlmProfile profile) {
+        return profile != null
+                && StringUtils.hasText(profile.getApiKeyEncrypted())
+                && StringUtils.hasText(profile.getBaseUrl())
+                && StringUtils.hasText(profile.getModelName());
+    }
+
+    private String resolveProfileDisplayName(String explicitName, String providerName, String modelName) {
+        if (StringUtils.hasText(explicitName)) {
+            return truncate(explicitName.trim(), 64);
+        }
+        String key = providerName != null ? providerName.trim().toLowerCase(Locale.ROOT) : "custom";
+        if ("aliyun-bailian".equals(key)) return "阿里云百炼";
+        if ("deepseek".equals(key)) return "DeepSeek";
+        if ("openai".equals(key)) return "OpenAI";
+        if ("siliconflow".equals(key)) return "硅基流动";
+        if ("commandcode".equals(key)) return "Command Code";
+        if ("openrouter".equals(key)) return "OpenRouter";
+        return StringUtils.hasText(modelName) ? truncate(modelName.trim(), 64) : "自定义供应商";
+    }
+
+    private String buildProbeSessionId(Long userId) {
+        String shortUuid = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return "probe-" + (userId != null ? userId : "anon") + "-" + shortUuid;
     }
 
     private UserAiConfig findByUserId(Long userId) {
