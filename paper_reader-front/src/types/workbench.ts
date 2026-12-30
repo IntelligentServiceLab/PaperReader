@@ -148,6 +148,10 @@ export interface TocItem {
   pdf_page: number;
   source_block_id?: string;
   bbox?: BBox | null;
+  /** 目录条目来源：PDF 原生嵌入书签优先，缺失时回退 MinerU AI 解析目录 */
+  source?: 'pdf_outline' | 'mineru';
+  /** 标记 bbox 是否由原生书签目标纵坐标合成（仅用于精准滚动与高亮追踪，不绘制假矩形脉冲框） */
+  isSyntheticBBox?: boolean;
 }
 
 export interface AnnotationItem {

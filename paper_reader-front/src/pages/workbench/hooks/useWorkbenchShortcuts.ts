@@ -18,7 +18,7 @@ interface UseWorkbenchShortcutsOptions {
   onTogglePanMode?: () => void;
 }
 
-/** 桌面端全局快捷键：Ctrl/Cmd+F 搜索、Ctrl/Cmd+B/J 侧栏、Ctrl/Cmd+/ 聚焦提问、缩放、P 抓手平移与 Esc 关闭搜索。 */
+/** 桌面端全局快捷键：Ctrl/Cmd+F 搜索、Ctrl/Cmd+B 左侧栏、Alt/Option+J 右侧 AI 助手、Ctrl/Cmd+/ 聚焦提问、缩放、P 抓手平移与 Esc 关闭搜索。 */
 export function useWorkbenchShortcuts({
   activePaperId,
   translationViewMode,
@@ -54,14 +54,25 @@ export function useWorkbenchShortcuts({
         return;
       }
 
+      // Alt/Option + J 提前至 isEditableElement 之前处理：避免与浏览器下载快捷键冲突，
+      // 并在 AI 对话输入框聚焦时也能一键收起右侧栏（兼容 macOS Option+J 输出 ∆ 字符）。
+      if (
+        ev.altKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.shiftKey &&
+        (ev.code === 'KeyJ' || ev.key.toLowerCase() === 'j')
+      ) {
+        ev.preventDefault();
+        updateRightCollapsed((v) => !v);
+        return;
+      }
+
       if (isEditableElement(ev.target)) return;
 
       if (hasModifier && ev.key.toLowerCase() === 'b') {
         ev.preventDefault();
         updateLeftCollapsed((v) => !v);
-      } else if (hasModifier && ev.key.toLowerCase() === 'j') {
-        ev.preventDefault();
-        updateRightCollapsed((v) => !v);
       } else if (hasModifier && ev.key === '/') {
         ev.preventDefault();
         updateRightCollapsed(false);

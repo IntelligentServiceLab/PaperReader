@@ -644,7 +644,7 @@ export function WorkbenchCenterPane({
         <button
           type="button"
           onClick={onExpandRight}
-          title="展开右侧 AI 助手 (Ctrl+J)"
+          title="展开右侧 AI 助手 (Alt+J)"
           className="ios-press ios-popover-enter absolute right-5 bottom-5 z-30 h-10 px-4 rounded-full bg-white/88 backdrop-blur-xl border border-black/10 shadow-[0_10px_28px_rgba(28,25,23,0.14)] hover:border-[#D97706]/50 text-[13px] font-medium text-[#1F2328] inline-flex items-center gap-2 cursor-pointer transition-all"
         >
           <Sparkles className="w-4 h-4 text-[#D97706]" />
@@ -677,8 +677,8 @@ export function WorkbenchCenterPane({
         onToggle={onToggleRight}
         onMouseEnter={onRightHandleMouseEnter}
         onMouseLeave={onRightHandleMouseLeave}
-        expandLabel="展开右侧 AI 助手 (Ctrl+J)"
-        collapseLabel="收起右侧 AI 助手 (Ctrl+J)"
+        expandLabel="展开右侧 AI 助手 (Alt+J)"
+        collapseLabel="收起右侧 AI 助手 (Alt+J)"
         ariaControlsId="workbench-right-panel"
       />
     </div>

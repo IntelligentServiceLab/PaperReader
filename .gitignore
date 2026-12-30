@@ -85,5 +85,6 @@ start_python.bat
 研究路线图.svg
 docs/ISSUE_RESOLUTION_LOG.md
 docs/PROJECT_REVIEW.md
+docs/handoff_*.md
 docs/tech/
 s07_task_persistence/

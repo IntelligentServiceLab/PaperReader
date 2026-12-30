@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 import html
 import os
 from pathlib import Path
 import re
+import statistics
 import threading
 from typing import Any
 import uuid
@@ -17,7 +19,14 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from ...llm_client_factory import build_openai_client
 from ...llm_errors import log_llm_error
-from ...mineru import MinerUDocument
+from ...mineru import (
+    MinerUDocument,
+    _bbox_iou,
+    _iter_layout_para_blocks,
+    _layout_block_kind,
+    _load_layout_page_entries,
+    _normalize_bbox_to_1000,
+)
 from ...object_enrich import (
     _resolve_vlm_config,
     count_pending_enrich_objects,
@@ -37,31 +46,95 @@ from ..security import (
 _INLINE_HTML_TAG_RE = re.compile(r"</?(?:sub|sup|i|b|em|strong|span|u|small|br)\b[^>]*>", re.IGNORECASE)
 _PUNCT_ONLY_SUB_SUP_RE = re.compile(r"<(?:sub|sup)\b[^>]*>[\s。．.，,；;：:、！？!?]*</(?:sub|sup)>", re.IGNORECASE)
 _MULTI_LEVEL_NUM_RE = re.compile(r"^(\d+(?:\s*\.\s*\d+)+)(.*)$")
+_APPENDIX_MULTI_NUM_RE = re.compile(
+    r"^(?:[Aa][Pp][Pp][Ee][Nn][Dd][Ii][Xx]\s+)?([A-Z](?:\.\d+)+)(?:\s|$|:)"
+)
+_APPENDIX_CHAPTER_RE = re.compile(
+    r"^(?:[Aa][Pp][Pp][Ee][Nn][Dd][Ii][Xx]\s+[A-Z]\b|[A-Z]\.\s+\S)"
+)
 _SINGLE_CHAPTER_NUM_RE = re.compile(
     r"^(?:\d+\s*[.、]?\s+\S|第\s*[0-9一二三四五六七八九十百]+\s*[章节篇]|[一二三四五六七八九十]+、|[IVX]+\.\s+\S)"
 )
 _SUB_ITEM_NUM_RE = re.compile(r"^(?:\d+\s*[)）]|[（(]\s*\d+\s*[)）]|[①②③④⑤⑥⑦⑧⑨⑩])")
 _TOP_SECTION_NAMES = {
+    # 中文顶层章节锚点
     "摘要",
     "引言",
     "前言",
     "绪论",
+    "相关工作",
+    "研究背景",
+    "背景",
+    "预备知识",
+    "问题定义",
+    "方法",
+    "研究方法",
+    "核心方法",
+    "模型架构",
+    "实验",
+    "实验设置",
+    "实验结果",
+    "结果与分析",
+    "实验与分析",
+    "讨论",
+    "局限性",
+    "未来工作",
     "结论",
     "结语",
     "总结",
+    "结论与展望",
     "参考文献",
     "致谢",
     "附录",
+    # 英文顶层章节锚点（去空白小写）
     "abstract",
     "introduction",
+    "relatedwork",
+    "relatedworks",
+    "background",
+    "preliminaries",
+    "preliminary",
+    "problemformulation",
+    "problemstatement",
+    "method",
+    "methods",
+    "methodology",
+    "approach",
+    "proposedmethod",
+    "framework",
+    "model",
+    "architecture",
+    "experiment",
+    "experiments",
+    "experimentalsetup",
+    "experimentalresults",
+    "experimentsandresults",
+    "evaluation",
+    "result",
+    "results",
+    "resultsanddiscussion",
+    "discussion",
+    "discussions",
+    "limitation",
+    "limitations",
+    "futurework",
     "conclusion",
     "conclusions",
-    "references",
+    "conclusionandfuturework",
+    "conclusionsandfuturework",
+    "ethicsstatement",
+    "ethicalstatement",
+    "broaderimpact",
+    "impactstatement",
+    "reproducibilitystatement",
     "acknowledgment",
     "acknowledgments",
     "acknowledgement",
     "acknowledgements",
+    "references",
     "appendix",
+    "appendices",
+    "supplementarymaterial",
 }
 
 
@@ -105,12 +178,13 @@ def clean_toc_title(raw_title: str) -> str:
     return text
 
 
-def infer_toc_level(title: str, raw_level: int) -> int:
-    """结合标题编号规范与 MinerU 原始层级，推导更准确的目录缩进层级（1–4）。
+def _get_explicit_toc_level(title: str) -> int | None:
+    """仅根据强编号规则（数字、罗马数字、中文序号、字母附录编号）推导目录层级。
+
+    未命中任何显式编号规则时返回 `None`，交由文档级 2-Pass 归一化处理。
 
     参数：
         title：已清洗的目录标题文本。
-        raw_level：MinerU `text_level` 提供的原始层级（正整数）。
     """
     multi_match = _MULTI_LEVEL_NUM_RE.match(title)
     if multi_match:
@@ -123,11 +197,131 @@ def infer_toc_level(title: str, raw_level: int) -> int:
     if _SINGLE_CHAPTER_NUM_RE.match(title):
         return 1
 
-    compact = re.sub(r"\s+", "", title).lower()
-    if compact in _TOP_SECTION_NAMES:
+    # 字母多级附录（如 A.1 Datasets / A.1.2 Details / Appendix A.1）须先于单级附录判断
+    app_multi_match = _APPENDIX_MULTI_NUM_RE.match(title)
+    if app_multi_match:
+        depth = len(app_multi_match.group(1).split("."))
+        return max(1, min(depth, 4))
+
+    if _APPENDIX_CHAPTER_RE.match(title):
+        return 1
+
+    return None
+
+
+def _is_top_section_anchor(title: str) -> bool:
+    """判断标题是否命中中英文学术顶层章节锚点词表。"""
+    compact = re.sub(r"\s+", "", title).lower().replace("&", "and")
+    return compact in _TOP_SECTION_NAMES
+
+
+def infer_toc_level(title: str, raw_level: int) -> int:
+    """结合标题编号规范与 MinerU 原始层级，推导更准确的目录缩进层级（1–4）。
+
+    参数：
+        title：已清洗的目录标题文本。
+        raw_level：MinerU `text_level` 提供的原始层级（正整数）。
+    """
+    explicit = _get_explicit_toc_level(title)
+    if explicit is not None:
+        return explicit
+
+    if _is_top_section_anchor(title):
         return 1
 
     return max(1, min(raw_level, 4))
+
+
+def _load_layout_line_heights_by_page(
+    doc: MinerUDocument,
+) -> dict[int, list[tuple[list[int], float]]]:
+    """从同目录 `layout.json` / `*_middle.json` 提取每页标题/文本块的归一化单行中位高度。
+
+    参数：
+        doc：已加载的 `MinerUDocument` 实例（兼容测试替身缺少 `directory` 属性的情况）。
+    """
+    directory = getattr(doc, "directory", None)
+    if not isinstance(directory, Path) or not directory.is_dir():
+        return {}
+    pdf_info = _load_layout_page_entries(directory)
+    if not pdf_info:
+        return {}
+
+    result: dict[int, list[tuple[list[int], float]]] = {}
+    for p_idx, page_entry in enumerate(pdf_info):
+        page_size = page_entry.get("page_size")
+        if (
+            not isinstance(page_size, (list, tuple))
+            or len(page_size) < 2
+            or not isinstance(page_size[0], (int, float))
+            or not isinstance(page_size[1], (int, float))
+            or page_size[0] <= 0
+            or page_size[1] <= 0
+        ):
+            continue
+        pw = float(page_size[0])
+        ph = float(page_size[1])
+        entries: list[tuple[list[int], float]] = []
+        for pb in _iter_layout_para_blocks(page_entry):
+            kind = _layout_block_kind(str(pb.get("type") or ""), str(pb.get("sub_type") or ""))
+            if kind != "text":
+                continue
+            pb_bbox = _normalize_bbox_to_1000(pb.get("bbox"), pw, ph)
+            if pb_bbox is None:
+                continue
+            line_heights: list[float] = []
+            for ln in pb.get("lines") or []:
+                if not isinstance(ln, dict):
+                    continue
+                ln_page_idx = ln.get("page_idx")
+                if isinstance(ln_page_idx, int) and 0 <= ln_page_idx < len(pdf_info):
+                    lp_size = pdf_info[ln_page_idx].get("page_size")
+                    lpw = float(lp_size[0]) if isinstance(lp_size, list) and len(lp_size) >= 2 and lp_size[0] > 0 else pw
+                    lph = float(lp_size[1]) if isinstance(lp_size, list) and len(lp_size) >= 2 and lp_size[1] > 0 else ph
+                    ln_bbox = _normalize_bbox_to_1000(ln.get("bbox"), lpw, lph)
+                else:
+                    ln_bbox = _normalize_bbox_to_1000(ln.get("bbox"), pw, ph)
+                if ln_bbox is not None:
+                    line_heights.append(float(ln_bbox[3] - ln_bbox[1]))
+            if line_heights:
+                entries.append((pb_bbox, float(statistics.median(line_heights))))
+        if entries:
+            result[p_idx] = entries
+    return result
+
+
+def _estimate_heading_line_height(
+    pdf_page: int,
+    raw_bbox: Any,
+    layout_heights_by_page: dict[int, list[tuple[list[int], float]]],
+) -> float | None:
+    """估算单条候选标题的单行视觉高度（0–1000 归一化空间）。
+
+    优先从 `layout.json` 同页对应块的 `lines` 中位高度获取；无版面信息时仅当 `bbox`
+    符合单行标题特征（高度 `< 45` 且高宽比 `<= 0.6`）才回退使用 `bbox` 高度。
+    """
+    norm_bbox = _normalize_bbox_to_1000(raw_bbox)
+    if norm_bbox is None:
+        return None
+
+    candidates = layout_heights_by_page.get(pdf_page - 1)
+    if candidates:
+        best_iou = 0.0
+        best_height: float | None = None
+        for cand_bbox, cand_height in candidates:
+            iou = _bbox_iou(norm_bbox, cand_bbox)
+            edges_close = all(abs(norm_bbox[k] - cand_bbox[k]) <= 15 for k in range(4))
+            if (iou >= 0.50 or edges_close) and iou >= best_iou:
+                best_iou = iou
+                best_height = cand_height
+        if best_height is not None:
+            return best_height
+
+    height = float(norm_bbox[3] - norm_bbox[1])
+    width = float(norm_bbox[2] - norm_bbox[0])
+    if 0 < height < 45 and width > 0 and (height / width) <= 0.6:
+        return height
+    return None
 
 
 def cleanup_redundant_mineru_files(mineru_out: Path, zip_path: Path | None = None) -> None:
@@ -145,32 +339,160 @@ def cleanup_redundant_mineru_files(mineru_out: Path, zip_path: Path | None = Non
 
 
 def extract_toc(doc: MinerUDocument) -> list[dict[str, Any]]:
-    """从 MinerU 内容块中提取 `text_level > 0` 的结构化目录列表并清洗层级与文本。
+    """从 MinerU 内容块中提取 `text_level > 0` 的结构化目录列表（2-Pass 文档级归一化）。
+
+    - Pass 1：收集候选标题及其编号强规则、锚点标记与单行视觉高度线索；
+    - Pass 2：识别第 1 页论文主标题、以顶层锚点 `raw_level` 最小众数对齐正文一级基准、
+      对全平级无编号论文执行基于字高比值（>= 1.12）的双峰子节聚类，并对非显式编号条目
+      施加单调深度守卫（`level <= prev_level + 1`）。
 
     参数：
         doc：已加载的 `MinerUDocument` 实例。
     """
-    toc: list[dict[str, Any]] = []
+    layout_heights_by_page = _load_layout_line_heights_by_page(doc)
+
+    # Pass 1：提取候选条目与排版线索
+    candidates: list[dict[str, Any]] = []
     for idx, block in enumerate(doc.blocks):
         if block.get("type") != "text":
             continue
-        level = block.get("text_level")
-        if not isinstance(level, int) or level <= 0:
+        raw_level = block.get("text_level")
+        if not isinstance(raw_level, int) or raw_level <= 0:
             continue
         title = clean_toc_title(block.get("text") or "")
         if not title:
             continue
         source = doc.source(idx)
-        toc.append(
+        bbox = source.get("bbox")
+        pdf_page = source["pdf_page"]
+        candidates.append(
             {
                 "title": title,
-                "level": infer_toc_level(title, level),
-                "pdf_page": source["pdf_page"],
+                "raw_level": raw_level,
+                "pdf_page": pdf_page,
                 "source_block_id": source["source_block_id"],
-                "bbox": source.get("bbox"),
+                "bbox": bbox,
+                "explicit_level": _get_explicit_toc_level(title),
+                "is_anchor": _is_top_section_anchor(title),
+                "line_height": _estimate_heading_line_height(
+                    pdf_page, bbox, layout_heights_by_page
+                ),
             }
         )
-    return toc
+
+    if not candidates:
+        return []
+
+    # Pass 2：判定论文主标题（索引 0，位于第 1 页、无编号、非锚点，且后文至少 2 个标题存在层级或锚点）
+    paper_title_idx: int | None = None
+    first = candidates[0]
+    if (
+        len(candidates) >= 3
+        and first["pdf_page"] == 1
+        and first["explicit_level"] is None
+        and not first["is_anchor"]
+        and any(
+            c["raw_level"] > first["raw_level"] or c["is_anchor"]
+            for c in candidates[1:]
+        )
+    ):
+        paper_title_idx = 0
+
+    # 计算正文一级章节基准 raw_level
+    anchor_levels = [
+        c["raw_level"]
+        for i, c in enumerate(candidates)
+        if i != paper_title_idx and c["is_anchor"] and c["explicit_level"] is None
+    ]
+    if anchor_levels:
+        counts = Counter(anchor_levels)
+        max_count = max(counts.values())
+        base_section_raw_level = min(lvl for lvl, cnt in counts.items() if cnt == max_count)
+    elif paper_title_idx is not None:
+        unnumbered_rest = [
+            c["raw_level"]
+            for i, c in enumerate(candidates)
+            if i != paper_title_idx and c["explicit_level"] is None
+        ]
+        if unnumbered_rest and all(lvl >= 2 for lvl in unnumbered_rest):
+            base_section_raw_level = min(unnumbered_rest)
+        else:
+            base_section_raw_level = 1
+    else:
+        base_section_raw_level = 1
+
+    # 逐条计算归一层级
+    levels: list[int] = []
+    for i, c in enumerate(candidates):
+        if c["explicit_level"] is not None:
+            level = c["explicit_level"]
+        elif i == paper_title_idx:
+            level = 1
+        elif c["is_anchor"]:
+            level = 1
+        else:
+            level = max(1, min(c["raw_level"] - base_section_raw_level + 1, 4))
+        levels.append(level)
+
+    # 无编号全平级论文：利用单行视觉高度相对锚点中位行高（比值 >= 1.12）自动拆分子节
+    non_title_indices = [i for i in range(len(candidates)) if i != paper_title_idx]
+    explicit_count = sum(
+        1 for i in non_title_indices if candidates[i]["explicit_level"] is not None
+    )
+    explicit_ratio = explicit_count / max(1, len(non_title_indices))
+    non_title_non_anchor_indices = [
+        i
+        for i in non_title_indices
+        if not candidates[i]["is_anchor"] and candidates[i]["explicit_level"] is None
+    ]
+    all_flat_at_level_1 = bool(non_title_non_anchor_indices) and all(
+        levels[i] == 1 for i in non_title_non_anchor_indices
+    )
+    valid_height_count = sum(1 for c in candidates if c["line_height"] is not None)
+    anchor_heights = [
+        candidates[i]["line_height"]
+        for i in non_title_indices
+        if candidates[i]["is_anchor"] and candidates[i]["line_height"] is not None
+    ]
+    if (
+        explicit_ratio < 0.30
+        and all_flat_at_level_1
+        and valid_height_count >= 4
+        and anchor_heights
+    ):
+        h_anchor = float(statistics.median(anchor_heights))
+        sub_threshold = h_anchor / 1.12
+        seen_main_section = False
+        for i in non_title_indices:
+            c = candidates[i]
+            if c["is_anchor"] or c["explicit_level"] == 1:
+                seen_main_section = True
+                continue
+            lh = c["line_height"]
+            if (
+                seen_main_section
+                and c["explicit_level"] is None
+                and lh is not None
+                and lh <= sub_threshold
+            ):
+                levels[i] = 2
+
+    # 单调深度守卫：对非显式编号条目防止出现 1 → 3 / 1 → 4 的断层缩进
+    for i in range(1, len(levels)):
+        prev_level = levels[i - 1]
+        if candidates[i]["explicit_level"] is None and levels[i] > prev_level + 1:
+            levels[i] = prev_level + 1
+
+    return [
+        {
+            "title": c["title"],
+            "level": levels[i],
+            "pdf_page": c["pdf_page"],
+            "source_block_id": c["source_block_id"],
+            "bbox": c["bbox"],
+        }
+        for i, c in enumerate(candidates)
+    ]
 
 
 def build_papers_router(ctx: AppContext) -> APIRouter:

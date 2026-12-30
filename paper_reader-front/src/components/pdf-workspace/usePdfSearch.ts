@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { TextContent } from 'pdfjs-dist/types/src/display/api';
-import { extractPlainTextFromContent } from './textLayerSearch';
+import { findMatchesInTextContent } from './textLayerSearch';
 import type { SearchMatch } from './types';
 
 interface UsePdfSearchOptions {
@@ -33,8 +33,7 @@ export function usePdfSearch({
       return;
     }
 
-    const trimmed = searchQuery.trim().toLowerCase();
-    if (!trimmed) {
+    if (!searchQuery.trim()) {
       setSearchMatches([]);
       setCurrentMatchIdx(0);
       setSearching(false);
@@ -50,15 +49,10 @@ export function usePdfSearch({
         for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum += 1) {
           if (cancelled) return;
           const tc = await getCachedTextContent(pageNum);
-          const plain = extractPlainTextFromContent(tc).toLowerCase();
-          let fromIdx = 0;
-          let inPageIdx = 0;
-          while (fromIdx <= plain.length - trimmed.length) {
-            const found = plain.indexOf(trimmed, fromIdx);
-            if (found === -1) break;
-            allMatches.push({ pageNum, matchIndexInPage: inPageIdx });
-            inPageIdx += 1;
-            fromIdx = found + Math.max(1, trimmed.length);
+          // 与 DOM 高亮层共享同一规范化与断词双态匹配引擎，确保计数/跳页/高亮 100% 一致
+          const pageMatches = findMatchesInTextContent(tc, searchQuery);
+          for (const m of pageMatches) {
+            allMatches.push({ pageNum, matchIndexInPage: m.matchIdx });
           }
         }
         if (!cancelled) {

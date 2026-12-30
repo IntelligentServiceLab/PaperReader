@@ -2,7 +2,13 @@
  * 工作台页面编排入口：只负责组合各领域 hooks 与布局组件。
  * 状态与行为位于 ./workbench/hooks，中心阅读区与弹窗位于 ./workbench/WorkbenchCenterPane 与 WorkbenchOverlays。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  alignOutlineWithMineruToc,
+  extractPdfOutlineEntries,
+  type RawOutlineEntry,
+} from '../components/pdf-workspace/pdfOutline';
 import { useNavigate, useParams } from 'react-router-dom';
 import { LeftSidebar, type NotesSubTab } from '../components/LeftSidebar';
 import type { PaperTranslationPaneHandle } from '../components/PaperTranslationPane';
@@ -180,10 +186,53 @@ export function WorkbenchPage() {
   const translationViewMode = translation.translationViewMode;
   const setTocHighlight = viewer.setTocHighlight;
 
+  const [outlineState, setOutlineState] = useState<{
+    paperId: string | null;
+    pdfDoc: PDFDocumentProxy | null;
+    items: RawOutlineEntry[];
+  }>({ paperId: null, pdfDoc: null, items: [] });
+
+  useEffect(() => {
+    const activePaperId = library.activePaperId;
+    const pdfDoc = viewer.pdfDoc;
+    if (!activePaperId || !pdfDoc) return;
+
+    let cancelled = false;
+    extractPdfOutlineEntries(pdfDoc)
+      .then((items) => {
+        if (!cancelled) {
+          setOutlineState({ paperId: activePaperId, pdfDoc, items });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setOutlineState({ paperId: activePaperId, pdfDoc, items: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [library.activePaperId, viewer.pdfDoc]);
+
+  const resolvedToc = useMemo(() => {
+    if (
+      library.activePaperId &&
+      viewer.pdfDoc &&
+      outlineState.paperId === library.activePaperId &&
+      outlineState.pdfDoc === viewer.pdfDoc &&
+      outlineState.items.length > 0
+    ) {
+      return alignOutlineWithMineruToc(outlineState.items, notes.toc);
+    }
+    return notes.toc;
+  }, [library.activePaperId, viewer.pdfDoc, outlineState, notes.toc]);
+
   const handleJumpToTocItem = useCallback(
     (item: TocItem) => {
       jumpToTocItem(item);
-      if (!item.bbox || translationViewMode === 'only') return;
+      // 原生书签未对齐到 MinerU 标题块时仅精准滚至目标高度，不绘制全宽假脉冲框
+      if (!item.bbox || item.isSyntheticBBox || translationViewMode === 'only') return;
       const bbox = item.bbox;
       setTocHighlight((prev) => ({
         pdf_page: item.pdf_page,
@@ -618,7 +667,7 @@ export function WorkbenchPage() {
               onTabChange={layout.handleLeftTabChange}
               notesSubTab={notesSubTab}
               onNotesSubTabChange={handleNotesSubTabChange}
-              toc={notes.toc}
+              toc={resolvedToc}
               viewportAnchor={viewer.viewportAnchor}
               scrollIntentVersion={scrollIntentVersion}
               annotations={notes.annotations}

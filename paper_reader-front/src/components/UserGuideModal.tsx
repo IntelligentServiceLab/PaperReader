@@ -366,7 +366,7 @@ export function UserGuideModal({
                     </span>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E4DD] text-[12px]">
                       <kbd className="px-1.5 py-0.5 rounded bg-[#F5F3EE] font-mono text-[11px] text-[#1C1917]">
-                        Ctrl/Cmd + J
+                        Alt / Option + J
                       </kbd>
                       <span>展开 / 收起右侧 AI</span>
                     </span>
