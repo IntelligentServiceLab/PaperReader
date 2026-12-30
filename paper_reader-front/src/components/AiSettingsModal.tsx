@@ -660,7 +660,9 @@ export function AiSettingsModal({
                       在读书架自动预热图表增强
                     </div>
                     <p className="text-[11px] text-[#78716C] leading-snug mt-0.5">
-                      仅打开论文时按需增强，更省费用
+                      {autoEnrichOnShelf
+                        ? '已开启：后台自动为在读书架论文预热图表语义（不阻塞阅读，会消耗 API 额度）'
+                        : '已关闭：仅打开论文阅读时按需增强，更省 API 费用'}
                     </p>
                   </div>
                   <button

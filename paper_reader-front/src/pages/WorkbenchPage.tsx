@@ -805,7 +805,7 @@ export function WorkbenchPage() {
           onCancelPlacePin={() => setPinPlacementTarget(null)}
           onAskTextSelection={conversation.handleRegionSelected}
           onBeforeQuickTranslate={() =>
-            shell.requireLlmKey('请先配置个人 LLM API Key，即可使用划词快译功能。')
+            shell.requireLlmKey('请先配置个人 LLM API Key，即可使用临时翻译功能。')
           }
           onPromoteQuickTranslate={conversation.handlePromoteQuickTranslateToChat}
           paperTitle={library.activePaper?.alias_title || library.activePaper?.title}

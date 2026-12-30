@@ -19,11 +19,16 @@ import {
   saveStoredHighlightStyle,
   type HighlightDisplayStyle,
 } from '../utils/highlights';
+import {
+  readQuickTranslatePrefs,
+  saveQuickTranslatePrefs,
+} from '../utils/quickTranslate';
 import { HighlightEditPopover } from './HighlightEditPopover';
 import { PdfSearchBar } from './PdfSearchBar';
 import {
   QuickTranslatePopover,
   type QuickTranslateAnchor,
+  type QuickTranslateIncomingSelection,
 } from './QuickTranslatePopover';
 import { TextSelectionPopover } from './TextSelectionPopover';
 import { PdfLoadingSkeleton } from './pdf-workspace/PdfLoadingSkeleton';
@@ -37,7 +42,11 @@ import { usePdfScale } from './pdf-workspace/usePdfScale';
 import { usePdfScrollTracking } from './pdf-workspace/usePdfScrollTracking';
 import { usePdfSearch } from './pdf-workspace/usePdfSearch';
 import { usePdfSelectionInteraction } from './pdf-workspace/usePdfSelectionInteraction';
-import type { PdfWorkspaceHandle, PdfWorkspaceProps } from './pdf-workspace/types';
+import type {
+  PdfWorkspaceHandle,
+  PdfWorkspaceProps,
+  TextSelectionState,
+} from './pdf-workspace/types';
 import type { BBox, CitationHighlight, PendingRegion, TranslationBlock } from '../types/workbench';
 
 type PendingScrollTarget =
@@ -128,11 +137,23 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const pagesLayerRef = useRef<HTMLDivElement | null>(null);
   const crossRegionCacheRef = useRef<Map<string, CitationHighlight[]>>(new Map());
   const devicePixelRatio = useDevicePixelRatio(260);
+  const [continuousTranslate, setContinuousTranslate] = useState<boolean>(
+    () => readQuickTranslatePrefs().continuousMode
+  );
   const [quickTranslate, setQuickTranslate] = useState<{
     anchor: QuickTranslateAnchor;
-    width: number;
-    height: number;
+    incomingSelection: QuickTranslateIncomingSelection | null;
   } | null>(null);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
+    width: 720,
+    height: 640,
+  });
+  const incomingTranslateSeqRef = useRef(0);
+  const lastAutoFedSelectionRef = useRef<TextSelectionState | null>(null);
+  const handleContinuousTranslateChange = useCallback((next: boolean) => {
+    setContinuousTranslate(next);
+    saveQuickTranslatePrefs({ continuousMode: next });
+  }, []);
   const [regionChoice, setRegionChoice] = useState<{
     region: PendingRegion;
     left: number;
@@ -374,9 +395,64 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     crossRegionCacheRef.current.clear();
     resetInteraction();
     setQuickTranslate(null);
+    lastAutoFedSelectionRef.current = null;
     setRegionChoice(null);
     setSearchMatches([]);
   }, [paperId, resetInteraction, setSearchMatches]);
+
+  const isQuickTranslateOpen = quickTranslate !== null;
+
+  // 临时翻译悬浮窗打开时通过 ResizeObserver 实时追踪容器尺寸，关闭即断开零闲置开销
+  useEffect(() => {
+    if (!isQuickTranslateOpen) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    const syncSize = () => {
+      const nextW = el.clientWidth || 720;
+      const nextH = el.clientHeight || 640;
+      setContainerSize((prev) =>
+        prev.width === nextW && prev.height === nextH
+          ? prev
+          : { width: nextW, height: nextH }
+      );
+    };
+
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncSize);
+      return () => window.removeEventListener('resize', syncSize);
+    }
+    const observer = new ResizeObserver(syncSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isQuickTranslateOpen]);
+
+  // 连翻开启且临时翻译窗已打开时，新划词自动填入悬浮窗（保留黑色划词工具条与窗口当前坐标，不自动发起请求）
+  useEffect(() => {
+    if (!isQuickTranslateOpen || !continuousTranslate || !textSelection) return;
+    if (textSelection === lastAutoFedSelectionRef.current) return;
+    if (!(textSelection.region.selected_text ?? '').trim()) return;
+
+    lastAutoFedSelectionRef.current = textSelection;
+    if (onBeforeQuickTranslate && !onBeforeQuickTranslate()) {
+      return;
+    }
+    const nextRegion = textSelection.region;
+    incomingTranslateSeqRef.current += 1;
+    const nextSeq = incomingTranslateSeqRef.current;
+    setQuickTranslate((prev) =>
+      prev
+        ? {
+            anchor: prev.anchor,
+            incomingSelection: {
+              seq: nextSeq,
+              region: nextRegion,
+            },
+          }
+        : prev
+    );
+  }, [isQuickTranslateOpen, continuousTranslate, textSelection, onBeforeQuickTranslate]);
 
   useEffect(() => {
     if (!regionChoice && !pinPlacementTarget) return;
@@ -658,19 +734,45 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               clearNativeSelection();
               return;
             }
+            const sel = textSelection;
             const rect = containerRef.current?.getBoundingClientRect();
+            if (rect) {
+              setContainerSize({
+                width: containerRef.current?.clientWidth || rect.width || 720,
+                height: containerRef.current?.clientHeight || rect.height || 640,
+              });
+            }
             const anchor: QuickTranslateAnchor = {
-              region: textSelection.region,
-              left: textSelection.left,
-              top: textSelection.top,
-              placeBelow: textSelection.placeBelow,
+              region: sel.region,
+              left: sel.left,
+              top: sel.top,
+              placeBelow: sel.placeBelow,
             };
-            clearNativeSelection();
-            setQuickTranslate({
-              anchor,
-              width: rect?.width ?? 720,
-              height: rect?.height ?? 640,
-            });
+            // 连翻态下窗口已打开时保留当前划词工具条，方便顺手高亮或问 AI
+            if (!(continuousTranslate && quickTranslate)) {
+              clearNativeSelection();
+            }
+            lastAutoFedSelectionRef.current = sel;
+            if (quickTranslate) {
+              incomingTranslateSeqRef.current += 1;
+              const nextSeq = incomingTranslateSeqRef.current;
+              setQuickTranslate((prev) =>
+                prev
+                  ? {
+                      anchor: prev.anchor,
+                      incomingSelection: {
+                        seq: nextSeq,
+                        region: sel.region,
+                      },
+                    }
+                  : { anchor, incomingSelection: null }
+              );
+            } else {
+              setQuickTranslate({
+                anchor,
+                incomingSelection: null,
+              });
+            }
           }}
           onCopied={clearNativeSelection}
         />
@@ -682,8 +784,11 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           paperId={paperId}
           paperTitle={paperTitle}
           anchor={quickTranslate.anchor}
-          containerWidth={quickTranslate.width}
-          containerHeight={quickTranslate.height}
+          incomingSelection={quickTranslate.incomingSelection}
+          continuousMode={continuousTranslate}
+          onContinuousModeChange={handleContinuousTranslateChange}
+          containerWidth={containerSize.width}
+          containerHeight={containerSize.height}
           onClose={() => setQuickTranslate(null)}
           onPromoteToChat={(region, translatedText) => {
             setQuickTranslate(null);
