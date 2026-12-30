@@ -13,7 +13,6 @@ export interface FloatingSize {
 }
 
 export interface QuickTranslatePrefs {
-  continuousMode: boolean;
   appendMode: boolean;
   targetLang: QuickTranslateLang;
   windowSize: FloatingSize | null;
@@ -31,14 +30,12 @@ export interface FloatingAnchorPoint {
 }
 
 export const QUICK_TRANSLATE_STORAGE_KEYS = {
-  continuousMode: 'pr_quick_translate_continuous',
   appendMode: 'pr_quick_translate_append',
   targetLang: 'pr_quick_translate_lang',
   windowSize: 'pr_quick_translate_size',
 } as const;
 
 const DEFAULT_PREFS: QuickTranslatePrefs = {
-  continuousMode: false,
   appendMode: false,
   targetLang: 'zh-CN',
   windowSize: null,
@@ -286,11 +283,81 @@ function parseStoredWindowSize(raw: string | null): FloatingSize | null {
   }
 }
 
+/**
+ * 判断当前原文相对已翻译基准文本的增量状态：
+ * - `none`：空原文或与已翻译文本完全一致；
+ * - `incremental`：严格在已翻译前缀后追加了新片段（未改动原单词边界），仅需翻译 `delta`；
+ * - `full`：首次翻译、修改了已翻译前缀或单词边界，需要整段重翻。
+ */
+export function computeIncrementalTranslateDelta(
+  translatedSource: string | null | undefined,
+  currentDraft: string
+): { mode: 'none' | 'incremental' | 'full'; delta: string; hasParagraphBreak: boolean } {
+  const draftNorm = currentDraft.replace(/\r\n?/g, '\n').trim();
+  if (!draftNorm) {
+    return { mode: 'none', delta: '', hasParagraphBreak: false };
+  }
+  const baseNorm = (translatedSource ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!baseNorm) {
+    return { mode: 'full', delta: draftNorm, hasParagraphBreak: false };
+  }
+  if (draftNorm === baseNorm) {
+    return { mode: 'none', delta: '', hasParagraphBreak: false };
+  }
+  if (draftNorm.startsWith(baseNorm)) {
+    const rest = draftNorm.slice(baseNorm.length);
+    const delta = rest.trim();
+    if (!delta) {
+      return { mode: 'none', delta: '', hasParagraphBreak: false };
+    }
+    const prevChar = baseNorm[baseNorm.length - 1];
+    const nextChar = rest[0];
+    // 若紧接字母/数字且无空白分隔（如把 model 改为 models），视为词内修改而非追加新片段
+    if (/[A-Za-z0-9]/.test(prevChar) && /[A-Za-z0-9]/.test(nextChar)) {
+      return { mode: 'full', delta: draftNorm, hasParagraphBreak: false };
+    }
+    const hasParagraphBreak = /^\s*\n\s*\n/.test(rest);
+    return { mode: 'incremental', delta, hasParagraphBreak };
+  }
+  return { mode: 'full', delta: draftNorm, hasParagraphBreak: false };
+}
+
+/**
+ * 将补充翻译得到的译文片段无缝拼接到已有译文末尾，避免覆盖前文或插入多余空格。
+ */
+export function mergeIncrementalTranslation(
+  existingTranslated: string,
+  incomingTranslated: string,
+  targetLang: QuickTranslateLang,
+  hasParagraphBreak = false
+): string {
+  const base = existingTranslated.trimEnd();
+  const next = incomingTranslated.trim();
+  if (!base) return next;
+  if (!next) return base;
+  if (hasParagraphBreak) return `${base}\n\n${next}`;
+
+  const prevChar = base[base.length - 1];
+  const nextChar = next[0];
+  if (
+    isCjkOrFullwidth(prevChar) &&
+    isCjkOrFullwidth(nextChar)
+  ) {
+    return `${base}${next}`;
+  }
+  if (
+    targetLang === 'zh-CN' &&
+    /[。？！；：，、）”》」』]$/.test(base)
+  ) {
+    return `${base}${next}`;
+  }
+  return `${base} ${next}`;
+}
+
 export function readQuickTranslatePrefs(): QuickTranslatePrefs {
   const storage = getSafeStorage();
   if (!storage) return { ...DEFAULT_PREFS };
   try {
-    const continuousRaw = storage.getItem(QUICK_TRANSLATE_STORAGE_KEYS.continuousMode);
     const appendRaw = storage.getItem(QUICK_TRANSLATE_STORAGE_KEYS.appendMode);
     const langRaw = storage.getItem(QUICK_TRANSLATE_STORAGE_KEYS.targetLang);
     const sizeRaw = storage.getItem(QUICK_TRANSLATE_STORAGE_KEYS.windowSize);
@@ -299,7 +366,6 @@ export function readQuickTranslatePrefs(): QuickTranslatePrefs {
       langRaw === 'en' || langRaw === 'zh-CN' ? langRaw : DEFAULT_PREFS.targetLang;
 
     return {
-      continuousMode: continuousRaw === '1' || continuousRaw === 'true',
       appendMode: appendRaw === '1' || appendRaw === 'true',
       targetLang,
       windowSize: parseStoredWindowSize(sizeRaw),
@@ -313,12 +379,6 @@ export function saveQuickTranslatePrefs(partial: Partial<QuickTranslatePrefs>): 
   const storage = getSafeStorage();
   if (!storage) return;
   try {
-    if (typeof partial.continuousMode === 'boolean') {
-      storage.setItem(
-        QUICK_TRANSLATE_STORAGE_KEYS.continuousMode,
-        partial.continuousMode ? '1' : '0'
-      );
-    }
     if (typeof partial.appendMode === 'boolean') {
       storage.setItem(
         QUICK_TRANSLATE_STORAGE_KEYS.appendMode,

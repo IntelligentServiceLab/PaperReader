@@ -637,10 +637,11 @@ export function usePaperConversation({
     void sendQuestionInternal(ctx.question, ctx.region ?? null, retryImages);
   };
 
-  /** 将轻量划词快译气泡转入右侧追问：绝不清空当前对话，仅挂载选区并预填引导文本。 */
+  /** 将临时翻译窗口转入右侧追问：默认复用当前对话，可选新建对话（调用方保留翻译窗口不关）。 */
   const handlePromoteQuickTranslateToChat = (
     region: PendingRegion,
-    translatedText: string
+    translatedText: string,
+    openInNewThread = false
   ) => {
     if (busy) {
       setBannerError('当前正在生成回答，请等待本轮结束或点击停止后再追问。');
@@ -648,6 +649,16 @@ export function usePaperConversation({
     }
     if (!requireLlmKey('请先配置个人 LLM API Key，即可在右侧继续追问。')) {
       return;
+    }
+    if (openInNewThread) {
+      if (activePaperId) {
+        writeLastThreadForPaper(activePaperId, null);
+      }
+      setActiveAnnotationId(null);
+      setActiveThreadId(null);
+      setMessages([]);
+      setLatestRun(null);
+      setContextStatus(null);
     }
     updateRightCollapsed(false);
     setPendingRegion(region);

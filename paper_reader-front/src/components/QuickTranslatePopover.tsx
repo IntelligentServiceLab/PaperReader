@@ -12,7 +12,6 @@ import {
   Languages,
   Loader2,
   MessageSquarePlus,
-  Pin,
   Plus,
   RotateCcw,
   Send,
@@ -33,7 +32,9 @@ import {
   clampFloatingPosition,
   clampFloatingSize,
   cleanSelectedTextForTranslate,
+  computeIncrementalTranslateDelta,
   computeInitialFloatingPosition,
+  mergeIncrementalTranslation,
   readQuickTranslatePrefs,
   saveQuickTranslatePrefs,
   type FloatingPosition,
@@ -51,26 +52,43 @@ export interface QuickTranslateAnchor {
 export interface QuickTranslateIncomingSelection {
   seq: number;
   region: PendingRegion;
+  mode: 'append' | 'replace';
 }
 
 interface QuickTranslatePopoverProps {
   paperId: string;
   paperTitle?: string;
   anchor: QuickTranslateAnchor;
-  /** 连翻或再次点击划词「翻译」时送入的新选区（按 seq 递增驱动，不重置拖拽坐标）。 */
+  /** 拼接模式划词或再次点击划词「翻译」时送入的新选区（按 seq 递增驱动，不重置拖拽坐标）。 */
   incomingSelection?: QuickTranslateIncomingSelection | null;
-  continuousMode: boolean;
-  onContinuousModeChange: (next: boolean) => void;
+  appendMode: boolean;
+  onAppendModeChange: (next: boolean) => void;
   containerWidth: number;
   containerHeight: number;
   onClose: () => void;
-  onPromoteToChat: (region: PendingRegion, translatedText: string) => void;
+  onPromoteToChat: (
+    region: PendingRegion,
+    translatedText: string,
+    openInNewThread?: boolean
+  ) => void;
 }
 
 interface TranslateRequestPayload {
-  text: string;
+  /** 实际发送给 API 的文本（全量模式下为完整原文，增量模式下仅为新增后缀）。 */
+  queryText: string;
+  /** 本次请求对应的完整目标原文（成功返回后更新基准快照）。 */
+  fullSource: string;
   lang: QuickTranslateLang;
+  kind: 'full' | 'incremental';
+  baseTranslated: string;
+  hasParagraphBreak: boolean;
   tick: number;
+}
+
+interface TranslatedSnapshot {
+  source: string;
+  translated: string;
+  lang: QuickTranslateLang;
 }
 
 const EDGE_PADDING = 12;
@@ -95,8 +113,8 @@ export function QuickTranslatePopover({
   paperTitle,
   anchor,
   incomingSelection = null,
-  continuousMode,
-  onContinuousModeChange,
+  appendMode,
+  onAppendModeChange,
   containerWidth,
   containerHeight,
   onClose,
@@ -144,17 +162,16 @@ export function QuickTranslatePopover({
   const [draftSource, setDraftSource] = useState<string>(() =>
     cleanSelectedTextForTranslate(anchor.region.selected_text ?? '')
   );
-  const [appendMode, setAppendMode] = useState<boolean>(
-    () => readQuickTranslatePrefs().appendMode
-  );
   const [targetLang, setTargetLang] = useState<QuickTranslateLang>(
     () => readQuickTranslatePrefs().targetLang
   );
   const [truncatedNotice, setTruncatedNotice] = useState(false);
 
   const [requestPayload, setRequestPayload] = useState<TranslateRequestPayload | null>(null);
+  const [snapshot, setSnapshot] = useState<TranslatedSnapshot | null>(null);
   const [translatedText, setTranslatedText] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingKind, setLoadingKind] = useState<'full' | 'incremental'>('full');
   const [errorMsg, setErrorMsg] = useState<string | null>(() => {
     const text = cleanSelectedTextForTranslate(anchor.region.selected_text ?? '').trim();
     if (!text) return null;
@@ -164,10 +181,21 @@ export function QuickTranslatePopover({
     return null;
   });
   const [copied, setCopied] = useState(false);
+  const [highlightRange, setHighlightRange] = useState<{
+    start: number;
+    end: number;
+    key: number;
+  } | null>(null);
+  const [highlightFading, setHighlightFading] = useState(false);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const highlightTimersRef = useRef<{ fade: number | null; clear: number | null }>({
+    fade: null,
+    clear: null,
+  });
+  const highlightKeyRef = useRef(0);
   const dragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -188,44 +216,95 @@ export function QuickTranslatePopover({
   } | null>(null);
   const lastHandledSeqRef = useRef<number>(incomingSelection?.seq ?? 0);
   const draftSourceRef = useRef<string>(draftSource);
-  const appendModeRef = useRef<boolean>(appendMode);
-  const targetLangRef = useRef<QuickTranslateLang>(targetLang);
   const tickRef = useRef<number>(0);
+
+  const clearHighlightTimers = useCallback(() => {
+    if (highlightTimersRef.current.fade !== null) {
+      window.clearTimeout(highlightTimersRef.current.fade);
+      highlightTimersRef.current.fade = null;
+    }
+    if (highlightTimersRef.current.clear !== null) {
+      window.clearTimeout(highlightTimersRef.current.clear);
+      highlightTimersRef.current.clear = null;
+    }
+  }, []);
+
+  const flashAppendedHighlight = useCallback(
+    (start: number, end: number) => {
+      if (end <= start) return;
+      clearHighlightTimers();
+      highlightKeyRef.current += 1;
+      setHighlightRange({ start, end, key: highlightKeyRef.current });
+      setHighlightFading(false);
+      // 先保持约 350ms 清晰提示，再用 1400ms 平滑淡出（总计约 1.75s）
+      highlightTimersRef.current.fade = window.setTimeout(() => {
+        setHighlightFading(true);
+      }, 350);
+      highlightTimersRef.current.clear = window.setTimeout(() => {
+        setHighlightRange(null);
+        setHighlightFading(false);
+      }, 1850);
+    },
+    [clearHighlightTimers]
+  );
 
   useEffect(() => {
     draftSourceRef.current = draftSource;
   }, [draftSource]);
 
-  useEffect(() => {
-    appendModeRef.current = appendMode;
-  }, [appendMode]);
+  const dispatchTranslate = useCallback(
+    (rawText: string, lang: QuickTranslateLang, currentSnapshot: TranslatedSnapshot | null) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) {
+        abortRef.current?.abort();
+        setLoading(false);
+        setErrorMsg('原文为空，请划选或输入需要翻译的内容。');
+        setTranslatedText('');
+        setSnapshot(null);
+        setRequestPayload(null);
+        return;
+      }
+      if (trimmed.length > MAX_QUICK_TRANSLATE_CHARS) {
+        abortRef.current?.abort();
+        setLoading(false);
+        setErrorMsg(`原文超出 ${MAX_QUICK_TRANSLATE_CHARS} 字符上限，请精简后再翻译。`);
+        return;
+      }
 
-  useEffect(() => {
-    targetLangRef.current = targetLang;
-  }, [targetLang]);
+      const canCheckIncremental =
+        currentSnapshot !== null &&
+        currentSnapshot.lang === lang &&
+        Boolean(currentSnapshot.translated.trim());
+      const diff = canCheckIncremental
+        ? computeIncrementalTranslateDelta(currentSnapshot.source, trimmed)
+        : { mode: 'full' as const, delta: trimmed, hasParagraphBreak: false };
 
-  const dispatchTranslate = useCallback((rawText: string, lang: QuickTranslateLang) => {
-    const trimmed = rawText.trim();
-    if (!trimmed) {
-      abortRef.current?.abort();
-      setLoading(false);
-      setErrorMsg('原文为空，请划选或输入需要翻译的内容。');
-      setTranslatedText('');
-      setRequestPayload(null);
-      return;
-    }
-    if (trimmed.length > MAX_QUICK_TRANSLATE_CHARS) {
-      abortRef.current?.abort();
-      setLoading(false);
-      setErrorMsg(`原文超出 ${MAX_QUICK_TRANSLATE_CHARS} 字符上限，请精简后再翻译。`);
-      return;
-    }
-    tickRef.current += 1;
-    setLoading(true);
-    setErrorMsg(null);
-    setTranslatedText('');
-    setRequestPayload({ text: trimmed, lang, tick: tickRef.current });
-  }, []);
+      if (diff.mode === 'none') {
+        return;
+      }
+
+      tickRef.current += 1;
+      setLoading(true);
+      setLoadingKind(diff.mode);
+      setErrorMsg(null);
+      if (diff.mode === 'full') {
+        clearHighlightTimers();
+        setHighlightRange(null);
+        setHighlightFading(false);
+        setTranslatedText('');
+      }
+      setRequestPayload({
+        queryText: diff.delta,
+        fullSource: trimmed,
+        lang,
+        kind: diff.mode,
+        baseTranslated: diff.mode === 'incremental' ? currentSnapshot!.translated : '',
+        hasParagraphBreak: diff.hasParagraphBreak,
+        tick: tickRef.current,
+      });
+    },
+    [clearHighlightTimers]
+  );
 
   // 容器尺寸变化（如开关左右侧栏）时实时重新钳制坐标，防止窗口飞出可视区
   useEffect(() => {
@@ -254,7 +333,7 @@ export function QuickTranslatePopover({
     renderedSize?.height,
   ]);
 
-  // 接收连翻模式或再次点击划词工具条「翻译」送入的新选区（仅填入/拼接，不重置坐标、不自动发请求）
+  // 接收拼接划词或再次点击工具条「翻译」送入的新选区（不重置坐标、不自动发请求）
   useEffect(() => {
     if (!incomingSelection) return;
     if (incomingSelection.seq === lastHandledSeqRef.current) return;
@@ -265,7 +344,7 @@ export function QuickTranslatePopover({
 
     let nextSource: string;
     let wasTruncated = false;
-    if (appendModeRef.current) {
+    if (incomingSelection.mode === 'append') {
       const merged = appendSelectedTextForTranslate(
         draftSourceRef.current,
         incomingRaw,
@@ -277,20 +356,26 @@ export function QuickTranslatePopover({
       nextSource = cleanSelectedTextForTranslate(incomingRaw);
     }
 
-    // 填入新原文时中止上一条在途请求并清空旧译文，由用户确认后点击「翻译」启动
     abortRef.current?.abort();
     draftSourceRef.current = nextSource;
     setDraftSource(nextSource);
     setTruncatedNotice(wasTruncated);
     setLoading(false);
-    setTranslatedText('');
     setRequestPayload(null);
     setErrorMsg(
       nextSource.trim().length > MAX_QUICK_TRANSLATE_CHARS
         ? `原文超出 ${MAX_QUICK_TRANSLATE_CHARS} 字符上限，请精简后再翻译。`
         : null
     );
-  }, [incomingSelection]);
+    // 拼接模式完整保留已有译文与基准快照；替换模式则清空旧译文重新开始
+    if (incomingSelection.mode === 'replace') {
+      clearHighlightTimers();
+      setHighlightRange(null);
+      setHighlightFading(false);
+      setTranslatedText('');
+      setSnapshot(null);
+    }
+  }, [incomingSelection, clearHighlightTimers]);
 
   // 执行翻译请求；每次变更自动 abort 上一条未完成请求防竞态串台
   useEffect(() => {
@@ -301,7 +386,7 @@ export function QuickTranslatePopover({
     void quickTranslateApi(
       paperId,
       {
-        text: requestPayload.text,
+        text: requestPayload.queryText,
         target_lang: requestPayload.lang,
         context_hint: paperTitle?.trim() || undefined,
       },
@@ -309,7 +394,30 @@ export function QuickTranslatePopover({
     )
       .then((resp) => {
         if (controller.signal.aborted) return;
-        setTranslatedText((resp.translated_text || '').trim());
+        const incomingTranslated = (resp.translated_text || '').trim();
+        const finalTranslated =
+          requestPayload.kind === 'incremental'
+            ? mergeIncrementalTranslation(
+                requestPayload.baseTranslated,
+                incomingTranslated,
+                requestPayload.lang,
+                requestPayload.hasParagraphBreak
+              )
+            : incomingTranslated;
+        setTranslatedText(finalTranslated);
+        setSnapshot({
+          source: requestPayload.fullSource,
+          translated: finalTranslated,
+          lang: requestPayload.lang,
+        });
+        if (requestPayload.kind === 'incremental' && incomingTranslated) {
+          const start = Math.max(0, finalTranslated.length - incomingTranslated.length);
+          flashAppendedHighlight(start, finalTranslated.length);
+        } else {
+          clearHighlightTimers();
+          setHighlightRange(null);
+          setHighlightFading(false);
+        }
         setErrorMsg(null);
         setLoading(false);
       })
@@ -325,7 +433,7 @@ export function QuickTranslatePopover({
         abortRef.current = null;
       }
     };
-  }, [paperId, paperTitle, requestPayload]);
+  }, [paperId, paperTitle, requestPayload, flashAppendedHighlight, clearHighlightTimers]);
 
   // 仅允许通过点击右上角 × 关闭（不响应外部点击与 Esc，防止误触丢失已编辑/收集的原文）
   useEffect(() => {
@@ -333,8 +441,9 @@ export function QuickTranslatePopover({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      clearHighlightTimers();
     };
-  }, []);
+  }, [clearHighlightTimers]);
 
   const handleHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -496,17 +605,9 @@ export function QuickTranslatePopover({
     saveQuickTranslatePrefs({ windowSize: null });
   };
 
-  const handleToggleAppendMode = () => {
-    const next = !appendMode;
-    setAppendMode(next);
-    appendModeRef.current = next;
-    saveQuickTranslatePrefs({ appendMode: next });
-  };
-
   const handleToggleTargetLang = (nextLang: QuickTranslateLang) => {
     if (nextLang === targetLang) return;
     setTargetLang(nextLang);
-    targetLangRef.current = nextLang;
     saveQuickTranslatePrefs({ targetLang: nextLang });
   };
 
@@ -520,10 +621,14 @@ export function QuickTranslatePopover({
 
   const handleClearSource = () => {
     abortRef.current?.abort();
+    clearHighlightTimers();
+    setHighlightRange(null);
+    setHighlightFading(false);
     draftSourceRef.current = '';
     setDraftSource('');
     setTruncatedNotice(false);
     setTranslatedText('');
+    setSnapshot(null);
     setErrorMsg(null);
     setLoading(false);
     setRequestPayload(null);
@@ -531,7 +636,7 @@ export function QuickTranslatePopover({
 
   const handleManualTranslate = () => {
     setTruncatedNotice(false);
-    dispatchTranslate(draftSource, targetLang);
+    dispatchTranslate(draftSource, targetLang, snapshot);
   };
 
   const handleTextareaKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -544,7 +649,7 @@ export function QuickTranslatePopover({
   };
 
   const handleRetry = () => {
-    dispatchTranslate(draftSource, targetLang);
+    dispatchTranslate(draftSource, targetLang, snapshot);
   };
 
   const handleCopy = async () => {
@@ -561,33 +666,35 @@ export function QuickTranslatePopover({
     }
   };
 
-  const handlePromote = () => {
-    abortRef.current?.abort();
+  const handlePromote = (openInNewThread = false) => {
     const latestText = draftSource.trim();
     const nextRegion: PendingRegion = latestText
       ? { ...activeRegion, selected_text: latestText }
       : activeRegion;
-    onPromoteToChat(nextRegion, translatedText);
-    onClose();
+    // 追问时保留当前临时翻译窗口，不中止正在进行的翻译请求、不关闭窗口
+    onPromoteToChat(nextRegion, translatedText, openInNewThread);
   };
 
   const trimmedDraft = draftSource.trim();
   const charCount = draftSource.length;
   const isOverLimit = charCount > MAX_QUICK_TRANSLATE_CHARS;
-  const lastSentKey = requestPayload
-    ? `${requestPayload.text}__${requestPayload.lang}`
-    : null;
-  const currentKey = `${trimmedDraft}__${targetLang}`;
-  const hasTextChanged =
-    lastSentKey !== null && requestPayload !== null && trimmedDraft !== requestPayload.text;
-  const hasLangChanged =
-    lastSentKey !== null && requestPayload !== null && targetLang !== requestPayload.lang;
+  const hasSnapshot = snapshot !== null && Boolean(snapshot.translated.trim());
+  const hasLangChanged = hasSnapshot && snapshot.lang !== targetLang;
+  const incrementalDiff =
+    hasSnapshot && !hasLangChanged
+      ? computeIncrementalTranslateDelta(snapshot.source, trimmedDraft)
+      : null;
+  const isIncrementalPending =
+    incrementalDiff !== null && incrementalDiff.mode === 'incremental' && !isOverLimit;
+  const hasPrefixModified =
+    hasSnapshot && !hasLangChanged && incrementalDiff !== null && incrementalDiff.mode === 'full';
   const needsTranslate =
     Boolean(trimmedDraft) &&
     !isOverLimit &&
     !loading &&
-    (lastSentKey === null || currentKey !== lastSentKey);
+    (!hasSnapshot || hasLangChanged || isIncrementalPending || hasPrefixModified);
   const canTranslateNow = Boolean(trimmedDraft) && !isOverLimit && !loading;
+  const actionButtonLabel = isIncrementalPending ? '补充翻译' : '翻译';
 
   return (
     <div
@@ -689,13 +796,13 @@ export function QuickTranslatePopover({
             </button>
           </div>
 
-          {/* 连翻开关 */}
+          {/* 统一的拼接开关（开启后划词自动追加到原文末尾，且保留已有译文仅补充翻译新增片段） */}
           <button
             type="button"
-            aria-pressed={continuousMode}
-            onClick={() => onContinuousModeChange(!continuousMode)}
+            aria-pressed={appendMode}
+            onClick={() => onAppendModeChange(!appendMode)}
             style={
-              continuousMode
+              appendMode
                 ? {
                     backgroundColor: 'var(--amber-tint-bg)',
                     borderColor: 'var(--amber-tint-border)',
@@ -707,15 +814,15 @@ export function QuickTranslatePopover({
                     color: 'var(--text-sub)',
                   }
             }
-            className="h-6 px-1.5 rounded-lg border text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+            className="h-6 px-1.5 rounded-lg border text-[10.5px] font-medium inline-flex items-center gap-0.5 cursor-pointer transition-colors"
             title={
-              continuousMode
-                ? '连翻已开启：PDF 划词自动填入原文（点击「翻译」或 Ctrl+Enter 启动）'
-                : '开启连翻：划词自动填入原文，编辑或拼接后再点「翻译」'
+              appendMode
+                ? '拼接模式已开启：PDF 划词自动追加到原文末尾，保留已有译文并支持仅补充翻译新增片段'
+                : '开启拼接模式：PDF 划词自动追加到原文末尾（适合跨栏/跨页拼句）'
             }
           >
-            <Pin className="w-3 h-3" />
-            <span>连翻</span>
+            <Plus className="w-3 h-3" />
+            <span>拼接</span>
           </button>
 
           <button
@@ -747,7 +854,7 @@ export function QuickTranslatePopover({
             >
               原文
             </span>
-            {(hasTextChanged || hasLangChanged) && !loading && (
+            {isIncrementalPending && !loading && (
               <span
                 style={{
                   backgroundColor: 'var(--amber-tint-bg)',
@@ -756,40 +863,24 @@ export function QuickTranslatePopover({
                 }}
                 className="px-1.5 py-0.5 rounded border text-[10px] font-medium truncate"
               >
-                {hasTextChanged ? '已修改' : '已切语种'} · Ctrl+Enter
+                新增 {incrementalDiff.delta.length} 字 · Ctrl+Enter
+              </span>
+            )}
+            {(hasPrefixModified || hasLangChanged) && !loading && (
+              <span
+                style={{
+                  backgroundColor: 'var(--amber-tint-bg)',
+                  borderColor: 'var(--amber-tint-border)',
+                  color: 'var(--amber-ink)',
+                }}
+                className="px-1.5 py-0.5 rounded border text-[10px] font-medium truncate"
+              >
+                {hasPrefixModified ? '已修改' : '已切语种'} · Ctrl+Enter
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              aria-pressed={appendMode}
-              onClick={handleToggleAppendMode}
-              style={
-                appendMode
-                  ? {
-                      backgroundColor: 'var(--amber-tint-bg)',
-                      borderColor: 'var(--amber-tint-border)',
-                      color: 'var(--amber-ink)',
-                    }
-                  : {
-                      backgroundColor: 'var(--bg-subtle)',
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--text-sub)',
-                    }
-              }
-              className="h-5.5 px-1.5 rounded-md border text-[10.5px] font-medium inline-flex items-center gap-0.5 cursor-pointer transition-colors"
-              title={
-                appendMode
-                  ? '拼接模式已开启：新划词将智能追加到原文末尾（点击切回替换）'
-                  : '点击开启拼接模式：跨栏/跨页划词自动拼接合并'
-              }
-            >
-              <Plus className="w-2.5 h-2.5" />
-              <span>拼接</span>
-            </button>
-
             <button
               type="button"
               onClick={handleClearSource}
@@ -814,7 +905,7 @@ export function QuickTranslatePopover({
             backgroundColor: 'var(--bg-subtle)',
             borderColor: isOverLimit
               ? 'var(--danger-tint-border)'
-              : hasTextChanged || hasLangChanged
+              : isIncrementalPending || hasPrefixModified || hasLangChanged
                 ? 'var(--amber-tint-border)'
                 : 'var(--border-subtle)',
             color: 'var(--text-main)',
@@ -868,26 +959,63 @@ export function QuickTranslatePopover({
                   }
             }
             className="ios-press h-6 px-2.5 rounded-lg border disabled:opacity-40 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-all shrink-0"
-            title="翻译当前原文 (Ctrl/Cmd + Enter)"
+            title={
+              isIncrementalPending
+                ? '保留已有译文，仅翻译新增拼接片段 (Ctrl/Cmd + Enter)'
+                : '翻译当前原文 (Ctrl/Cmd + Enter)'
+            }
           >
             <Send className="w-3 h-3" />
-            <span>翻译</span>
+            <span>{actionButtonLabel}</span>
           </button>
         </div>
       </div>
 
-      {/* 下半区：译文展示区（占 61.8%） */}
-      <div className="px-3 py-2.5 flex-[618] min-h-[84px] overflow-y-auto text-[12.5px] leading-relaxed">
+      {/* 下半区：译文展示区（占 61.8%，拼接模式下保留已有译文仅在下方补充新增部分） */}
+      <div className="px-3 py-2.5 flex-[618] min-h-[84px] overflow-y-auto text-[12.5px] leading-relaxed space-y-2.5">
+        {translatedText && (
+          <div className="whitespace-pre-wrap break-words select-text">
+            {highlightRange &&
+            highlightRange.start >= 0 &&
+            highlightRange.end <= translatedText.length &&
+            highlightRange.end > highlightRange.start ? (
+              <>
+                {translatedText.slice(0, highlightRange.start)}
+                <mark
+                  key={highlightRange.key}
+                  style={{
+                    backgroundColor: highlightFading
+                      ? 'transparent'
+                      : 'var(--amber-tint-bg-hover)',
+                    color: 'inherit',
+                    transition: 'background-color 1400ms ease-out',
+                  }}
+                  className="rounded px-0.5 -mx-0.5"
+                >
+                  {translatedText.slice(highlightRange.start, highlightRange.end)}
+                </mark>
+                {translatedText.slice(highlightRange.end)}
+              </>
+            ) : (
+              translatedText
+            )}
+          </div>
+        )}
+
         {loading ? (
           <div
             style={{ color: 'var(--text-sub)' }}
-            className="py-5 flex items-center justify-center gap-2 text-[12px]"
+            className={`${
+              translatedText ? 'pt-2 border-t border-dashed' : 'py-5'
+            } flex items-center justify-center gap-2 text-[12px]`}
           >
             <Loader2
               className="w-4 h-4 animate-spin"
               style={{ color: 'var(--amber-accent)' }}
             />
-            <span>正在翻译…</span>
+            <span>
+              {loadingKind === 'incremental' ? '正在补充翻译新增片段…' : '正在翻译…'}
+            </span>
           </div>
         ) : errorMsg ? (
           <div
@@ -914,14 +1042,21 @@ export function QuickTranslatePopover({
               className="h-7 px-2.5 rounded-lg border disabled:opacity-40 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
             >
               <RotateCcw className="w-3 h-3" />
-              <span>重试</span>
+              <span>{isIncrementalPending ? '重试补充' : '重试'}</span>
             </button>
           </div>
-        ) : translatedText ? (
-          <div className="whitespace-pre-wrap break-words select-text">
-            {translatedText}
+        ) : isIncrementalPending && translatedText ? (
+          <div
+            style={{
+              borderColor: 'var(--amber-tint-border)',
+              backgroundColor: 'var(--amber-tint-bg)',
+              color: 'var(--amber-ink)',
+            }}
+            className="rounded-xl border border-dashed px-2.5 py-2 text-[11px] leading-snug"
+          >
+            已保留上方译文；点击「补充翻译」或按 Ctrl+Enter，仅翻译新增 {incrementalDiff.delta.length} 字片段。
           </div>
-        ) : (
+        ) : !translatedText ? (
           <div
             style={{ color: 'var(--text-faint)' }}
             className="py-4 text-center text-[11.5px]"
@@ -930,7 +1065,7 @@ export function QuickTranslatePopover({
               ? '已填入原文，点击「翻译」或按 Ctrl+Enter 开始翻译'
               : '等待划选或输入原文…'}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* 底栏 */}
@@ -965,18 +1100,37 @@ export function QuickTranslatePopover({
           )}
         </button>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={handlePromote}
-          style={{
-            backgroundColor: 'var(--amber-accent)',
-          }}
-          className="ios-press h-7.5 px-3 rounded-lg hover:brightness-95 disabled:opacity-45 text-white text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed transition-all"
-        >
-          <MessageSquarePlus className="w-3.5 h-3.5" />
-          <span>转入右侧追问</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => handlePromote(true)}
+            style={{
+              borderColor: 'var(--amber-tint-border)',
+              backgroundColor: 'var(--amber-tint-bg)',
+              color: 'var(--amber-ink)',
+            }}
+            className="ios-press h-7.5 px-2.5 rounded-lg border hover:brightness-95 disabled:opacity-45 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-all whitespace-nowrap"
+            title="新建右侧对话并携带当前原文与译文（保留本窗口）"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>新对话</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => handlePromote(false)}
+            style={{
+              backgroundColor: 'var(--amber-accent)',
+            }}
+            className="ios-press h-7.5 px-2.5 rounded-lg hover:brightness-95 disabled:opacity-45 text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-all whitespace-nowrap"
+            title="在当前右侧对话中继续追问（保留本窗口）"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span>转入追问</span>
+          </button>
+        </div>
       </div>
 
       {/* 右边 / 底边 / 左下角 / 右下角自由缩放把手（Pointer Capture 防丢帧，双击右下角复位） */}

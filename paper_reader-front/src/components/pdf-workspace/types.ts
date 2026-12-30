@@ -96,7 +96,11 @@ export interface PdfWorkspaceProps {
   onCancelPlacePin?: () => void;
   onAskTextSelection: (region: PendingRegion) => void;
   onBeforeQuickTranslate?: () => boolean;
-  onPromoteQuickTranslate?: (region: PendingRegion, translatedText: string) => void;
+  onPromoteQuickTranslate?: (
+    region: PendingRegion,
+    translatedText: string,
+    openInNewThread?: boolean
+  ) => void;
   paperTitle?: string;
   onCreateHighlight: (payload: {
     pdf_page: number;

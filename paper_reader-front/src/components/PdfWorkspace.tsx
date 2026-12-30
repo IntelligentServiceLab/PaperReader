@@ -137,8 +137,8 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   const pagesLayerRef = useRef<HTMLDivElement | null>(null);
   const crossRegionCacheRef = useRef<Map<string, CitationHighlight[]>>(new Map());
   const devicePixelRatio = useDevicePixelRatio(260);
-  const [continuousTranslate, setContinuousTranslate] = useState<boolean>(
-    () => readQuickTranslatePrefs().continuousMode
+  const [appendTranslate, setAppendTranslate] = useState<boolean>(
+    () => readQuickTranslatePrefs().appendMode
   );
   const [quickTranslate, setQuickTranslate] = useState<{
     anchor: QuickTranslateAnchor;
@@ -150,9 +150,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
   });
   const incomingTranslateSeqRef = useRef(0);
   const lastAutoFedSelectionRef = useRef<TextSelectionState | null>(null);
-  const handleContinuousTranslateChange = useCallback((next: boolean) => {
-    setContinuousTranslate(next);
-    saveQuickTranslatePrefs({ continuousMode: next });
+  const handleAppendTranslateChange = useCallback((next: boolean) => {
+    setAppendTranslate(next);
+    saveQuickTranslatePrefs({ appendMode: next });
   }, []);
   const [regionChoice, setRegionChoice] = useState<{
     region: PendingRegion;
@@ -428,9 +428,9 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     return () => observer.disconnect();
   }, [isQuickTranslateOpen]);
 
-  // 连翻开启且临时翻译窗已打开时，新划词自动填入悬浮窗（保留黑色划词工具条与窗口当前坐标，不自动发起请求）
+  // 拼接模式开启且临时翻译窗已打开时，新划词自动追加到原文末尾（保留已有译文、窗口坐标与黑色划词工具条）
   useEffect(() => {
-    if (!isQuickTranslateOpen || !continuousTranslate || !textSelection) return;
+    if (!isQuickTranslateOpen || !appendTranslate || !textSelection) return;
     if (textSelection === lastAutoFedSelectionRef.current) return;
     if (!(textSelection.region.selected_text ?? '').trim()) return;
 
@@ -448,11 +448,12 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
             incomingSelection: {
               seq: nextSeq,
               region: nextRegion,
+              mode: 'append',
             },
           }
         : prev
     );
-  }, [isQuickTranslateOpen, continuousTranslate, textSelection, onBeforeQuickTranslate]);
+  }, [isQuickTranslateOpen, appendTranslate, textSelection, onBeforeQuickTranslate]);
 
   useEffect(() => {
     if (!regionChoice && !pinPlacementTarget) return;
@@ -748,14 +749,15 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
               top: sel.top,
               placeBelow: sel.placeBelow,
             };
-            // 连翻态下窗口已打开时保留当前划词工具条，方便顺手高亮或问 AI
-            if (!(continuousTranslate && quickTranslate)) {
+            // 拼接模式下窗口已打开时保留黑色划词工具条，方便顺手高亮或问 AI
+            if (!(appendTranslate && quickTranslate)) {
               clearNativeSelection();
             }
             lastAutoFedSelectionRef.current = sel;
             if (quickTranslate) {
               incomingTranslateSeqRef.current += 1;
               const nextSeq = incomingTranslateSeqRef.current;
+              const nextMode: 'append' | 'replace' = appendTranslate ? 'append' : 'replace';
               setQuickTranslate((prev) =>
                 prev
                   ? {
@@ -763,6 +765,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                       incomingSelection: {
                         seq: nextSeq,
                         region: sel.region,
+                        mode: nextMode,
                       },
                     }
                   : { anchor, incomingSelection: null }
@@ -785,14 +788,13 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
           paperTitle={paperTitle}
           anchor={quickTranslate.anchor}
           incomingSelection={quickTranslate.incomingSelection}
-          continuousMode={continuousTranslate}
-          onContinuousModeChange={handleContinuousTranslateChange}
+          appendMode={appendTranslate}
+          onAppendModeChange={handleAppendTranslateChange}
           containerWidth={containerSize.width}
           containerHeight={containerSize.height}
           onClose={() => setQuickTranslate(null)}
-          onPromoteToChat={(region, translatedText) => {
-            setQuickTranslate(null);
-            onPromoteQuickTranslate?.(region, translatedText);
+          onPromoteToChat={(region, translatedText, openInNewThread) => {
+            onPromoteQuickTranslate?.(region, translatedText, openInNewThread);
           }}
         />
       )}
