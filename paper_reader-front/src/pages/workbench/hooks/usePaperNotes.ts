@@ -102,7 +102,7 @@ export function usePaperNotes({
   const [activeNoteTagId, setActiveNoteTagId] = useState<number | null>(null);
   const [activeHighlightId, setActiveHighlightId] = useState<number | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [pendingRegion, setPendingRegion] = useState<PendingRegion | null>(null);
+  const [pendingRegions, setPendingRegions] = useState<PendingRegion[]>([]);
 
   const [bindingRegionNoteTagId, setBindingRegionNoteTagId] = useState<number | null>(null);
   const [undoNoteBanner, setUndoNoteBanner] = useState<UndoNoteBannerState | null>(null);
@@ -171,7 +171,7 @@ export function usePaperNotes({
     setActiveNoteTagId(null);
     setActiveHighlightId(null);
     setActiveThreadId(null);
-    setPendingRegion(null);
+    setPendingRegions([]);
     setBindingRegionNoteTagId(null);
     clearUndoNoteBanner();
     clearCitationHighlight();
@@ -429,7 +429,7 @@ export function usePaperNotes({
       if (activeAnnotationId === annotationId) {
         setActiveAnnotationId(null);
         setActiveThreadId(null);
-        setPendingRegion(null);
+        setPendingRegions([]);
         clearCitationHighlight();
         return true;
       }
@@ -607,8 +607,8 @@ export function usePaperNotes({
     setActiveHighlightId: setActiveHighlightId as Dispatch<SetStateAction<number | null>>,
     activeThreadId,
     setActiveThreadId: setActiveThreadId as Dispatch<SetStateAction<string | null>>,
-    pendingRegion,
-    setPendingRegion: setPendingRegion as Dispatch<SetStateAction<PendingRegion | null>>,
+    pendingRegions,
+    setPendingRegions: setPendingRegions as Dispatch<SetStateAction<PendingRegion[]>>,
     bindingRegionNoteTagId,
     setBindingRegionNoteTagId: setBindingRegionNoteTagId as Dispatch<SetStateAction<number | null>>,
     undoNoteBanner,

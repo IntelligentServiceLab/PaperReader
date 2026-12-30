@@ -85,7 +85,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
     activeNoteTagId = null,
     activeThreadId = null,
     pinPlacementTarget = null,
-    pendingRegion,
+    pendingRegions,
     tocHighlight = null,
     activeHighlights,
     activeCitationId,
@@ -923,7 +923,7 @@ export const PdfWorkspace = forwardRef<PdfWorkspaceHandle, PdfWorkspaceProps>(fu
                 activeAnnotationId={activeAnnotationId}
                 activeNoteTagId={activeNoteTagId}
                 activeThreadId={activeThreadId}
-                pendingRegion={pendingRegion}
+                pendingRegions={pendingRegions}
                 draftRegionChoice={regionChoice?.region ?? null}
                 visualBBoxes={visualBBoxesByPage?.[pageNum]}
                 textBBoxes={textBBoxesByPage?.[pageNum]}

@@ -136,6 +136,7 @@ class GraphState(AgentState, total=False):
     sent_images: list[SentImage]
     user_images: list[dict[str, Any]]
     region_crops: dict[str, Any]
+    origin_anchors: list[dict[str, Any]]
     covered_visual_ids: list[str]
     force_reattach_visuals: bool
     allowed_citation_ids: list[str]
@@ -213,6 +214,121 @@ def _get_existing_crop_slot(region_crops: Any, key: str) -> dict[str, Any] | Non
     return None
 
 
+def _has_region_crops(region_crops: Any) -> bool:
+    """判断 `region_crops` 是否包含旧 `focus`/`context` 或多选区 `items[]`。"""
+    if not isinstance(region_crops, dict):
+        return False
+    if region_crops.get("focus") or region_crops.get("context"):
+        return True
+    items = region_crops.get("items")
+    return isinstance(items, list) and len(items) > 0
+
+
+def _get_sorted_crop_items(region_crops: Any, *, existing_only: bool = False) -> list[dict[str, Any]]:
+    """按 1-based `region_index` 升序提取多选区 `region_crops.items`。"""
+    if not isinstance(region_crops, dict):
+        return []
+    raw_items = region_crops.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_items, start=1):
+        if not isinstance(entry, dict):
+            continue
+        raw_path = str(entry.get("abs_path") or entry.get("path") or "").strip()
+        if existing_only and (not raw_path or not Path(raw_path).is_file()):
+            continue
+        if not existing_only and not raw_path:
+            continue
+        raw_ridx = entry.get("region_index")
+        ridx = (
+            raw_ridx
+            if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+            else idx
+        )
+        copy_item = dict(entry)
+        copy_item["region_index"] = ridx
+        out.append(copy_item)
+    out.sort(key=lambda item: int(item["region_index"]))
+    return out
+
+
+def _extract_region_anchors(state: GraphState) -> list[dict[str, Any]]:
+    """统一提取规范化后的选区锚点列表（每项带 1-based `region_index`）。"""
+    raw_list = state.get("origin_anchors")
+    if isinstance(raw_list, list) and raw_list:
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_list, start=1):
+            if not isinstance(item, dict):
+                continue
+            copy_item = dict(item)
+            raw_ridx = copy_item.get("region_index")
+            copy_item["region_index"] = (
+                raw_ridx
+                if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                else idx
+            )
+            out.append(copy_item)
+        if out:
+            return out
+    single = state.get("origin_anchor")
+    if isinstance(single, dict) and single:
+        copy_item = dict(single)
+        raw_ridx = copy_item.get("region_index")
+        copy_item["region_index"] = (
+            raw_ridx
+            if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+            else 1
+        )
+        return [copy_item]
+    return []
+
+
+def _get_covered_region_indices(region_crops: Any, anchors: list[dict[str, Any]]) -> set[int]:
+    """返回自带前端局部裁图的 1-based 选区编号集合。"""
+    items = _get_sorted_crop_items(region_crops, existing_only=False)
+    if items:
+        return {int(item["region_index"]) for item in items}
+    if isinstance(region_crops, dict) and (region_crops.get("focus") or region_crops.get("context")):
+        return {int(anchors[0]["region_index"])} if anchors else {1}
+    return set()
+
+
+def _extract_covered_visual_ids_for_anchors(
+    anchors: list[dict[str, Any]],
+    covered_indices: set[int],
+) -> list[str]:
+    """仅从带 `crop_focus` 的选区锚点提取同源 `matched_objects` 视觉对象 ID（精确协同 A42）。"""
+    if not anchors or not covered_indices:
+        return []
+    raw_ids: list[str] = []
+    for anchor in anchors:
+        ridx = int(anchor.get("region_index") or 1)
+        if ridx not in covered_indices:
+            continue
+        raw_ids.extend(_extract_covered_visual_ids(anchor))
+    return _clean_str_list(raw_ids)
+
+
+def _select_best_object_id(anchor: dict[str, Any], exclude: set[str] | None = None) -> str | None:
+    """从单个选区锚点的 `matched_objects` 中选取重叠度最高的 `object_id`。"""
+    excluded = exclude or set()
+    matched_objs = [
+        obj
+        for obj in (anchor.get("matched_objects") or [])
+        if isinstance(obj, dict)
+        and str(obj.get("object_id") or "").strip()
+        and str(obj.get("object_id")).strip() not in excluded
+    ]
+    if not matched_objs:
+        return None
+    best_obj = max(
+        matched_objs,
+        key=lambda item: float(item.get("overlap_ratio") or 0.0),
+    )
+    return str(best_obj["object_id"]).strip()
+
+
 def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str, Any]:
     """节点 1：执行意图路由、选区/历史指代消解与复合问题拆解。
 
@@ -223,13 +339,19 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     _emit_status("plan_and_route", "正在理解问题并规划检索路径…")
     question = (state.get("question") or "").strip()
     history = _compact_history(state.get("history") or [], max_messages=8)
-    origin_anchor = state.get("origin_anchor")
+    origin_anchors = _extract_region_anchors(state)
+    origin_anchor = origin_anchors[0] if origin_anchors else state.get("origin_anchor")
     user_images = list(state.get("user_images") or [])
     region_crops = state.get("region_crops") or {}
-    has_region_crops = isinstance(region_crops, dict) and bool(
-        region_crops.get("focus") or region_crops.get("context")
+    has_region_crops = _has_region_crops(region_crops)
+    crop_items_existing = _get_sorted_crop_items(region_crops, existing_only=True)
+    has_multi_crop_items = isinstance(region_crops, dict) and isinstance(region_crops.get("items"), list) and bool(region_crops.get("items"))
+    covered_indices = _get_covered_region_indices(region_crops, origin_anchors) if has_region_crops else set()
+    covered_visual_ids = (
+        _extract_covered_visual_ids_for_anchors(origin_anchors, covered_indices)
+        if has_region_crops
+        else []
     )
-    covered_visual_ids = _extract_covered_visual_ids(origin_anchor) if has_region_crops else []
     planner_payload: dict[str, Any] = {
         "paper_id": state.get("paper_id", ""),
         "question": question,
@@ -237,18 +359,36 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
         "origin_anchor": origin_anchor,
         "paper_static_prefix": deps.get_paper_prefix(state),
     }
+    if len(origin_anchors) >= 2:
+        planner_payload["origin_anchors"] = origin_anchors
     if user_images:
         # 仅在附带外部截图时透传 user_images，保证无图与纯选区裁图载荷严格正交。
         planner_payload["user_images"] = user_images
     if has_region_crops:
         planner_payload["has_region_crops"] = True
         planner_payload["covered_visual_ids"] = list(covered_visual_ids)
-        # 仅当无划选文本（如无文本层架构图子模块/公式图/示意图）时才给 Planner 看 512px 局部缩略图；
-        # 有文本层的选区 0 额外视觉 Token、KV Cache 零回归。
-        selected_text = str((origin_anchor or {}).get("selected_text") or "").strip()
-        focus_slot = _get_existing_crop_slot(region_crops, "focus") if not selected_text else None
-        if focus_slot is not None:
-            planner_payload["region_crop_focus"] = focus_slot
+        if has_multi_crop_items:
+            # 多选区仅给无划选文本（如架构图子块/公式图）的选区附带 512px 缩略图，最多 2 张，零路径泄漏。
+            anchor_by_idx = {int(a.get("region_index") or i): a for i, a in enumerate(origin_anchors, start=1)}
+            planner_focus_list: list[dict[str, Any]] = []
+            for crop_item in crop_items_existing:
+                ridx = int(crop_item["region_index"])
+                matched_anchor = anchor_by_idx.get(ridx) or {}
+                sel_text = str(matched_anchor.get("selected_text") or "").strip()
+                if sel_text:
+                    continue
+                planner_focus_list.append(crop_item)
+                if len(planner_focus_list) >= 2:
+                    break
+            if planner_focus_list:
+                planner_payload["region_crop_focus_list"] = planner_focus_list
+        else:
+            # 仅当无划选文本（如无文本层架构图子模块/公式图/示意图）时才给 Planner 看 512px 局部缩略图；
+            # 有文本层的选区 0 额外视觉 Token、KV Cache 零回归。
+            selected_text = str((origin_anchor or {}).get("selected_text") or "").strip()
+            focus_slot = _get_existing_crop_slot(region_crops, "focus") if not selected_text else None
+            if focus_slot is not None:
+                planner_payload["region_crop_focus"] = focus_slot
     t_stage = _LLM_STAGE.set("planner")
     try:
         decision = _invoke_guarded_caller(deps.planner, planner_payload) or {}
@@ -283,24 +423,32 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
     thread_title = _clean_planner_thread_title(decision.get("thread_title")) if not history else ""
 
     if route == "paper_qa":
-        # 若用户已框选图表/公式对象且未附带前端局部裁图、规划器又漏填 need_visual_ids，则确定性补齐重叠度最高的对象。
-        if origin_anchor and not need_visual_ids and not user_images and not has_region_crops:
-            matched_objs = [
-                obj
-                for obj in (origin_anchor.get("matched_objects") or [])
-                if isinstance(obj, dict) and obj.get("object_id")
-            ]
-            if matched_objs:
-                best_obj = max(
-                    matched_objs,
-                    key=lambda item: float(item.get("overlap_ratio") or 0.0),
-                )
-                need_visual_ids = [str(best_obj["object_id"])]
-        # 第 1 轮防抢跑硬过滤：必须在空动作兜底补默认 search_paper 之前剔除 covered_visual_ids，
+        covered_set = set(covered_visual_ids)
+        # 第 1 轮防抢跑硬过滤：先剔除带 crop_focus 选区的 covered_visual_ids，
         # 确保即便 Planner 仅输出同源图 ID、未输出 sub_queries，仍会自然兜底触发文本检索；不同源图表正常放行。
-        if has_region_crops and covered_visual_ids:
-            covered_set = set(covered_visual_ids)
+        if has_region_crops and covered_set:
             need_visual_ids = [oid for oid in need_visual_ids if oid not in covered_set]
+        # 选区级互补补齐（A45 × A42）：
+        # - 多选区模式下，为每个「无 crop_focus」的整图/整表选区确定性补齐重叠度最高的主对象（排除已被局部裁图覆盖的同源对象）；
+        # - 单选区无 crop_focus 时保留原行为（仅在 Planner 漏填 need_visual_ids 时自动补齐）。
+        if not user_images and origin_anchors:
+            if len(origin_anchors) >= 2:
+                existing_need = set(need_visual_ids)
+                for anchor in origin_anchors:
+                    ridx = int(anchor.get("region_index") or 1)
+                    if ridx in covered_indices:
+                        continue
+                    anchor_obj_ids = set(_extract_covered_visual_ids(anchor))
+                    if anchor_obj_ids and anchor_obj_ids.intersection(existing_need):
+                        continue
+                    best_oid = _select_best_object_id(anchor, exclude=covered_set | existing_need)
+                    if best_oid:
+                        need_visual_ids.append(best_oid)
+                        existing_need.add(best_oid)
+            elif not need_visual_ids and not has_region_crops:
+                best_oid = _select_best_object_id(origin_anchors[0])
+                if best_oid:
+                    need_visual_ids = [best_oid]
         if not sub_queries and not need_visual_ids and not need_parent_ids and not calculations:
             sub_queries = [SubQuery(query=resolved_question)]
     else:
@@ -338,12 +486,14 @@ def plan_and_route_node(state: GraphState, deps: AgentDependencies) -> dict[str,
             )
             deps.toolchain.budget = updated_budget
             result["budget"] = updated_budget.to_dict()
-    # 纯 has_region_crops（无 user_images）预算上限收口：最多 2 步、最多 4 次工具调用
-    # （第 1 轮最多 2 搜 + 第 2 轮最多 1 补图 + 1 补搜），complex 模式也不突破该上限。
+    # 纯 has_region_crops（无 user_images）预算上限收口：
+    # - 单选区维持 A42 的 2 步 / 4 次工具调用；
+    # - 多选区（>=2 处选区）放宽至 2 步 / 5 次工具调用，以容纳 2 次检索 + 互补整图核查。
     elif has_region_crops and route == "paper_qa":
         current_budget = deps.toolchain.budget
+        max_tools_cap = 5 if len(origin_anchors) >= 2 else 4
         target_steps = min(current_budget.max_steps, 2)
-        target_tools = min(current_budget.max_tool_calls, 4)
+        target_tools = min(current_budget.max_tool_calls, max_tools_cap)
         if (
             target_steps != current_budget.max_steps
             or target_tools != current_budget.max_tool_calls
@@ -571,10 +721,11 @@ def reflect_and_decide_node(state: GraphState, deps: AgentDependencies) -> dict[
     ]
 
     region_crops = state.get("region_crops") or {}
-    has_region_crops = isinstance(region_crops, dict) and bool(
-        region_crops.get("focus") or region_crops.get("context")
-    )
+    has_region_crops = _has_region_crops(region_crops)
     has_region_context = _has_crop_slot_path(region_crops, "context")
+    crop_items_existing = _get_sorted_crop_items(region_crops, existing_only=True)
+    has_multi_crop_items = isinstance(region_crops, dict) and isinstance(region_crops.get("items"), list) and bool(region_crops.get("items"))
+    origin_anchors = _extract_region_anchors(state)
     covered_visual_ids = _clean_str_list(state.get("covered_visual_ids"))
     has_user_images = bool(state.get("user_images"))
     reflector_payload: dict[str, Any] = {
@@ -601,10 +752,16 @@ def reflect_and_decide_node(state: GraphState, deps: AgentDependencies) -> dict[
         "has_user_images": has_user_images,
         "paper_static_prefix": deps.get_paper_prefix(state),
     }
+    if len(origin_anchors) >= 2:
+        reflector_payload["origin_anchors"] = origin_anchors
     if has_region_crops:
-        focus_slot = _get_existing_crop_slot(region_crops, "focus")
-        if focus_slot is not None:
-            reflector_payload["region_crop_focus"] = focus_slot
+        if has_multi_crop_items:
+            if crop_items_existing:
+                reflector_payload["region_crop_focus_list"] = crop_items_existing[:2]
+        else:
+            focus_slot = _get_existing_crop_slot(region_crops, "focus")
+            if focus_slot is not None:
+                reflector_payload["region_crop_focus"] = focus_slot
 
     t_stage = _LLM_STAGE.set("reflector")
     try:
@@ -704,7 +861,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     question = (state.get("question") or "").strip()
     user_images_input = list(state.get("user_images") or [])
     region_crops_input = dict(state.get("region_crops") or {})
-    has_region_crops = bool(region_crops_input.get("focus") or region_crops_input.get("context"))
+    has_region_crops = _has_region_crops(region_crops_input)
     token_cb = _TOKEN_EMITTER.get()
 
     if route == "clarify":
@@ -907,28 +1064,43 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     cur_turns = int(epoch_state.get("turns") or 0)
     cur_img_count = int(epoch_state.get("image_count") or 0)
 
-    force_image_ids: set[str] = set()
-    if state.get("force_reattach_visuals") and not user_images_input and not has_region_crops:
-        anchor_objs = (state.get("origin_anchor") or {}).get("matched_objects") or []
-        for obj in anchor_objs:
-            if not isinstance(obj, dict) or not obj.get("object_id"):
-                continue
-            oid = str(obj["object_id"])
-            last_meta = image_last_seen.get(oid)
-            # 跨轮近邻窗口去重：仅在近 2 轮内刚发过且中间未穿插任何新图时跳过重贴 Base64，
-            # 改由 reused_citation_ids 引导模型复用前序视觉上下文；否则仍允许重贴以防长上下文衰减。
-            is_recent_and_uninterrupted = (
-                isinstance(last_meta, dict)
-                and oid in prior_seen_img_ids
-                and (cur_turns - int(last_meta.get("turn", -999))) <= 2
-                and (cur_img_count - int(last_meta.get("image_seq", -999))) == 0
-            )
-            if not is_recent_and_uninterrupted:
-                force_image_ids.add(oid)
-
-    region_crop_count = sum(
-        1 for key in ("focus", "context") if isinstance(region_crops_input.get(key), dict)
+    anchors_for_reattach = _extract_region_anchors(state)
+    covered_indices_for_reattach = (
+        _get_covered_region_indices(region_crops_input, anchors_for_reattach)
+        if has_region_crops
+        else set()
     )
+    force_image_ids: set[str] = set()
+    if state.get("force_reattach_visuals") and not user_images_input:
+        for anchor_item in anchors_for_reattach:
+            ridx = int(anchor_item.get("region_index") or 1)
+            if ridx in covered_indices_for_reattach:
+                continue
+            for obj in (anchor_item.get("matched_objects") or []):
+                if not isinstance(obj, dict) or not obj.get("object_id"):
+                    continue
+                oid = str(obj["object_id"])
+                last_meta = image_last_seen.get(oid)
+                # 跨轮近邻窗口去重：仅在近 2 轮内刚发过且中间未穿插任何新图时跳过重贴 Base64，
+                # 改由 reused_citation_ids 引导模型复用前序视觉上下文；否则仍允许重贴以防长上下文衰减。
+                is_recent_and_uninterrupted = (
+                    isinstance(last_meta, dict)
+                    and oid in prior_seen_img_ids
+                    and (cur_turns - int(last_meta.get("turn", -999))) <= 2
+                    and (cur_img_count - int(last_meta.get("image_seq", -999))) == 0
+                )
+                if not is_recent_and_uninterrupted:
+                    force_image_ids.add(oid)
+
+    crop_items_sorted = _get_sorted_crop_items(region_crops_input, existing_only=False)
+    if crop_items_sorted:
+        region_crop_count = len(crop_items_sorted) + (
+            1 if isinstance(region_crops_input.get("context"), dict) else 0
+        )
+    else:
+        region_crop_count = sum(
+            1 for key in ("focus", "context") if isinstance(region_crops_input.get(key), dict)
+        )
     incoming_new_images = (
         sum(
             1
@@ -978,6 +1150,7 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
             resolved_question=state.get("resolved_question") or question,
             history=state.get("history") or [],
             origin_anchor=state.get("origin_anchor"),
+            origin_anchors=anchors_for_reattach if len(anchors_for_reattach) >= 2 else None,
             normalized_context=delta_ctx,
             calculations=calculations,
             paper_static_prefix=paper_prefix,
@@ -1023,16 +1196,39 @@ def synthesize_answer_node(state: GraphState, deps: AgentDependencies) -> dict[s
     user_images = [
         {"label": img.label, "path": img.path} for img in raw_sent_images if img.path
     ]
-    for key, label in (
-        ("focus", "[当前论文选区高清局部裁图（Focus）]"),
-        ("context", "[当前论文选区在整图中的位置参考（Context）]"),
-    ):
-        slot = region_crops_input.get(key)
-        if not isinstance(slot, dict):
-            continue
-        raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
-        if raw_path and Path(raw_path).is_file():
-            user_images.append({"label": label, "path": raw_path})
+    crop_items_existing = _get_sorted_crop_items(region_crops_input, existing_only=True)
+    if crop_items_existing:
+        for item in crop_items_existing:
+            raw_path = str(item.get("abs_path") or item.get("path") or "").strip()
+            ridx = int(item["region_index"])
+            if raw_path and Path(raw_path).is_file():
+                user_images.append(
+                    {
+                        "label": f"[当前论文选区 #{ridx} 高清局部裁图（Focus）]",
+                        "path": raw_path,
+                    }
+                )
+        context_slot = region_crops_input.get("context")
+        if isinstance(context_slot, dict):
+            raw_path = str(context_slot.get("abs_path") or context_slot.get("path") or "").strip()
+            if raw_path and Path(raw_path).is_file():
+                user_images.append(
+                    {
+                        "label": "[当前论文选区在整图中的位置参考（Context）]",
+                        "path": raw_path,
+                    }
+                )
+    else:
+        for key, label in (
+            ("focus", "[当前论文选区高清局部裁图（Focus）]"),
+            ("context", "[当前论文选区在整图中的位置参考（Context）]"),
+        ):
+            slot = region_crops_input.get(key)
+            if not isinstance(slot, dict):
+                continue
+            raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+            if raw_path and Path(raw_path).is_file():
+                user_images.append({"label": label, "path": raw_path})
     for idx, img in enumerate(user_images_input, start=1):
         raw_path = str(img.get("abs_path") or img.get("path") or "").strip() if isinstance(img, dict) else ""
         if raw_path and Path(raw_path).is_file():
@@ -1255,6 +1451,7 @@ def run_paper_agent(
     answerer: AnswerCaller,
     store: AgentStore | None = None,
     origin_anchor: SelectionAnchor | dict[str, Any] | None = None,
+    origin_anchors: list[dict[str, Any]] | None = None,
     history: list[dict[str, Any]] | None = None,
     budget: RunBudget | None = None,
     run_id: str | None = None,
@@ -1297,7 +1494,7 @@ def run_paper_agent(
         if isinstance(item, dict) and str(item.get("path") or "").strip()
     ]
     raw_region_crops = dict(region_crops or {})
-    stored_region_crops: dict[str, dict[str, str]] = {}
+    stored_region_crops: dict[str, Any] = {}
     for key in ("focus", "context"):
         slot = raw_region_crops.get(key)
         if isinstance(slot, dict) and str(slot.get("path") or "").strip():
@@ -1305,6 +1502,27 @@ def run_paper_agent(
                 "path": str(slot.get("path") or ""),
                 "name": str(slot.get("name") or ""),
             }
+    raw_crop_items = raw_region_crops.get("items")
+    if isinstance(raw_crop_items, list) and raw_crop_items:
+        stored_items: list[dict[str, Any]] = []
+        for idx, entry in enumerate(raw_crop_items, start=1):
+            if not isinstance(entry, dict) or not str(entry.get("path") or "").strip():
+                continue
+            raw_ridx = entry.get("region_index")
+            ridx = (
+                raw_ridx
+                if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                else idx
+            )
+            stored_items.append(
+                {
+                    "region_index": ridx,
+                    "path": str(entry.get("path") or ""),
+                    "name": str(entry.get("name") or ""),
+                }
+            )
+        if stored_items:
+            stored_region_crops["items"] = stored_items
     cleaned_question = (question or "").strip()
     if not cleaned_question and (raw_user_images or stored_region_crops):
         cleaned_question = _DEFAULT_VISUAL_QUESTION
@@ -1316,6 +1534,23 @@ def run_paper_agent(
         if isinstance(origin_anchor, SelectionAnchor)
         else (dict(origin_anchor) if isinstance(origin_anchor, dict) else None)
     )
+    normalized_origin_anchors: list[dict[str, Any]] = []
+    if isinstance(origin_anchors, list) and origin_anchors:
+        for idx, item in enumerate(origin_anchors, start=1):
+            if not isinstance(item, dict):
+                continue
+            copy_item = dict(item)
+            raw_ridx = copy_item.get("region_index")
+            copy_item["region_index"] = (
+                raw_ridx
+                if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                else idx
+            )
+            normalized_origin_anchors.append(copy_item)
+        if anchor_dict is None and normalized_origin_anchors:
+            anchor_dict = dict(normalized_origin_anchors[0])
+    elif anchor_dict is not None:
+        normalized_origin_anchors = [dict(anchor_dict)]
     effective_budget = budget if budget is not None else toolchain.budget
 
     prior_history = list(history) if history is not None else (
@@ -1355,6 +1590,7 @@ def run_paper_agent(
         "question": cleaned_question,
         "resolved_question": cleaned_question,
         "origin_anchor": anchor_dict,
+        "origin_anchors": normalized_origin_anchors,
         "history": prior_history,
         "route": "paper_qa",
         "complexity": "complex",

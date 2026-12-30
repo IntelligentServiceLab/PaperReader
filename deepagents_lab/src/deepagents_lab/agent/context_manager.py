@@ -784,6 +784,7 @@ def _build_paper_qa_messages(
     resolved_question: str,
     history: list[dict[str, Any]],
     origin_anchor: dict[str, Any] | None,
+    origin_anchors: list[dict[str, Any]] | None = None,
     normalized_context: AnswerContext,
     calculations: list[CalculationRecord],
     paper_static_prefix: str = "",
@@ -866,7 +867,36 @@ def _build_paper_qa_messages(
             ]
             text_sections.append("=== 近期对话上下文 ===\n" + "\n".join(hist_lines))
 
-    if origin_anchor:
+    if origin_anchors and len(origin_anchors) >= 2:
+        multi_lines: list[str] = []
+        for idx, anchor_item in enumerate(origin_anchors, start=1):
+            if not isinstance(anchor_item, dict):
+                continue
+            raw_ridx = anchor_item.get("region_index")
+            ridx = (
+                raw_ridx
+                if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                else idx
+            )
+            parts: list[str] = []
+            region = anchor_item.get("region") or {}
+            if region.get("pdf_page"):
+                parts.append(f"位置：PDF 第 {region['pdf_page']} 页，bbox={region.get('bbox')}")
+            if anchor_item.get("selected_text"):
+                parts.append(f"划选原文：{anchor_item['selected_text']}")
+            matched_objs = anchor_item.get("matched_objects") or []
+            if matched_objs:
+                obj_desc = ", ".join(
+                    f"{obj.get('object_id')}({obj.get('kind')})" for obj in matched_objs
+                )
+                parts.append(f"命中对象：{obj_desc}")
+            if parts:
+                multi_lines.append(f"[选区 #{ridx}] " + "；".join(parts))
+        if multi_lines:
+            text_sections.append(
+                f"=== 用户文档多选区线索（共 {len(multi_lines)} 处）===\n" + "\n".join(multi_lines)
+            )
+    elif origin_anchor:
         anchor_lines: list[str] = []
         region = origin_anchor.get("region") or {}
         if region.get("pdf_page"):
@@ -974,29 +1004,73 @@ def _build_paper_qa_messages(
         text_sections.append("=== 确定性计算器复算结果 ===\n" + "\n".join(calc_lines))
 
     valid_region_crops: list[tuple[str, Path]] = []
+    has_multi_crop_items = False
     if isinstance(region_crops, dict):
-        crop_labels = (
-            ("focus", "[当前论文选区高清局部裁图（Focus）]"),
-            ("context", "[当前论文选区在整图中的位置参考（Context）]"),
-        )
-        for key, label in crop_labels:
-            slot = region_crops.get(key)
-            if not isinstance(slot, dict):
-                continue
-            raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
-            if not raw_path:
-                continue
-            candidate = Path(raw_path)
-            if candidate.is_file():
-                valid_region_crops.append((label, candidate))
+        raw_items = region_crops.get("items")
+        if isinstance(raw_items, list) and raw_items:
+            has_multi_crop_items = True
+            sorted_items: list[tuple[int, dict[str, Any]]] = []
+            for idx, entry in enumerate(raw_items, start=1):
+                if not isinstance(entry, dict):
+                    continue
+                raw_ridx = entry.get("region_index")
+                ridx = (
+                    raw_ridx
+                    if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                    else idx
+                )
+                sorted_items.append((ridx, entry))
+            sorted_items.sort(key=lambda pair: pair[0])
+            for ridx, slot in sorted_items:
+                raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+                if not raw_path:
+                    continue
+                candidate = Path(raw_path)
+                if candidate.is_file():
+                    valid_region_crops.append(
+                        (f"[当前论文选区 #{ridx} 高清局部裁图（Focus）]", candidate)
+                    )
+            # 若存在可选 context 仍允许附带，绝不再重复读取 focus 以免双发。
+            context_slot = region_crops.get("context")
+            if isinstance(context_slot, dict):
+                raw_path = str(context_slot.get("abs_path") or context_slot.get("path") or "").strip()
+                if raw_path:
+                    candidate = Path(raw_path)
+                    if candidate.is_file():
+                        valid_region_crops.append(
+                            ("[当前论文选区在整图中的位置参考（Context）]", candidate)
+                        )
+        else:
+            crop_labels = (
+                ("focus", "[当前论文选区高清局部裁图（Focus）]"),
+                ("context", "[当前论文选区在整图中的位置参考（Context）]"),
+            )
+            for key, label in crop_labels:
+                slot = region_crops.get(key)
+                if not isinstance(slot, dict):
+                    continue
+                raw_path = str(slot.get("abs_path") or slot.get("path") or "").strip()
+                if not raw_path:
+                    continue
+                candidate = Path(raw_path)
+                if candidate.is_file():
+                    valid_region_crops.append((label, candidate))
 
     if valid_region_crops:
-        text_sections.append(
-            "=== 当前论文选区高清裁图 ===\n"
-            "用户本轮已直接在 PDF 中框选目标区域并附带高清局部裁图（见下方 [当前论文选区高清局部裁图（Focus）]）。"
-            "请优先紧扣裁图中的局部模块、文字、连线、公式或数值作答，并结合检索到的论文证据标注对应引用编号 [E*]/[R*]；"
-            "注意区分该选区裁图与用户额外上传的外部截图。"
-        )
+        if has_multi_crop_items:
+            text_sections.append(
+                "=== 当前论文多选区高清裁图 ===\n"
+                "用户本轮同时选中了多处论文区域并附带编号对应的局部高清裁图（见下方 [当前论文选区 #N 高清局部裁图（Focus）]）。"
+                "请严格按选区编号 #1、#2… 对照裁图内容与已核查官方整图/正文证据作答，标注对应引用编号 [E*]/[R*]；"
+                "注意区分选区裁图与用户额外上传的外部截图。"
+            )
+        else:
+            text_sections.append(
+                "=== 当前论文选区高清裁图 ===\n"
+                "用户本轮已直接在 PDF 中框选目标区域并附带高清局部裁图（见下方 [当前论文选区高清局部裁图（Focus）]）。"
+                "请优先紧扣裁图中的局部模块、文字、连线、公式或数值作答，并结合检索到的论文证据标注对应引用编号 [E*]/[R*]；"
+                "注意区分该选区裁图与用户额外上传的外部截图。"
+            )
 
     valid_user_images: list[tuple[str, Path]] = []
     for idx, item in enumerate(user_images or [], start=1):

@@ -70,7 +70,7 @@ interface WorkbenchCenterPaneProps {
   activeNoteTagId: number | null;
   activeThreadId: string | null;
   pinPlacementTarget: PinPlacementTarget | null;
-  pendingRegion: PendingRegion | null;
+  pendingRegions: PendingRegion[];
   activeHighlights: CitationHighlight[];
   activeCitationId: string | null;
   highlightVersion: number;
@@ -200,7 +200,7 @@ export function WorkbenchCenterPane({
   activeNoteTagId,
   activeThreadId,
   pinPlacementTarget,
-  pendingRegion,
+  pendingRegions,
   activeHighlights,
   activeCitationId,
   highlightVersion,
@@ -505,7 +505,7 @@ export function WorkbenchCenterPane({
             activeNoteTagId={activeNoteTagId}
             activeThreadId={activeThreadId}
             pinPlacementTarget={pinPlacementTarget}
-            pendingRegion={pendingRegion}
+            pendingRegions={pendingRegions}
             activeHighlights={activeHighlights}
             activeCitationId={activeCitationId}
             highlightVersion={highlightVersion}

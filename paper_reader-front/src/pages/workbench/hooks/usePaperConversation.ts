@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -25,10 +26,12 @@ import type {
   AskStreamRequest,
   BBox,
   ChatMessage,
+  ChatMessageRegionMeta,
   ChatRetryContext,
   ContextStatus,
   PdfHighlightItem,
   PendingRegion,
+  RegionCropsMap,
   RunMeta,
   ThreadItem,
 } from '../../../types/workbench';
@@ -38,6 +41,32 @@ import {
   type PendingChatImage,
 } from '../../../utils/imageUpload';
 import { writeLastThreadForPaper } from '../storage';
+
+export const MAX_PENDING_REGIONS = 4;
+export const MAX_PENDING_REGION_CROPS = 3;
+const DEFAULT_REGION_QUESTION = '请结合选中的内容进行详细解析。';
+
+/** 计算两个归一化选区矩形的 IoU（用于多选区自动去重）。 */
+function computeBBoxIoU(a: BBox, b: BBox): number {
+  const ix0 = Math.max(a[0], b[0]);
+  const iy0 = Math.max(a[1], b[1]);
+  const ix1 = Math.min(a[2], b[2]);
+  const iy1 = Math.min(a[3], b[3]);
+  const iw = Math.max(0, ix1 - ix0);
+  const ih = Math.max(0, iy1 - iy0);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const union = areaA + areaB - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+let pendingRegionSeq = 0;
+function nextPendingRegionId(): string {
+  pendingRegionSeq += 1;
+  return `pr-${Date.now().toString(36)}-${pendingRegionSeq}`;
+}
 
 interface UsePaperConversationOptions {
   activePaperId: string | null;
@@ -53,13 +82,13 @@ interface UsePaperConversationOptions {
   setActiveAnnotationId: Dispatch<SetStateAction<string | null>>;
   activeThreadId: string | null;
   setActiveThreadId: Dispatch<SetStateAction<string | null>>;
-  pendingRegion: PendingRegion | null;
-  setPendingRegion: Dispatch<SetStateAction<PendingRegion | null>>;
+  pendingRegions: PendingRegion[];
+  setPendingRegions: Dispatch<SetStateAction<PendingRegion[]>>;
   clearCitationHighlight: () => void;
   pdfRef: RefObject<PdfWorkspaceHandle | null>;
 }
 
-/** 右侧 AI 问答会话：消息流式问答、选区提问/划词翻译、会话与标签切换、上下文压缩。 */
+/** 右侧 AI 问答会话：消息流式问答、多选区联合提问/划词翻译、会话与标签切换、上下文压缩。 */
 export function usePaperConversation({
   activePaperId,
   isIngesting,
@@ -74,8 +103,8 @@ export function usePaperConversation({
   setActiveAnnotationId,
   activeThreadId,
   setActiveThreadId,
-  pendingRegion,
-  setPendingRegion,
+  pendingRegions,
+  setPendingRegions,
   clearCitationHighlight,
   pdfRef,
 }: UsePaperConversationOptions) {
@@ -86,10 +115,39 @@ export function usePaperConversation({
   const [compacting, setCompacting] = useState(false);
   const [chatFocusTrigger, setChatFocusTrigger] = useState(0);
   const [prefillInput, setPrefillInput] = useState<{ text: string; token: number } | null>(null);
+  const [regionNotice, setRegionNotice] = useState<string | null>(null);
   const prefillSeqRef = useRef(0);
+  const regionNoticeTimerRef = useRef<number | null>(null);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
+
+  const clearRegionNotice = useCallback(() => {
+    if (regionNoticeTimerRef.current !== null) {
+      window.clearTimeout(regionNoticeTimerRef.current);
+      regionNoticeTimerRef.current = null;
+    }
+    setRegionNotice(null);
+  }, []);
+
+  const showRegionNotice = useCallback((text: string) => {
+    setRegionNotice(text);
+    if (regionNoticeTimerRef.current !== null) {
+      window.clearTimeout(regionNoticeTimerRef.current);
+    }
+    regionNoticeTimerRef.current = window.setTimeout(() => {
+      regionNoticeTimerRef.current = null;
+      setRegionNotice(null);
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (regionNoticeTimerRef.current !== null) {
+        window.clearTimeout(regionNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const abortChatStream = useCallback(() => {
     streamAbortRef.current?.abort();
@@ -101,7 +159,8 @@ export function usePaperConversation({
     setMessages([]);
     setLatestRun(null);
     setContextStatus(null);
-  }, []);
+    clearRegionNotice();
+  }, [clearRegionNotice]);
 
   const focusChatInput = useCallback(() => {
     setChatFocusTrigger((v) => v + 1);
@@ -118,7 +177,8 @@ export function usePaperConversation({
       if (activePaperId) {
         writeLastThreadForPaper(activePaperId, data.thread_id);
       }
-      setPendingRegion(null);
+      setPendingRegions([]);
+      clearRegionNotice();
       setMessages(data.messages ?? []);
       setLatestRun(data.latest_run ?? null);
       setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
@@ -150,7 +210,8 @@ export function usePaperConversation({
         if (targetPaperId) {
           writeLastThreadForPaper(targetPaperId, threadId);
         }
-        setPendingRegion(null);
+        setPendingRegions([]);
+        clearRegionNotice();
         setMessages(data.messages ?? []);
         setLatestRun(data.latest_run ?? null);
         setContextStatus(data.context_status ?? data.latest_run?.context_status ?? null);
@@ -168,7 +229,8 @@ export function usePaperConversation({
       updateRightCollapsed,
       setActiveAnnotationId,
       setActiveThreadId,
-      setPendingRegion,
+      setPendingRegions,
+      clearRegionNotice,
       clearCitationHighlight,
     ]
   );
@@ -180,7 +242,8 @@ export function usePaperConversation({
     }
     setActiveAnnotationId(null);
     setActiveThreadId(null);
-    setPendingRegion(null);
+    setPendingRegions([]);
+    clearRegionNotice();
     setMessages([]);
     setLatestRun(null);
     setContextStatus(null);
@@ -230,7 +293,8 @@ export function usePaperConversation({
         }
         setActiveAnnotationId(null);
         setActiveThreadId(null);
-        setPendingRegion(null);
+        setPendingRegions([]);
+        clearRegionNotice();
         setMessages([]);
         setLatestRun(null);
         setContextStatus(null);
@@ -277,6 +341,43 @@ export function usePaperConversation({
     }
   };
 
+  /** 将新选区自动追加到待发选区栏（同区域 IoU>=0.85 去重、最多 4 选区 / 3 裁图）。 */
+  const appendPendingRegion = (region: PendingRegion) => {
+    const normalized: PendingRegion = {
+      ...region,
+      id: region.id || nextPendingRegionId(),
+    };
+    const nextText = (normalized.selected_text ?? '').trim();
+    let noticeToShow: string | null = null;
+
+    setPendingRegions((prev) => {
+      const dupIdx = prev.findIndex((existing) => {
+        if (existing.pdf_page !== normalized.pdf_page) return false;
+        const existText = (existing.selected_text ?? '').trim();
+        if (existText !== nextText) return false;
+        return computeBBoxIoU(existing.bbox, normalized.bbox) >= 0.85;
+      });
+      if (dupIdx >= 0) {
+        noticeToShow = `该选区已在待提问列表中（#${dupIdx + 1}）`;
+        return prev;
+      }
+      if (prev.length >= MAX_PENDING_REGIONS) {
+        noticeToShow = `单次提问最多同时附加 ${MAX_PENDING_REGIONS} 个选区，请先发送或移除后再选`;
+        return prev;
+      }
+      const existingCropCount = prev.filter((item) => Boolean(item.crop_focus)).length;
+      if (normalized.crop_focus && existingCropCount >= MAX_PENDING_REGION_CROPS) {
+        noticeToShow = `单次最多附带 ${MAX_PENDING_REGION_CROPS} 张选区裁图，新增选区将按坐标与原文参与分析`;
+        return [...prev, { ...normalized, crop_focus: undefined }];
+      }
+      return [...prev, normalized];
+    });
+
+    if (noticeToShow) {
+      showRegionNotice(noticeToShow);
+    }
+  };
+
   const handleRegionSelected = (region: PendingRegion) => {
     if (busy) {
       setBannerError('当前正在生成回答，请等待本轮结束或点击停止后再框选追问。');
@@ -286,7 +387,7 @@ export function usePaperConversation({
       return;
     }
     updateRightCollapsed(false);
-    setPendingRegion(region);
+    appendPendingRegion(region);
     // 已有会话（自由会话或文档标签）时仅挂载临时选区并保留上下文，不清空会话 ID。
     if (!activeThreadId && !activeAnnotationId) {
       setActiveAnnotationId(null);
@@ -296,12 +397,24 @@ export function usePaperConversation({
     setChatFocusTrigger((v) => v + 1);
   };
 
-  /** 门禁 4：仅移除当前选区附带的局部裁图，保留 region 纯坐标与文本追问。 */
-  const handleClearPendingRegionCrop = () => {
-    setPendingRegion((prev) => {
-      if (!prev || !prev.crop_focus) return prev;
-      return { ...prev, crop_focus: undefined };
-    });
+  /** 移除指定下标的待发选区。 */
+  const handleRemovePendingRegion = (index: number) => {
+    setPendingRegions((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  /** 门禁 4：仅移除指定选区附带的局部裁图，保留纯坐标与文本。 */
+  const handleClearPendingRegionCrop = (index: number) => {
+    setPendingRegions((prev) =>
+      prev.map((item, idx) =>
+        idx === index && item.crop_focus ? { ...item, crop_focus: undefined } : item
+      )
+    );
+  };
+
+  /** 一键清空全部待发选区。 */
+  const handleClearAllPendingRegions = () => {
+    setPendingRegions([]);
+    clearRegionNotice();
   };
 
   /** 将当前挂载的临时选区转为全新的独立 PDF 选区标签会话。 */
@@ -327,7 +440,7 @@ export function usePaperConversation({
 
   const sendQuestionInternal = async (
     question: string,
-    overrideRegion?: PendingRegion | null,
+    overrideRegions?: PendingRegion[] | null,
     attachedImages?: PendingChatImage[]
   ) => {
     if (
@@ -341,64 +454,73 @@ export function usePaperConversation({
       return;
     }
 
+    const effectiveRegions =
+      overrideRegions !== undefined ? (overrideRegions ?? []) : pendingRegions;
     const hasImages = Boolean(attachedImages && attachedImages.length > 0);
+    const hasAnyRegionCrop = effectiveRegions.some((item) => Boolean(item.crop_focus));
     const effectiveQuestion =
-      question.trim() || (hasImages ? DEFAULT_VISUAL_QUESTION : '');
+      question.trim() ||
+      (hasImages || hasAnyRegionCrop
+        ? DEFAULT_VISUAL_QUESTION
+        : effectiveRegions.length > 0
+          ? DEFAULT_REGION_QUESTION
+          : '');
     if (!effectiveQuestion) {
       return;
     }
-
-    const effectiveRegion = overrideRegion !== undefined ? overrideRegion : pendingRegion;
-    const focusCrop =
-      !overrideRegion && effectiveRegion?.crop_focus ? effectiveRegion.crop_focus : null;
 
     const payload: AskStreamRequest = {
       question: effectiveQuestion,
       // Wave 1 统一会话模式：不再因携带选区而自动在 PDF 上钉永久黄色标签框。
       pin_annotation: false,
     };
+    if (activeThreadId) {
+      payload.thread_id = activeThreadId;
+    } else if (activeAnnotationId) {
+      payload.annotation_id = activeAnnotationId;
+    }
     if (hasImages && attachedImages) {
       payload.images = attachedImages.map((img) => ({
         data_url: img.dataUrl,
         name: img.name,
       }));
     }
-    if (focusCrop) {
-      payload.region_crops = {
-        focus: {
-          data_url: focusCrop.dataUrl,
-          name: focusCrop.name,
-        },
-      };
-    }
-    if (overrideRegion) {
-      if (activeThreadId) {
-        payload.thread_id = activeThreadId;
-      } else if (activeAnnotationId) {
-        payload.annotation_id = activeAnnotationId;
+
+    const isMultiRegion = effectiveRegions.length >= 2;
+    const singleRegion = effectiveRegions.length === 1 ? effectiveRegions[0] : null;
+    if (isMultiRegion) {
+      payload.regions = effectiveRegions.map((item) => ({
+        pdf_page: item.pdf_page,
+        bbox: item.bbox,
+        selected_text: item.selected_text ?? '',
+        ...(item.crop_focus
+          ? {
+              crop_focus: {
+                data_url: item.crop_focus.dataUrl,
+                name: item.crop_focus.name,
+              },
+            }
+          : {}),
+      }));
+    } else if (singleRegion) {
+      payload.region = { pdf_page: singleRegion.pdf_page, bbox: singleRegion.bbox };
+      if (singleRegion.selected_text) {
+        payload.selected_text = singleRegion.selected_text;
       }
-      payload.region = { pdf_page: overrideRegion.pdf_page, bbox: overrideRegion.bbox };
-      if (overrideRegion.selected_text) {
-        payload.selected_text = overrideRegion.selected_text;
-      }
-    } else {
-      // 续聊与临时选区可同时携带，由后端仅在本轮临时覆盖锚点而不改动原标签。
-      if (activeThreadId) {
-        payload.thread_id = activeThreadId;
-      } else if (activeAnnotationId) {
-        payload.annotation_id = activeAnnotationId;
-      }
-      if (effectiveRegion) {
-        payload.region = { pdf_page: effectiveRegion.pdf_page, bbox: effectiveRegion.bbox };
-        if (effectiveRegion.selected_text) {
-          payload.selected_text = effectiveRegion.selected_text;
-        }
+      if (singleRegion.crop_focus) {
+        payload.region_crops = {
+          focus: {
+            data_url: singleRegion.crop_focus.dataUrl,
+            name: singleRegion.crop_focus.name,
+          },
+        };
       }
     }
 
     const retryContext: ChatRetryContext = {
       question: effectiveQuestion,
-      region: effectiveRegion ?? null,
+      region: effectiveRegions[0] ?? null,
+      regions: effectiveRegions.length > 0 ? effectiveRegions : undefined,
       images:
         hasImages && attachedImages
           ? attachedImages.map((img) => ({
@@ -410,29 +532,47 @@ export function usePaperConversation({
           : undefined,
     };
 
-    const userRegionMeta = effectiveRegion
-      ? {
-          pdf_page: effectiveRegion.pdf_page,
-          bbox: effectiveRegion.bbox,
-          ...(effectiveRegion.selected_text
-            ? { selected_text: effectiveRegion.selected_text }
-            : {}),
-        }
-      : null;
+    const userRegionsMeta: ChatMessageRegionMeta[] = effectiveRegions.map((item, idx) => ({
+      pdf_page: item.pdf_page,
+      bbox: item.bbox,
+      region_index: idx + 1,
+      ...(item.selected_text ? { selected_text: item.selected_text } : {}),
+    }));
+    const firstMeta = userRegionsMeta[0] ?? null;
+
+    let optimisticRegionCrops: RegionCropsMap | undefined;
+    if (isMultiRegion) {
+      const previewItems = effectiveRegions
+        .map((item, idx) =>
+          item.crop_focus
+            ? {
+                region_index: idx + 1,
+                name: item.crop_focus.name,
+                previewUrl: item.crop_focus.dataUrl,
+              }
+            : null
+        )
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      if (previewItems.length > 0) {
+        optimisticRegionCrops = { items: previewItems };
+      }
+    } else if (singleRegion?.crop_focus) {
+      optimisticRegionCrops = {
+        focus: {
+          name: singleRegion.crop_focus.name,
+          previewUrl: singleRegion.crop_focus.dataUrl,
+        },
+      };
+    }
 
     const userMsg: ChatMessage = {
       role: 'user',
       content: effectiveQuestion,
-      region_meta: userRegionMeta,
-      region_badge: userRegionMeta ?? undefined,
-      region_crops: focusCrop
-        ? {
-            focus: {
-              name: focusCrop.name,
-              previewUrl: focusCrop.dataUrl,
-            },
-          }
-        : undefined,
+      region_meta: firstMeta,
+      regions_meta: userRegionsMeta.length > 0 ? userRegionsMeta : undefined,
+      region_badge: firstMeta ?? undefined,
+      region_badges: userRegionsMeta.length > 0 ? userRegionsMeta : undefined,
+      region_crops: optimisticRegionCrops,
       user_images:
         hasImages && attachedImages
           ? attachedImages.map((img) => ({
@@ -519,7 +659,8 @@ export function usePaperConversation({
       if (finalResult.annotation_id) {
         setActiveAnnotationId(finalResult.annotation_id);
       }
-      setPendingRegion(null);
+      setPendingRegions([]);
+      clearRegionNotice();
       setLatestRun(finalResult);
       if (finalResult.context_status) {
         setContextStatus(finalResult.context_status);
@@ -533,11 +674,12 @@ export function usePaperConversation({
           const prevUser = next[lastIdx - 1];
           const hasPersistedUserImgs =
             Boolean(finalResult.user_images && finalResult.user_images.length > 0);
-          const hasPersistedCrops =
-            Boolean(
-              finalResult.region_crops &&
-                (finalResult.region_crops.focus || finalResult.region_crops.context)
-            );
+          const hasPersistedCrops = Boolean(
+            finalResult.region_crops &&
+              (finalResult.region_crops.focus ||
+                finalResult.region_crops.context ||
+                (finalResult.region_crops.items && finalResult.region_crops.items.length > 0))
+          );
           if (hasPersistedUserImgs || hasPersistedCrops) {
             next[lastIdx - 1] = {
               ...prevUser,
@@ -634,7 +776,13 @@ export function usePaperConversation({
           sizeBytes: img.sizeBytes,
         }))
       : undefined;
-    void sendQuestionInternal(ctx.question, ctx.region ?? null, retryImages);
+    const retryRegions: PendingRegion[] | null =
+      ctx.regions && ctx.regions.length > 0
+        ? ctx.regions
+        : ctx.region
+          ? [ctx.region]
+          : null;
+    void sendQuestionInternal(ctx.question, retryRegions, retryImages);
   };
 
   /** 将临时翻译窗口转入右侧追问：默认复用当前对话，可选新建对话（调用方保留翻译窗口不关）。 */
@@ -661,7 +809,11 @@ export function usePaperConversation({
       setContextStatus(null);
     }
     updateRightCollapsed(false);
-    setPendingRegion(region);
+    if (openInNewThread) {
+      setPendingRegions([{ ...region, id: region.id || nextPendingRegionId() }]);
+    } else {
+      appendPendingRegion(region);
+    }
     clearCitationHighlight();
     const cleanedTranslation = translatedText.trim();
     const snippet =
@@ -748,6 +900,8 @@ export function usePaperConversation({
     compacting,
     chatFocusTrigger,
     prefillInput,
+    regionNotice,
+    clearRegionNotice,
     focusChatInput,
     abortChatStream,
     resetConversation,
@@ -761,7 +915,9 @@ export function usePaperConversation({
     handleJumpToRegion,
     handleCompactThread,
     handleRegionSelected,
+    handleRemovePendingRegion,
     handleClearPendingRegionCrop,
+    handleClearAllPendingRegions,
     handleConvertRegionToNewAnnotation,
     handleAskHighlight,
     sendQuestionInternal,

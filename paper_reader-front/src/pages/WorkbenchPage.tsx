@@ -152,8 +152,8 @@ export function WorkbenchPage() {
     setActiveAnnotationId: notes.setActiveAnnotationId,
     activeThreadId: notes.activeThreadId,
     setActiveThreadId: notes.setActiveThreadId,
-    pendingRegion: notes.pendingRegion,
-    setPendingRegion: notes.setPendingRegion,
+    pendingRegions: notes.pendingRegions,
+    setPendingRegions: notes.setPendingRegions,
     clearCitationHighlight: notes.clearCitationHighlight,
     pdfRef,
   });
@@ -772,7 +772,7 @@ export function WorkbenchPage() {
           activeNoteTagId={notes.activeNoteTagId}
           activeThreadId={notes.activeThreadId}
           pinPlacementTarget={pinPlacementTarget}
-          pendingRegion={notes.pendingRegion}
+          pendingRegions={notes.pendingRegions}
           activeHighlights={notes.activeHighlights}
           activeCitationId={notes.activeCitationId}
           highlightVersion={notes.highlightVersion}
@@ -908,7 +908,9 @@ export function WorkbenchPage() {
               activeThreadId={notes.activeThreadId}
               activeThreadTitle={activeThreadObj?.title}
               activeThreadPinPage={activeThreadObj?.pin_page ?? null}
-              pendingRegion={notes.pendingRegion}
+              pendingRegions={notes.pendingRegions}
+              regionNotice={conversation.regionNotice}
+              onClearRegionNotice={conversation.clearRegionNotice}
               messages={conversation.messages}
               latestRun={conversation.latestRun}
               contextStatus={conversation.contextStatus}
@@ -929,8 +931,9 @@ export function WorkbenchPage() {
                   ? () => void handleUnpinThread(activeThreadObj.thread_id)
                   : undefined
               }
-              onClearPendingRegion={() => notes.setPendingRegion(null)}
+              onRemovePendingRegion={conversation.handleRemovePendingRegion}
               onClearPendingRegionCrop={conversation.handleClearPendingRegionCrop}
+              onClearAllPendingRegions={conversation.handleClearAllPendingRegions}
               onSendQuestion={(q, images) =>
                 void conversation.sendQuestionInternal(q, undefined, images)
               }

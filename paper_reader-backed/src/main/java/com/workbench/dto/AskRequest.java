@@ -9,6 +9,7 @@ import javax.validation.Valid;
 import javax.validation.constraints.Max;
 import javax.validation.constraints.Min;
 import javax.validation.constraints.NotBlank;
+import javax.validation.constraints.NotNull;
 import javax.validation.constraints.Size;
 import java.util.List;
 
@@ -44,7 +45,32 @@ public class AskRequest {
         private UserImageDto context;
     }
 
-    /** 提问文本；当附带 images 或 region_crops 时允许为空。 */
+    /** 单个多选区联合提问附件 DTO（A45：支持最多 4 个选区、其中最多 3 张局部裁图）。 */
+    @Data
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class RegionAttachmentDto {
+
+        @NotNull(message = "选区页码不能为空")
+        @Min(value = 1, message = "选区页码必须从 1 开始")
+        @JsonProperty("pdf_page")
+        @JsonAlias("pdfPage")
+        private Integer pdfPage;
+
+        @NotNull(message = "选区坐标不能为空")
+        @Size(min = 4, max = 4, message = "选区坐标必须包含 4 个数值")
+        private List<Double> bbox;
+
+        @JsonProperty("selected_text")
+        @JsonAlias("selectedText")
+        private String selectedText = "";
+
+        @Valid
+        @JsonProperty("crop_focus")
+        @JsonAlias("cropFocus")
+        private UserImageDto cropFocus;
+    }
+
+    /** 提问文本；当附带 images、region_crops 或 regions 时允许为空。 */
     private String question;
 
     @Valid
@@ -53,6 +79,11 @@ public class AskRequest {
 
     @Valid
     private RegionPayloadDto region;
+
+    /** 多选区联合提问数组（与旧单数 region 并存保持 100% 向后兼容）。 */
+    @Valid
+    @Size(max = 4, message = "单次提问最多同时附加 4 个选区")
+    private List<RegionAttachmentDto> regions;
 
     @Valid
     @JsonProperty("region_crops")

@@ -254,18 +254,12 @@ def _row_to_thread(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _parse_region_meta(raw: Any) -> dict[str, Any] | None:
-    """安全解析消息中持久化的选区元数据；缺失或非法时返回 None。"""
-    if not raw:
+def _parse_single_region_meta(item: Any) -> dict[str, Any] | None:
+    """校验并规范化单条选区元数据字典；非法时返回 None。"""
+    if not isinstance(item, dict) or not item:
         return None
-    try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(parsed, dict) or not parsed:
-        return None
-    pdf_page = parsed.get("pdf_page")
-    bbox = parsed.get("bbox")
+    pdf_page = item.get("pdf_page")
+    bbox = item.get("bbox")
     if (
         isinstance(pdf_page, bool)
         or not isinstance(pdf_page, (int, float))
@@ -284,10 +278,40 @@ def _parse_region_meta(raw: Any) -> dict[str, Any] | None:
         "pdf_page": int(pdf_page),
         "bbox": bbox_list,
     }
-    selected_text = parsed.get("selected_text")
+    raw_idx = item.get("region_index")
+    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 1:
+        result["region_index"] = raw_idx
+    selected_text = item.get("selected_text")
     if isinstance(selected_text, str) and selected_text.strip():
         result["selected_text"] = selected_text.strip()[:500]
     return result
+
+
+def _parse_region_meta_list(raw: Any) -> list[dict[str, Any]]:
+    """零 DDL 兼容解析 `messages.region_json` 的单对象与多选区数组两种历史格式。"""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        return []
+    if isinstance(parsed, dict):
+        single = _parse_single_region_meta(parsed)
+        return [single] if single is not None else []
+    if isinstance(parsed, list):
+        items: list[dict[str, Any]] = []
+        for entry in parsed:
+            single = _parse_single_region_meta(entry)
+            if single is not None:
+                items.append(single)
+        return items
+    return []
+
+
+def _parse_region_meta(raw: Any) -> dict[str, Any] | None:
+    """安全解析消息中持久化的选区元数据（返回首项，保持单选区向后兼容）。"""
+    items = _parse_region_meta_list(raw)
+    return items[0] if items else None
 
 
 def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
@@ -324,7 +348,8 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         if "region_json" in keys and row["region_json"]
         else "{}"
     )
-    region_meta = _parse_region_meta(raw_region_meta)
+    regions_meta = _parse_region_meta_list(raw_region_meta)
+    region_meta = regions_meta[0] if regions_meta else None
     return {
         "message_id": row["message_id"],
         "thread_id": row["thread_id"],
@@ -335,6 +360,7 @@ def _row_to_message(row: sqlite3.Row) -> dict[str, Any]:
         "user_images": user_images,
         "region_crops": region_crops,
         "region_meta": region_meta,
+        "regions_meta": regions_meta,
         "created_at": row["created_at"],
     }
 
@@ -830,7 +856,7 @@ class AgentStore:
         citation_targets: dict[str, Any] | None = None,
         user_images: list[dict[str, Any]] | None = None,
         region_crops: dict[str, Any] | None = None,
-        region_meta: dict[str, Any] | None = None,
+        region_meta: dict[str, Any] | list[dict[str, Any]] | None = None,
         message_id: str | None = None,
     ) -> dict[str, Any]:
         """向指定会话追加一条用户或助手消息，并同步更新会话的 updated_at。
@@ -863,7 +889,7 @@ class AgentStore:
             for item in (user_images or [])
             if isinstance(item, dict) and str(item.get("path") or "").strip()
         ]
-        safe_region_crops: dict[str, dict[str, str]] = {}
+        safe_region_crops: dict[str, Any] = {}
         if isinstance(region_crops, dict):
             for key in ("focus", "context"):
                 slot = region_crops.get(key)
@@ -872,7 +898,34 @@ class AgentStore:
                         "path": str(slot.get("path") or ""),
                         "name": str(slot.get("name") or ""),
                     }
-        safe_region_meta = _parse_region_meta(region_meta) if region_meta is not None else None
+            raw_items = region_crops.get("items")
+            if isinstance(raw_items, list):
+                safe_items: list[dict[str, Any]] = []
+                for idx, entry in enumerate(raw_items, start=1):
+                    if not isinstance(entry, dict) or not str(entry.get("path") or "").strip():
+                        continue
+                    raw_ridx = entry.get("region_index")
+                    ridx = (
+                        raw_ridx
+                        if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                        else idx
+                    )
+                    safe_items.append(
+                        {
+                            "region_index": ridx,
+                            "path": str(entry.get("path") or ""),
+                            "name": str(entry.get("name") or ""),
+                        }
+                    )
+                if safe_items:
+                    safe_region_crops["items"] = safe_items
+        parsed_regions = _parse_region_meta_list(region_meta) if region_meta is not None else []
+        if len(parsed_regions) >= 2:
+            persisted_region_json: dict[str, Any] | list[dict[str, Any]] = parsed_regions
+        elif len(parsed_regions) == 1:
+            persisted_region_json = parsed_regions[0]
+        else:
+            persisted_region_json = {}
         with self._conn:
             self._conn.execute(
                 """
@@ -891,7 +944,7 @@ class AgentStore:
                     _dump_json(targets),
                     _dump_json(safe_user_images),
                     _dump_json(safe_region_crops),
-                    _dump_json(safe_region_meta or {}),
+                    _dump_json(persisted_region_json),
                     now,
                 ),
             )

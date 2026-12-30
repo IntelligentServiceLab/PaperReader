@@ -71,7 +71,7 @@ public final class CropUrlRewriter {
     }
 
     /**
-     * 改写 SSE done 事件 result.region_crops.{focus,context}.url 为网关前缀。
+     * 改写 SSE done 事件 result.region_crops.{focus,context}.url 与 items[].url 为网关前缀。
      */
     public static void rewriteRegionCropsInJsonNode(JsonNode resultNode) {
         if (resultNode == null || !resultNode.isObject()) {
@@ -91,6 +91,7 @@ public final class CropUrlRewriter {
                 }
             }
         }
+        rewriteImageArrayNode(cropsNode.get("items"));
     }
 
     /**
@@ -130,6 +131,7 @@ public final class CropUrlRewriter {
                 }
             }
         }
+        rewriteSentImageList(cropsMap.get("items"));
     }
 
     private static void rewriteImageArrayNode(JsonNode imageArray) {

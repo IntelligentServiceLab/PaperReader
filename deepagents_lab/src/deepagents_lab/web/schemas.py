@@ -28,6 +28,15 @@ class RegionCropsPayload(BaseModel):
     context: UserImagePayload | None = None
 
 
+class RegionAttachmentPayload(BaseModel):
+    """单个多选区联合提问附件载荷（A45：单轮最多 4 个选区、其中最多 3 张局部裁图）。"""
+
+    pdf_page: int = Field(ge=1)
+    bbox: tuple[float, float, float, float]
+    selected_text: str = ""
+    crop_focus: UserImagePayload | None = None
+
+
 class AskRequest(BaseModel):
     """统一多模态科研问答请求体。"""
 
@@ -35,6 +44,8 @@ class AskRequest(BaseModel):
     # 最多 3 张；由路由层 validate_and_decode_user_images 统一返回 HTTP 400 中文提示。
     images: list[UserImagePayload] = Field(default_factory=list)
     region: RegionPayload | None = None
+    # 多选区联合提问数组（与旧单数 region 并存以保持 100% 向后兼容）。
+    regions: list[RegionAttachmentPayload] = Field(default_factory=list)
     region_crops: RegionCropsPayload | None = None
     selected_text: str = ""
     note: str = ""

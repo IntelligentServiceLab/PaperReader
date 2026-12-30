@@ -222,9 +222,16 @@ export interface ChatUserImage {
   previewUrl?: string;
 }
 
+export interface RegionCropItem extends ChatUserImage {
+  /** 1-based 选区编号（与多选区 #1/#2 严格对应）。 */
+  region_index?: number;
+}
+
 export interface RegionCropsMap {
   focus?: ChatUserImage;
   context?: ChatUserImage;
+  /** 多选区局部裁图列表（A45）。 */
+  items?: RegionCropItem[];
 }
 
 export interface RegionCropsPayload {
@@ -303,6 +310,7 @@ export interface ChatMessageRegionMeta {
   pdf_page: number;
   bbox: BBox;
   selected_text?: string;
+  region_index?: number;
 }
 
 export interface ChatRetryImage {
@@ -315,6 +323,7 @@ export interface ChatRetryImage {
 export interface ChatRetryContext {
   question: string;
   region?: PendingRegion | null;
+  regions?: PendingRegion[];
   images?: ChatRetryImage[];
 }
 
@@ -327,10 +336,14 @@ export interface ChatMessage {
   citation_targets?: Record<string, CitationTarget>;
   user_images?: ChatUserImage[];
   region_crops?: RegionCropsMap;
-  /** 后端持久化的本轮选区元数据（刷新后可点击回跳 PDF 原文）。 */
+  /** 后端持久化的本轮选区元数据（首项，兼容单选区回跳 PDF 原文）。 */
   region_meta?: ChatMessageRegionMeta | null;
+  /** 后端持久化的本轮全部多选区元数据列表（A45，刷新后可逐个点击回跳）。 */
+  regions_meta?: ChatMessageRegionMeta[];
   /** 前端即时回显本轮随问发送的选区坐标（兼容旧消息结构）。 */
-  region_badge?: { pdf_page: number; bbox: BBox; selected_text?: string };
+  region_badge?: ChatMessageRegionMeta;
+  /** 前端即时回显本轮随问发送的多选区坐标列表（A45）。 */
+  region_badges?: ChatMessageRegionMeta[];
   created_at?: string;
   runMeta?: RunMeta | null;
   _runMeta?: RunMeta | null;
@@ -374,11 +387,13 @@ export interface PendingRegionCrop {
 }
 
 export interface PendingRegion {
+  /** 前端本地唯一标识，便于多选区芯片列表渲染与精准移除。 */
+  id?: string;
   pdf_page: number;
   bbox: BBox;
   selected_text?: string;
   rects?: BBox[];
-  /** 仅前端持有：通过 4 道门禁生成的高清局部裁图（发送时走独立 region_crops 字段，不混入 region）。 */
+  /** 仅前端持有：通过 4 道门禁生成的高清局部裁图（发送时走独立 region_crops / regions[].crop_focus 字段）。 */
   crop_focus?: PendingRegionCrop;
 }
 
@@ -507,12 +522,20 @@ export interface UpdateAnnotationRequest {
   note?: string;
 }
 
+export interface RegionAttachmentRequest {
+  pdf_page: number;
+  bbox: BBox;
+  selected_text?: string;
+  crop_focus?: UserImagePayload;
+}
+
 export interface AskStreamRequest {
   question: string;
   images?: UserImagePayload[];
   thread_id?: string;
   annotation_id?: string;
-  region?: Omit<PendingRegion, 'crop_focus'>;
+  region?: Omit<PendingRegion, 'crop_focus' | 'id'>;
+  regions?: RegionAttachmentRequest[];
   region_crops?: RegionCropsPayload;
   selected_text?: string;
   note?: string;

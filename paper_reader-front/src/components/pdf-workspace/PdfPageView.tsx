@@ -51,7 +51,7 @@ export const PdfPageView = memo(function PdfPageView({
   focusedHighlightId,
   activeNoteTagId = null,
   activeThreadId = null,
-  pendingRegion,
+  pendingRegions,
   draftRegionChoice = null,
   visualBBoxes,
   textBBoxes,
@@ -498,7 +498,9 @@ export const PdfPageView = memo(function PdfPageView({
   const pageHighlights = activeHighlights.filter(
     (h) => Number(h.pdf_page) === pageNum && Array.isArray(h.bbox)
   );
-  const showPending = pendingRegion && Number(pendingRegion.pdf_page) === pageNum;
+  const pagePendingRegions = pendingRegions
+    .map((region, idx) => ({ region, globalIndex: idx + 1 }))
+    .filter(({ region }) => Number(region.pdf_page) === pageNum);
 
   return (
     <div
@@ -648,17 +650,18 @@ export const PdfPageView = memo(function PdfPageView({
           />
         )}
 
-        {/* 2. 待提问选区框 */}
-        {showPending && pendingRegion && (
+        {/* 2. 待提问选区框（A45：支持同页多选区同步渲染并标 #1 / #2 / #3 / #4 编号徽标） */}
+        {pagePendingRegions.map(({ region, globalIndex }) => (
           <div
-            style={bboxToStyle(pendingRegion.bbox)}
+            key={region.id ?? `pending-${pageNum}-${globalIndex}`}
+            style={bboxToStyle(region.bbox)}
             className="absolute border-[1.5px] border-dashed border-[#D97706] bg-[rgba(217,119,6,0.05)] rounded-[8px] shadow-[0_0_0_2px_rgba(217,119,6,0.10)] pointer-events-none"
           >
-            <span className="absolute -top-[22px] left-1 bg-[#B45309]/95 backdrop-blur-xs text-white text-[10px] font-medium px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/40 whitespace-nowrap">
-              待提问选区
+            <span className="absolute -top-[22px] left-1 bg-[#B45309]/95 backdrop-blur-xs text-white text-[10px] font-mono font-semibold px-2 py-[1px] rounded-full shadow-xs ring-1 ring-white/40 whitespace-nowrap">
+              {pendingRegions.length >= 2 ? `#${globalIndex}` : `#${globalIndex} 待提问选区`}
             </span>
           </div>
-        )}
+        ))}
 
         {/* 2b. 实时拖拽预览框 */}
         {dragRect && dragRect.pageNum === pageNum && (

@@ -35,9 +35,12 @@ from .security import (
 
 
 MAX_USER_IMAGES = 3
+MAX_ASK_REGIONS = 4
+MAX_REGION_FOCUS_CROPS = 3
 MAX_USER_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_USER_IMAGE_DATA_URL_LEN = 2_900_000
 DEFAULT_VISUAL_QUESTION = "请结合图片内容进行详细解析。"
+DEFAULT_REGION_QUESTION = "请结合选中的内容进行详细解析。"
 _USER_IMAGE_DATA_URL_RE = re.compile(
     r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$",
     re.IGNORECASE,
@@ -184,6 +187,88 @@ def validate_and_decode_region_crops(region_crops: Any | None) -> dict[str, dict
     return decoded
 
 
+def validate_and_decode_multi_region_crops(
+    regions: list[Any] | None,
+) -> list[dict[str, Any]]:
+    """校验多选区数组配额（选区 <= 4、非空 `crop_focus` <= 3）并解码各选区局部裁图。
+
+    参数：
+        regions：`RegionAttachmentPayload` 或等价字典列表。
+
+    返回：
+        解码后的裁图列表，元素含 `region_index`（1-based）、`raw`、`ext`、`name`。
+    """
+    items = list(regions or [])
+    if not items:
+        return []
+    if len(items) > MAX_ASK_REGIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单次提问最多同时附加 {MAX_ASK_REGIONS} 个选区。",
+        )
+    decoded_items: list[dict[str, Any]] = []
+    for idx, region_item in enumerate(items, start=1):
+        raw_crop = (
+            region_item.get("crop_focus")
+            if isinstance(region_item, dict)
+            else getattr(region_item, "crop_focus", None)
+        )
+        if raw_crop is None:
+            continue
+        if len(decoded_items) >= MAX_REGION_FOCUS_CROPS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"单次提问最多附加 {MAX_REGION_FOCUS_CROPS} 张选区局部裁图。",
+            )
+        decoded = _validate_and_decode_single_image(
+            raw_crop,
+            label=f"第 {idx} 个选区局部裁图",
+            fallback_index=idx,
+        )
+        decoded_items.append({"region_index": idx, **decoded})
+    return decoded_items
+
+
+def save_multi_region_crops(
+    decoded_items: list[dict[str, Any]],
+    *,
+    mineru_dir: Path,
+    thread_id: str,
+) -> list[dict[str, Any]]:
+    """将多选区局部裁图按会话隔离落盘，文件名包含 1-based `region_index`。
+
+    参数：
+        decoded_items：`validate_and_decode_multi_region_crops` 返回的解码列表。
+        mineru_dir：当前论文 MinerU 结果根目录。
+        thread_id：归属会话 ID（仅允许 `[A-Za-z0-9_-]+`）。
+    """
+    if not decoded_items:
+        return []
+    safe_tid = _validate_thread_id_segment(thread_id)
+    uploads_root = (mineru_dir.resolve() / "images" / "user_uploads").resolve()
+    upload_dir = (uploads_root / safe_tid).resolve()
+    if upload_dir == uploads_root or not upload_dir.is_relative_to(uploads_root):
+        raise ValueError(f"非法的用户图片目录：{upload_dir}")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[dict[str, Any]] = []
+    for item in decoded_items:
+        region_index = int(item.get("region_index") or 1)
+        ext = item["ext"]
+        filename = f"region_r{region_index}_focus_{uuid.uuid4().hex[:12]}.{ext}"
+        abs_path = (upload_dir / filename).resolve()
+        abs_path.write_bytes(item["raw"])
+        rel_path = f"images/user_uploads/{safe_tid}/{filename}"
+        saved.append(
+            {
+                "region_index": region_index,
+                "path": rel_path,
+                "abs_path": str(abs_path),
+                "name": item["name"],
+            }
+        )
+    return saved
+
+
 def save_user_images(
     decoded_images: list[dict[str, Any]],
     *,
@@ -320,40 +405,73 @@ def save_region_crops(
     return saved
 
 
+def _enrich_single_crop_item(
+    item: dict[str, Any],
+    *,
+    paper_id: str,
+    resolved_root: Path,
+    images_root: Path,
+) -> dict[str, Any]:
+    """为单个裁图条目补充可直接预览的鉴权 crop URL（并保留可选 `region_index`）。"""
+    copy_item: dict[str, Any] = {
+        "path": item.get("path", ""),
+        "name": item.get("name", ""),
+    }
+    raw_idx = item.get("region_index")
+    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 1:
+        copy_item["region_index"] = raw_idx
+    raw_path = copy_item["path"]
+    if isinstance(raw_path, str) and raw_path.strip():
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = (resolved_root / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        if candidate.is_relative_to(images_root) and candidate.is_file():
+            rel_path = candidate.relative_to(resolved_root).as_posix()
+            copy_item["path"] = rel_path
+            copy_item["url"] = (
+                f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel_path, safe='/')}"
+            )
+    return copy_item
+
+
 def enrich_region_crops(
     region_crops: dict[str, Any] | None,
     *,
     paper_id: str,
     mineru_dir: Path,
-) -> dict[str, dict[str, Any]]:
-    """为 `region_crops` 中的 `focus`/`context` 补充可预览的 `/api/papers/{paper_id}/crop?path=...` URL。"""
+) -> dict[str, Any]:
+    """为 `region_crops` 中的 `focus`/`context` 与多选区 `items[]` 补充可预览 URL。"""
     if not isinstance(region_crops, dict) or not region_crops:
         return {}
     resolved_root = mineru_dir.resolve()
     images_root = (resolved_root / "images").resolve()
-    enriched: dict[str, dict[str, Any]] = {}
+    enriched: dict[str, Any] = {}
     for key in ("focus", "context"):
         item = region_crops.get(key)
         if not isinstance(item, dict):
             continue
-        copy_item: dict[str, Any] = {
-            "path": item.get("path", ""),
-            "name": item.get("name", ""),
-        }
-        raw_path = copy_item["path"]
-        if isinstance(raw_path, str) and raw_path.strip():
-            candidate = Path(raw_path)
-            if not candidate.is_absolute():
-                candidate = (resolved_root / candidate).resolve()
-            else:
-                candidate = candidate.resolve()
-            if candidate.is_relative_to(images_root) and candidate.is_file():
-                rel_path = candidate.relative_to(resolved_root).as_posix()
-                copy_item["path"] = rel_path
-                copy_item["url"] = (
-                    f"/api/papers/{quote(paper_id, safe='')}/crop?path={quote(rel_path, safe='/')}"
-                )
-        enriched[key] = copy_item
+        enriched[key] = _enrich_single_crop_item(
+            item,
+            paper_id=paper_id,
+            resolved_root=resolved_root,
+            images_root=images_root,
+        )
+    raw_items = region_crops.get("items")
+    if isinstance(raw_items, list) and raw_items:
+        enriched_items = [
+            _enrich_single_crop_item(
+                item,
+                paper_id=paper_id,
+                resolved_root=resolved_root,
+                images_root=images_root,
+            )
+            for item in raw_items
+            if isinstance(item, dict)
+        ]
+        if enriched_items:
+            enriched["items"] = enriched_items
     return enriched
 
 

@@ -45,6 +45,8 @@ public class ChatProxyService {
 
     private static final MediaType UTF8_TEXT_PLAIN = new MediaType("text", "plain", StandardCharsets.UTF_8);
     private static final int MAX_USER_IMAGES = 3;
+    private static final int MAX_ASK_REGIONS = 4;
+    private static final int MAX_REGION_FOCUS_CROPS = 3;
     private static final int MAX_USER_IMAGE_DATA_URL_LEN = 2_900_000;
     private static final String[] ALLOWED_DATA_URL_PREFIXES = {
             "data:image/png;base64,",
@@ -125,7 +127,7 @@ public class ChatProxyService {
 
     private void validateAskInput(AskRequest request) {
         if (request == null) {
-            throw BizException.badRequest("请输入问题或粘贴图片");
+            throw BizException.badRequest("请输入问题、粘贴图片或选择论文选区");
         }
         boolean hasQuestion = StringUtils.hasText(request.getQuestion());
         List<AskRequest.UserImageDto> images = request.getImages();
@@ -133,8 +135,10 @@ public class ChatProxyService {
         AskRequest.RegionCropsDto regionCrops = request.getRegionCrops();
         boolean hasRegionCrops = regionCrops != null
                 && (regionCrops.getFocus() != null || regionCrops.getContext() != null);
-        if (!hasQuestion && !hasImages && !hasRegionCrops) {
-            throw BizException.badRequest("请输入问题或粘贴图片");
+        List<AskRequest.RegionAttachmentDto> regions = request.getRegions();
+        boolean hasRegions = regions != null && !regions.isEmpty();
+        if (!hasQuestion && !hasImages && !hasRegionCrops && !hasRegions) {
+            throw BizException.badRequest("请输入问题、粘贴图片或选择论文选区");
         }
         if (hasImages) {
             if (images.size() > MAX_USER_IMAGES) {
@@ -150,6 +154,31 @@ public class ChatProxyService {
             }
             if (regionCrops.getContext() != null) {
                 validateSingleUserImage(regionCrops.getContext(), "选区整图上下文（context）");
+            }
+        }
+        if (hasRegions) {
+            if (regions.size() > MAX_ASK_REGIONS) {
+                throw BizException.badRequest("单次提问最多同时附加 4 个选区");
+            }
+            int focusCropCount = 0;
+            for (int i = 0; i < regions.size(); i++) {
+                AskRequest.RegionAttachmentDto item = regions.get(i);
+                if (item == null) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 个选区数据为空");
+                }
+                if (item.getPdfPage() == null || item.getPdfPage() < 1) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 个选区页码必须从 1 开始");
+                }
+                if (item.getBbox() == null || item.getBbox().size() != 4) {
+                    throw BizException.badRequest("第 " + (i + 1) + " 个选区坐标必须包含 4 个数值");
+                }
+                if (item.getCropFocus() != null) {
+                    focusCropCount++;
+                    if (focusCropCount > MAX_REGION_FOCUS_CROPS) {
+                        throw BizException.badRequest("单次提问最多附加 3 张选区局部裁图");
+                    }
+                    validateSingleUserImage(item.getCropFocus(), "第 " + (i + 1) + " 个选区局部裁图");
+                }
             }
         }
     }
@@ -292,7 +321,10 @@ public class ChatProxyService {
         }
         JsonNode crops = resultNode.get("region_crops");
         if (crops != null && crops.isObject()) {
-            if (crops.hasNonNull("focus") && crops.get("focus").isObject()) {
+            JsonNode itemsNode = crops.get("items");
+            if (itemsNode != null && itemsNode.isArray() && itemsNode.size() > 0) {
+                count += itemsNode.size();
+            } else if (crops.hasNonNull("focus") && crops.get("focus").isObject()) {
                 count++;
             }
             if (crops.hasNonNull("context") && crops.get("context").isObject()) {
@@ -395,6 +427,10 @@ public class ChatProxyService {
         if (annNode != null && annNode.hasNonNull("pdf_page")) {
             return annNode.get("pdf_page").asInt();
         }
+        if (request != null && request.getRegions() != null && !request.getRegions().isEmpty()
+                && request.getRegions().get(0) != null) {
+            return request.getRegions().get(0).getPdfPage();
+        }
         if (request != null && request.getRegion() != null) {
             return request.getRegion().getPdfPage();
         }
@@ -405,6 +441,10 @@ public class ChatProxyService {
         try {
             if (annNode != null && annNode.has("bbox") && annNode.get("bbox").isArray()) {
                 return objectMapper.writeValueAsString(annNode.get("bbox"));
+            }
+            if (request != null && request.getRegions() != null && !request.getRegions().isEmpty()
+                    && request.getRegions().get(0) != null && request.getRegions().get(0).getBbox() != null) {
+                return objectMapper.writeValueAsString(request.getRegions().get(0).getBbox());
             }
             if (request != null && request.getRegion() != null && request.getRegion().getBbox() != null) {
                 return objectMapper.writeValueAsString(request.getRegion().getBbox());
@@ -432,7 +472,17 @@ public class ChatProxyService {
         // 3. 提问本身为空或过于泛化时，再回退到选区摘录或图片占位。
         String sel = annNode != null ? textOrNull(annNode.get("selected_text")) : null;
         if (!StringUtils.hasText(sel) && request != null) {
-            sel = request.getSelectedText();
+            if (request.getRegions() != null) {
+                for (AskRequest.RegionAttachmentDto item : request.getRegions()) {
+                    if (item != null && StringUtils.hasText(item.getSelectedText())) {
+                        sel = item.getSelectedText();
+                        break;
+                    }
+                }
+            }
+            if (!StringUtils.hasText(sel)) {
+                sel = request.getSelectedText();
+            }
         }
         if (StringUtils.hasText(sel)) {
             String cleanSel = sel.replaceAll("\\s+", " ").trim();
@@ -442,7 +492,16 @@ public class ChatProxyService {
             boolean hasImages = request.getImages() != null && !request.getImages().isEmpty();
             boolean hasCrops = request.getRegionCrops() != null
                     && (request.getRegionCrops().getFocus() != null || request.getRegionCrops().getContext() != null);
-            if (hasImages || hasCrops) {
+            boolean hasRegionCrops = false;
+            if (request.getRegions() != null) {
+                for (AskRequest.RegionAttachmentDto item : request.getRegions()) {
+                    if (item != null && item.getCropFocus() != null) {
+                        hasRegionCrops = true;
+                        break;
+                    }
+                }
+            }
+            if (hasImages || hasCrops || hasRegionCrops) {
                 return "图表/截图问答";
             }
         }

@@ -64,6 +64,81 @@ def _build_region_meta(region: Region | None, selected_text: str = "") -> dict[s
     return meta
 
 
+def _build_multi_region_meta(
+    regions: list[tuple[Region, str]] | None,
+) -> dict[str, Any] | list[dict[str, Any]] | None:
+    """将多选区列表投影为可持久化结构：1 项存单字典，>=2 项存带 `region_index` 的数组。"""
+    items = list(regions or [])
+    if not items:
+        return None
+    if len(items) == 1:
+        return _build_region_meta(items[0][0], items[0][1])
+    out: list[dict[str, Any]] = []
+    for idx, (reg, sel_text) in enumerate(items, start=1):
+        meta = _build_region_meta(reg, sel_text)
+        if meta is not None:
+            meta["region_index"] = idx
+            out.append(meta)
+    return out if out else None
+
+
+def _resolve_multi_regions(
+    document: MinerUDocument,
+    regions: list[tuple[Region, str]],
+    paper_id: str,
+) -> list[dict[str, Any]]:
+    """逐个解析多选区锚点，并在每条锚点字典中写入 1-based `region_index`。"""
+    anchors: list[dict[str, Any]] = []
+    for idx, (reg, sel_text) in enumerate(regions, start=1):
+        anchor_dict = resolve_selection(
+            document,
+            reg,
+            selected_text=sel_text,
+            paper_id=paper_id,
+        ).to_dict()
+        anchor_dict["region_index"] = idx
+        anchors.append(anchor_dict)
+    return anchors
+
+
+def _has_any_region_crops(region_crops: dict[str, Any] | None) -> bool:
+    """判断 `region_crops` 是否包含旧 `focus`/`context` 或多选区 `items[]`。"""
+    if not isinstance(region_crops, dict):
+        return False
+    if region_crops.get("focus") or region_crops.get("context"):
+        return True
+    items = region_crops.get("items")
+    return isinstance(items, list) and len(items) > 0
+
+
+def _has_uncovered_region(
+    regions: list[tuple[Region, str]],
+    region_crops: dict[str, Any] | None,
+) -> bool:
+    """判断多选区列表中是否至少存在 1 个未附带前端 `crop_focus` 的选区。"""
+    if not regions:
+        return False
+    covered_indices: set[int] = set()
+    if isinstance(region_crops, dict):
+        items = region_crops.get("items")
+        if isinstance(items, list) and items:
+            for idx, entry in enumerate(items, start=1):
+                if not isinstance(entry, dict):
+                    continue
+                if not str(entry.get("abs_path") or entry.get("path") or "").strip():
+                    continue
+                raw_ridx = entry.get("region_index")
+                ridx = (
+                    raw_ridx
+                    if isinstance(raw_ridx, int) and not isinstance(raw_ridx, bool) and raw_ridx >= 1
+                    else idx
+                )
+                covered_indices.add(ridx)
+        elif region_crops.get("focus") or region_crops.get("context"):
+            covered_indices.add(1)
+    return any(idx not in covered_indices for idx in range(1, len(regions) + 1))
+
+
 def _derive_thread_title(
     question: str,
     selected_text: str = "",
@@ -201,6 +276,7 @@ class PaperAgentService:
         region: Region,
         *,
         selected_text: str = "",
+        regions: list[tuple[Region, str]] | None = None,
         note: str = "",
         title: str | None = None,
         thread_id: str | None = None,
@@ -211,12 +287,13 @@ class PaperAgentService:
         context_window_source: str | None = None,
         error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """基于 PDF 选区创建 1:1 绑定的文档标签与会话，并执行首轮多模态问答。
+        """基于 PDF 选区创建 1:1 绑定的文档标签与会话，并执行首轮多模态问答（支持可选多选区）。
 
         参数：
             question：用户针对该选区的首轮提问。
-            region：用户框选或划选的归一化区域（1-based `pdf_page` 与 0–1000 `bbox`）。
+            region：主选区归一化区域（多选区模式下为第 1 项，用于主标签锚定）。
             selected_text：可选划选原文摘录，默认空串。
+            regions：可选多选区 `(Region, selected_text)` 列表；非空时优先按多选区锚定。
             note：可选用户笔记，默认空串。
             title：可选会话标题；省略时由存储层生成默认标题。
             thread_id：可选预分配会话 ID，用于按最终会话 ID 隔离归档上传图片。
@@ -227,12 +304,24 @@ class PaperAgentService:
             包含 `annotation_id`、`thread_id`、`run_id`、`answer`、`citations`、
             `citation_targets`、`sent_images`、`tool_traces`、`stop_reason` 等字段的完整字典。
         """
-        anchor = resolve_selection(
-            self.document,
-            region,
-            selected_text=selected_text,
-            paper_id=self.paper_id,
-        )
+        if regions:
+            origin_anchors = _resolve_multi_regions(self.document, regions, self.paper_id)
+            anchor = resolve_selection(
+                self.document,
+                regions[0][0],
+                selected_text=regions[0][1],
+                paper_id=self.paper_id,
+            )
+            user_region_meta = _build_multi_region_meta(regions)
+        else:
+            origin_anchors = []
+            anchor = resolve_selection(
+                self.document,
+                region,
+                selected_text=selected_text,
+                paper_id=self.paper_id,
+            )
+            user_region_meta = _build_region_meta(region, selected_text)
         created = self.store.create_annotation_thread(
             paper_id=self.paper_id,
             region=region,
@@ -253,12 +342,13 @@ class PaperAgentService:
             reflector=self.reflector,
             answerer=self.answerer,
             store=self.store,
-            origin_anchor=anchor,
+            origin_anchor=origin_anchors[0] if origin_anchors else anchor,
+            origin_anchors=origin_anchors or None,
             history=[],
             budget=effective_budget,
             user_images=user_images,
             region_crops=region_crops,
-            user_region_meta=_build_region_meta(region, selected_text),
+            user_region_meta=user_region_meta,
             context_window_tokens=context_window_tokens,
             context_window_source=context_window_source,
             error_usage_out=error_usage_out,
@@ -267,7 +357,7 @@ class PaperAgentService:
             **result,
             "annotation_id": created["annotation_id"],
             "annotation": created["annotation"],
-            "origin_anchor": anchor.to_dict(),
+            "origin_anchor": origin_anchors[0] if origin_anchors else anchor.to_dict(),
         }
 
     def ask_in_thread(
@@ -277,6 +367,7 @@ class PaperAgentService:
         *,
         override_region: Region | None = None,
         override_selected_text: str = "",
+        override_regions: list[tuple[Region, str]] | None = None,
         budget: RunBudget | None = None,
         user_images: list[dict[str, Any]] | None = None,
         region_crops: dict[str, Any] | None = None,
@@ -286,14 +377,15 @@ class PaperAgentService:
     ) -> dict[str, Any]:
         """在已有会话中续聊：自动加载 SQLite 历史与绑定的选区锚点，且不锁死全篇检索。
 
-        当显式传入 `override_region` 时，仅在本轮临时解析该选区作为 `origin_anchor`
-        传给状态机，不篡改会话原绑定的持久化标签坐标与元数据。
+        当显式传入 `override_region` 或 `override_regions` 时，仅在本轮临时解析该选区
+        作为 `origin_anchor` / `origin_anchors` 传给状态机，不篡改会话原绑定的持久化标签坐标与元数据。
 
         参数：
             thread_id：已有会话 ID（可来自无选区会话或文档标签绑定会话）。
             question：用户本轮追问文本。
-            override_region：可选本轮临时覆盖的 PDF/译文选区坐标。
+            override_region：可选本轮临时覆盖的单个 PDF/译文选区坐标。
             override_selected_text：可选本轮临时选区对应的划选原文摘录。
+            override_regions：可选本轮临时覆盖的多选区 `(Region, selected_text)` 列表。
             budget：可选本轮预算覆盖配置。
             user_images：可选用户上传截图元数据列表。
 
@@ -303,26 +395,34 @@ class PaperAgentService:
         """
         history = self.store.get_thread_history(thread_id)
         annotation_id, origin_anchor = self._resolve_thread_anchor(thread_id)
-        effective_anchor = (
-            resolve_selection(
-                self.document,
-                override_region,
-                selected_text=override_selected_text,
-                paper_id=self.paper_id,
+        if override_regions:
+            origin_anchors = _resolve_multi_regions(self.document, override_regions, self.paper_id)
+            effective_anchor_payload: SelectionAnchor | dict[str, Any] | None = origin_anchors[0]
+            user_region_meta = _build_multi_region_meta(override_regions)
+            force_reattach_visuals = (
+                not user_images and _has_uncovered_region(override_regions, region_crops)
             )
-            if override_region is not None
-            else origin_anchor
-        )
+        else:
+            origin_anchors = []
+            effective_anchor_payload = (
+                resolve_selection(
+                    self.document,
+                    override_region,
+                    selected_text=override_selected_text,
+                    paper_id=self.paper_id,
+                )
+                if override_region is not None
+                else origin_anchor
+            )
+            user_region_meta = _build_region_meta(override_region, override_selected_text)
+            has_region_crops = _has_any_region_crops(region_crops)
+            # 用户通过 override_region 新框选追问且前端未附带局部裁图或外部截图时，允许按需重看该对象；
+            # 实际是否重贴 Base64 受 synthesize_answer_node 中 image_last_seen 近邻窗口去重约束。
+            force_reattach_visuals = (
+                override_region is not None and not user_images and not has_region_crops
+            )
         effective_budget = budget if budget is not None else self.budget
         toolchain = self._new_toolchain(effective_budget)
-        # 用户通过 override_region 新框选追问且前端未附带局部裁图或外部截图时，允许按需重看该对象；
-        # 实际是否重贴 Base64 受 synthesize_answer_node 中 image_last_seen 近邻窗口去重（近 2 轮且未穿插新图时跳过）约束。
-        has_region_crops = isinstance(region_crops, dict) and bool(
-            region_crops.get("focus") or region_crops.get("context")
-        )
-        force_reattach_visuals = (
-            override_region is not None and not user_images and not has_region_crops
-        )
         result = run_paper_agent(
             paper_id=self.paper_id,
             thread_id=thread_id,
@@ -332,12 +432,13 @@ class PaperAgentService:
             reflector=self.reflector,
             answerer=self.answerer,
             store=self.store,
-            origin_anchor=effective_anchor,
+            origin_anchor=effective_anchor_payload,
+            origin_anchors=origin_anchors or None,
             history=history,
             budget=effective_budget,
             user_images=user_images,
             region_crops=region_crops,
-            user_region_meta=_build_region_meta(override_region, override_selected_text),
+            user_region_meta=user_region_meta,
             force_reattach_visuals=force_reattach_visuals,
             context_window_tokens=context_window_tokens,
             context_window_source=context_window_source,
@@ -346,7 +447,11 @@ class PaperAgentService:
         return {
             **result,
             "annotation_id": annotation_id,
-            "origin_anchor": effective_anchor.to_dict() if effective_anchor is not None else None,
+            "origin_anchor": (
+                effective_anchor_payload.to_dict()
+                if isinstance(effective_anchor_payload, SelectionAnchor)
+                else effective_anchor_payload
+            ),
         }
 
     def ask_new_thread(
@@ -355,6 +460,7 @@ class PaperAgentService:
         *,
         region: Region | None = None,
         selected_text: str = "",
+        regions: list[tuple[Region, str]] | None = None,
         title: str | None = None,
         thread_id: str | None = None,
         budget: RunBudget | None = None,
@@ -364,12 +470,13 @@ class PaperAgentService:
         context_window_source: str | None = None,
         error_usage_out: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """新建统一对话会话并执行首轮问答（支持携带可选选区上下文，不创建旧 annotations 标签）。
+        """新建统一对话会话并执行首轮问答（支持单选区/多选区上下文，不创建旧 annotations 标签）。
 
         参数：
             question：用户本轮提问文本。
-            region：可选首轮选区坐标；提供时解析为 `origin_anchor` 并持久化至消息 `region_json`，不钉永久标签框。
+            region：可选首轮选区坐标；提供时解析为 `origin_anchor` 并持久化至消息 `region_json`。
             selected_text：可选划选原文摘录，用于标题生成与选区锚定。
+            regions：可选首轮多选区 `(Region, selected_text)` 列表。
             title：可选会话标题；省略时通过 `_derive_thread_title` 提炼干净标题。
             thread_id：可选预分配会话 ID，用于按最终会话 ID 隔离归档上传图片。
             budget：可选本轮预算覆盖配置。
@@ -379,29 +486,35 @@ class PaperAgentService:
             包含 `annotation_id`（为 None）、`thread_id`、`run_id`、`answer`、`citations`、
             `citation_targets`、`sent_images`、`tool_traces`、`stop_reason` 的完整字典。
         """
-        has_images = bool(
-            user_images
-            or (
-                isinstance(region_crops, dict)
-                and (region_crops.get("focus") or region_crops.get("context"))
-            )
-        )
+        has_images = bool(user_images or _has_any_region_crops(region_crops))
+        first_sel_text = selected_text
+        if not first_sel_text and regions:
+            for _, stxt in regions:
+                if (stxt or "").strip():
+                    first_sel_text = stxt
+                    break
         resolved_title = (
             title
             if title is not None
-            else _derive_thread_title(question, selected_text, has_images=has_images)
+            else _derive_thread_title(question, first_sel_text, has_images=has_images)
         )
-        anchor = (
-            resolve_selection(
-                self.document,
-                region,
-                selected_text=selected_text,
-                paper_id=self.paper_id,
+        if regions:
+            origin_anchors = _resolve_multi_regions(self.document, regions, self.paper_id)
+            anchor_payload: SelectionAnchor | dict[str, Any] | None = origin_anchors[0]
+            user_region_meta = _build_multi_region_meta(regions)
+        else:
+            origin_anchors = []
+            anchor_payload = (
+                resolve_selection(
+                    self.document,
+                    region,
+                    selected_text=selected_text,
+                    paper_id=self.paper_id,
+                )
+                if region is not None
+                else None
             )
-            if region is not None
-            else None
-        )
-        user_region_meta = _build_region_meta(region, selected_text)
+            user_region_meta = _build_region_meta(region, selected_text)
         thread = self.store.create_thread(
             self.paper_id,
             title=resolved_title,
@@ -418,7 +531,8 @@ class PaperAgentService:
             reflector=self.reflector,
             answerer=self.answerer,
             store=self.store,
-            origin_anchor=anchor,
+            origin_anchor=anchor_payload,
+            origin_anchors=origin_anchors or None,
             history=[],
             budget=effective_budget,
             user_images=user_images,
@@ -431,7 +545,11 @@ class PaperAgentService:
         return {
             **result,
             "annotation_id": None,
-            "origin_anchor": anchor.to_dict() if anchor is not None else None,
+            "origin_anchor": (
+                anchor_payload.to_dict()
+                if isinstance(anchor_payload, SelectionAnchor)
+                else anchor_payload
+            ),
         }
 
     def list_annotations(self, paper_id: str | None = None) -> list[dict[str, Any]]:

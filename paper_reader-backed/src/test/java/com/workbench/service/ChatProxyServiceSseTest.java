@@ -581,4 +581,117 @@ class ChatProxyServiceSseTest {
                 openedFocus.get("url")
         );
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void multiRegionsValidationAndItemsUrlRewritingWorkAsExpected() throws Exception {
+        PaperDoc readyDoc = new PaperDoc();
+        readyDoc.setPaperId("paper-mr");
+        readyDoc.setParseStatus("READY");
+        when(paperService.assertUserHasPaperDoc(12L, "paper-mr")).thenReturn(readyDoc);
+
+        AskRequest.UserImageDto validImg = new AskRequest.UserImageDto();
+        validImg.setDataUrl("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        validImg.setName("crop.png");
+
+        AskRequest.RegionAttachmentDto r1 = new AskRequest.RegionAttachmentDto();
+        r1.setPdfPage(1);
+        r1.setBbox(Arrays.asList(10.0, 20.0, 200.0, 300.0));
+        r1.setCropFocus(validImg);
+
+        AskRequest.RegionAttachmentDto r2 = new AskRequest.RegionAttachmentDto();
+        r2.setPdfPage(2);
+        r2.setBbox(Arrays.asList(50.0, 60.0, 400.0, 500.0));
+        r2.setSelectedText("Table 1");
+
+        // 1) 纯 regions 无文本提问 -> 放行
+        AskRequest regionsOnlyReq = new AskRequest();
+        regionsOnlyReq.setRegions(Arrays.asList(r1, r2));
+        chatProxyService.validateAskPermissions(12L, "paper-mr", regionsOnlyReq);
+
+        // 2) 超过 4 个选区 -> 400 中文提示
+        AskRequest tooManyRegions = new AskRequest();
+        tooManyRegions.setQuestion("对比");
+        tooManyRegions.setRegions(Arrays.asList(r2, r2, r2, r2, r2));
+        BizException regionsEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-mr", tooManyRegions));
+        assertEquals(400, regionsEx.getCode());
+        assertTrue(regionsEx.getMessage().contains("4"));
+
+        // 3) 4 个选区但 4 张 crop_focus -> 400 中文提示
+        AskRequest tooManyCrops = new AskRequest();
+        tooManyCrops.setQuestion("对比");
+        tooManyCrops.setRegions(Arrays.asList(r1, r1, r1, r1));
+        BizException cropsEx = assertThrows(BizException.class,
+                () -> chatProxyService.validateAskPermissions(12L, "paper-mr", tooManyCrops));
+        assertEquals(400, cropsEx.getCode());
+        assertTrue(cropsEx.getMessage().contains("3"));
+
+        // 4) SSE done 事件同步改写 region_crops.items[].url 并准确计入 sentImageCount
+        String doneJson = "{"
+                + "\"type\":\"done\","
+                + "\"result\":{"
+                + "  \"paper_id\":\"paper-mr\","
+                + "  \"thread_id\":\"thr_mr1\","
+                + "  \"run_id\":\"run_mr1\","
+                + "  \"route\":\"paper_qa\","
+                + "  \"stop_reason\":\"completed\","
+                + "  \"answer\":\"多选区对比完成\","
+                + "  \"sent_images\":[{\"object_id\":\"tbl_1\",\"url\":\"/api/papers/paper-mr/crop?path=images/t1.png\"}],"
+                + "  \"region_crops\":{\"items\":["
+                + "    {\"region_index\":1,\"path\":\"images/user_uploads/thr_mr1/r1.png\",\"name\":\"r1.png\",\"url\":\"/api/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r1.png\"},"
+                + "    {\"region_index\":2,\"path\":\"images/user_uploads/thr_mr1/r2.png\",\"name\":\"r2.png\",\"url\":\"/api/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r2.png\"}"
+                + "  ]},"
+                + "  \"usage\":{\"duration_ms\":300,\"llm_calls\":2,\"prompt_tokens\":200,\"completion_tokens\":60,\"total_tokens\":260,\"cached_tokens\":0}"
+                + "}"
+                + "}";
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(null);
+        when(aiUsageLedgerMapper.selectOne(any())).thenReturn(null);
+        String rewritten = chatProxyService.processSsePayload(12L, "paper-mr", regionsOnlyReq, doneJson);
+        JsonNode root = objectMapper.readTree(rewritten);
+        JsonNode items = root.path("result").path("region_crops").path("items");
+        assertEquals(2, items.size());
+        assertEquals("/api/v1/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r1.png", items.get(0).path("url").asText());
+        assertEquals("/api/v1/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r2.png", items.get(1).path("url").asText());
+
+        ArgumentCaptor<AiUsageLedger> ledgerCaptor = ArgumentCaptor.forClass(AiUsageLedger.class);
+        verify(aiUsageLedgerMapper).insert(ledgerCaptor.capture());
+        assertEquals(3, ledgerCaptor.getValue().getSentImageCount());
+
+        // 5) openThread 同步改写历史 messages[].region_crops.items[].url
+        UserAnnotationAcl acl = new UserAnnotationAcl();
+        acl.setUserId(12L);
+        acl.setPaperId("paper-mr");
+        acl.setThreadId("thr_mr1");
+        when(userAnnotationAclMapper.selectOne(any())).thenReturn(acl);
+        when(paperService.assertUserHasPaper(12L, "paper-mr")).thenReturn(null);
+
+        java.util.Map<String, Object> item1 = new java.util.HashMap<>();
+        item1.put("region_index", 1);
+        item1.put("path", "images/user_uploads/thr_mr1/r1.png");
+        item1.put("url", "/api/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r1.png");
+        java.util.Map<String, Object> cropMap = new java.util.HashMap<>();
+        cropMap.put("items", Collections.singletonList(item1));
+        java.util.Map<String, Object> msg = new java.util.HashMap<>();
+        msg.put("role", "user");
+        msg.put("content", "对比");
+        msg.put("region_crops", cropMap);
+        java.util.Map<String, Object> pythonResp = new java.util.HashMap<>();
+        pythonResp.put("messages", Collections.singletonList(msg));
+        when(pythonAiClient.openThread("thr_mr1")).thenReturn(pythonResp);
+
+        AnnotationService realAnnService = new AnnotationService(
+                userAnnotationAclMapper, paperService, pythonAiClient);
+        java.util.Map<String, Object> opened = realAnnService.openThread(12L, "thr_mr1");
+        java.util.List<java.util.Map<String, Object>> msgs =
+                (java.util.List<java.util.Map<String, Object>>) opened.get("messages");
+        java.util.Map<String, Object> openedCrops =
+                (java.util.Map<String, Object>) msgs.get(0).get("region_crops");
+        java.util.List<java.util.Map<String, Object>> openedItems =
+                (java.util.List<java.util.Map<String, Object>>) openedCrops.get("items");
+        assertEquals(
+                "/api/v1/papers/paper-mr/crop?path=images/user_uploads/thr_mr1/r1.png",
+                openedItems.get(0).get("url")
+        );
+    }
 }

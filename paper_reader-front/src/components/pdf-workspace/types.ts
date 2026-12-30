@@ -63,7 +63,7 @@ export interface PdfWorkspaceProps {
   activeNoteTagId?: number | null;
   activeThreadId?: string | null;
   pinPlacementTarget?: PinPlacementTarget | null;
-  pendingRegion: PendingRegion | null;
+  pendingRegions: PendingRegion[];
   visualBBoxes?: BBox[];
   textBBoxes?: BBox[];
   tocHighlight?: TocHighlightTarget | null;
@@ -161,7 +161,7 @@ export interface PageBoxProps {
   activeAnnotationId?: string | null;
   activeNoteTagId?: number | null;
   activeThreadId?: string | null;
-  pendingRegion: PendingRegion | null;
+  pendingRegions: PendingRegion[];
   draftRegionChoice?: PendingRegion | null;
   visualBBoxes?: BBox[];
   textBBoxes?: BBox[];

@@ -91,7 +91,9 @@ interface RightChatPanelProps {
   activeThreadId: string | null;
   activeThreadTitle?: string;
   activeThreadPinPage?: number | null;
-  pendingRegion: PendingRegion | null;
+  pendingRegions: PendingRegion[];
+  regionNotice?: string | null;
+  onClearRegionNotice?: () => void;
   messages: ChatMessage[];
   latestRun: RunMeta | null;
   contextStatus?: ContextStatus | null;
@@ -104,8 +106,9 @@ interface RightChatPanelProps {
   onCompactThread: () => void;
   onPinActiveThread?: () => void;
   onUnpinActiveThread?: () => void;
-  onClearPendingRegion: () => void;
-  onClearPendingRegionCrop?: () => void;
+  onRemovePendingRegion: (index: number) => void;
+  onClearPendingRegionCrop?: (index: number) => void;
+  onClearAllPendingRegions: () => void;
   onSendQuestion: (question: string, images?: PendingChatImage[]) => void;
   onRetryMessage?: (ctx: ChatRetryContext) => void;
   onJumpToRegion?: (pdfPage: number, bbox: BBox) => void;
@@ -436,7 +439,9 @@ export function RightChatPanel({
   activeThreadId,
   activeThreadTitle,
   activeThreadPinPage = null,
-  pendingRegion,
+  pendingRegions,
+  regionNotice = null,
+  onClearRegionNotice,
   messages,
   latestRun,
   contextStatus = null,
@@ -449,8 +454,9 @@ export function RightChatPanel({
   onCompactThread,
   onPinActiveThread,
   onUnpinActiveThread,
-  onClearPendingRegion,
+  onRemovePendingRegion,
   onClearPendingRegionCrop,
+  onClearAllPendingRegions,
   onSendQuestion,
   onRetryMessage,
   onJumpToRegion,
@@ -619,10 +625,10 @@ export function RightChatPanel({
   }, [sessionResetKey]);
 
   useEffect(() => {
-    if (pendingRegion || focusInputTrigger > 0) {
+    if (pendingRegions.length > 0 || focusInputTrigger > 0) {
       inputRef.current?.focus();
     }
-  }, [pendingRegion, focusInputTrigger]);
+  }, [pendingRegions.length, focusInputTrigger]);
 
   // 智能防抢滚：仅当用户本来就停在底部（距底部 < 48px）时才跟随流式输出自动滚底。
   useEffect(() => {
@@ -838,7 +844,11 @@ export function RightChatPanel({
           }
         }
       }
-      const region = prevUserMsg?.region_meta ?? prevUserMsg?.region_badge ?? null;
+      const region =
+        prevUserMsg?.regions_meta?.[0] ??
+        prevUserMsg?.region_meta ??
+        prevUserMsg?.region_badge ??
+        null;
       const sourceThreadId = assistantMsg?.thread_id ?? activeThreadId ?? null;
       const sourceMessageId = assistantMsg?.message_id ?? null;
       return {
@@ -893,7 +903,10 @@ export function RightChatPanel({
   const submit = () => {
     const trimmed = input.trim();
     if (
-      (!trimmed && pendingImages.length === 0 && !pendingQuote) ||
+      (!trimmed &&
+        pendingImages.length === 0 &&
+        pendingRegions.length === 0 &&
+        !pendingQuote) ||
       !paperId ||
       busy ||
       aiLocked ||
@@ -945,9 +958,10 @@ export function RightChatPanel({
     }
   };
 
-  const quickPrompts = pendingRegion || activeAnnotation
-    ? REGION_QUICK_PROMPTS
-    : FULL_PAPER_QUICK_PROMPTS;
+  const quickPrompts =
+    pendingRegions.length > 0 || activeAnnotation
+      ? REGION_QUICK_PROMPTS
+      : FULL_PAPER_QUICK_PROMPTS;
 
   const updateChatFontScale = (next: number) => {
     setChatFontScale(next);
@@ -1360,9 +1374,11 @@ export function RightChatPanel({
             <div className="chat-empty-state-title flex items-center gap-2 font-medium text-[#1F2328]">
               <Sparkles className="w-4 h-4 text-[#D97706] shrink-0" />
               <span>
-                {pendingRegion
-                  ? `已锚定第 ${pendingRegion.pdf_page} 页选区，点击快捷提问或自由输入`
-                  : '针对当前论文提问，或划词 / 框选页面图表精读'}
+                {pendingRegions.length >= 2
+                  ? `已锚定 ${pendingRegions.length} 处选区，点击快捷提问或输入对比问题`
+                  : pendingRegions.length === 1
+                    ? `已锚定第 ${pendingRegions[0].pdf_page} 页选区，点击快捷提问或自由输入`
+                    : '针对当前论文提问，或划词 / 框选页面图表精读'}
               </span>
             </div>
             <div className="space-y-1.5">
@@ -1394,78 +1410,142 @@ export function RightChatPanel({
 
             if (msg.role === 'user') {
               const userImages = msg.user_images ?? [];
-              const regionChip = msg.region_meta ?? msg.region_badge ?? null;
-              const chipExcerpt = regionChip?.selected_text
-                ? regionChip.selected_text.length > 26
-                  ? `${regionChip.selected_text.slice(0, 26)}…`
-                  : regionChip.selected_text
-                : '';
+              const regionChips =
+                msg.regions_meta && msg.regions_meta.length > 0
+                  ? msg.regions_meta
+                  : msg.region_badges && msg.region_badges.length > 0
+                    ? msg.region_badges
+                    : msg.region_meta
+                      ? [msg.region_meta]
+                      : msg.region_badge
+                        ? [msg.region_badge]
+                        : [];
+              const multiCropItems = msg.region_crops?.items ?? [];
               return (
                 <div
                   key={msg.message_id ?? `usr-${idx}`}
                   className="group/usr relative ml-auto max-w-[88%] flex flex-col items-end gap-1"
                 >
                   <div className="chat-message-user ios-msg-enter w-full px-3.5 py-2.5 rounded-2xl border border-[#F59E0B]/30 bg-[#FFFBEB] text-[#1F2328] shadow-2xs space-y-2">
-                    {regionChip && (
-                      <button
-                        type="button"
-                        onClick={() => onJumpToRegion?.(regionChip.pdf_page, regionChip.bbox)}
-                        title={`点击回跳并高亮第 ${regionChip.pdf_page} 页原文选区`}
-                        className="ios-press max-w-full inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FDE68A] text-[10.5px] text-[#92400E] cursor-pointer transition-colors"
-                      >
-                        <MapPin className="w-3 h-3 shrink-0" />
-                        <span className="font-mono tabular-nums shrink-0">
-                          p.{regionChip.pdf_page} 选区
-                        </span>
-                        {chipExcerpt && (
-                          <span className="truncate opacity-85">· “{chipExcerpt}”</span>
-                        )}
-                      </button>
-                    )}
-                  {(msg.region_crops?.focus || msg.region_crops?.context) && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {(['focus', 'context'] as const).map((slotKey) => {
-                        const crop = msg.region_crops?.[slotKey];
-                        if (!crop) return null;
-                        const label = slotKey === 'focus' ? '局部选区' : '整图参考';
-                        const caption = crop.name || label;
-                        if (crop.url) {
-                          return (
-                            <AuthCropImage
-                              key={`${crop.url}-${slotKey}`}
-                              url={crop.url}
-                              alt={label}
-                              caption={caption}
-                              onPreview={onPreviewImage}
-                            />
-                          );
-                        }
-                        if (crop.previewUrl) {
+                    {regionChips.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {regionChips.map((chip, chipIdx) => {
+                          const chipNumber = chip.region_index ?? chipIdx + 1;
+                          const chipExcerpt = chip.selected_text
+                            ? chip.selected_text.length > (regionChips.length >= 2 ? 14 : 26)
+                              ? `${chip.selected_text.slice(0, regionChips.length >= 2 ? 14 : 26)}…`
+                              : chip.selected_text
+                            : '';
                           return (
                             <button
-                              key={`crop-preview-${slotKey}`}
+                              key={`rchip-${chipIdx}-${chip.pdf_page}`}
                               type="button"
-                              onClick={() => onPreviewImage(crop.previewUrl as string, caption)}
-                              title="点击放大查看局部裁图"
-                              className="flex flex-col items-center gap-1 p-1 border border-[#FDE68A] rounded-md bg-[#FFFBEB] hover:border-[#D97706] transition-colors cursor-pointer"
+                              onClick={() => onJumpToRegion?.(chip.pdf_page, chip.bbox)}
+                              title={`点击回跳并高亮第 ${chip.pdf_page} 页选区${chip.selected_text ? `：${chip.selected_text}` : ''}`}
+                              className="ios-press max-w-full inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#FDE68A] text-[10.5px] text-[#92400E] cursor-pointer transition-colors"
                             >
-                              <div className="w-[74px] h-[54px] rounded overflow-hidden bg-white flex items-center justify-center">
-                                <img
-                                  src={crop.previewUrl}
-                                  alt={caption}
-                                  className="w-full h-full object-contain"
-                                />
-                              </div>
-                              <span className="text-[10px] font-medium text-[#92400E]">
-                                {label}
+                              <MapPin className="w-3 h-3 shrink-0" />
+                              <span className="font-mono tabular-nums shrink-0">
+                                {regionChips.length >= 2
+                                  ? `#${chipNumber} p.${chip.pdf_page}`
+                                  : `p.${chip.pdf_page} 选区`}
                               </span>
+                              {chipExcerpt && (
+                                <span className="truncate opacity-85">· “{chipExcerpt}”</span>
+                              )}
                             </button>
                           );
-                        }
-                        return null;
-                      })}
-                    </div>
-                  )}
+                        })}
+                      </div>
+                    )}
+                    {multiCropItems.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {multiCropItems.map((crop, cropIdx) => {
+                          const ridx = crop.region_index ?? cropIdx + 1;
+                          const label = `选区 #${ridx}`;
+                          const caption = crop.name || label;
+                          if (crop.url) {
+                            return (
+                              <AuthCropImage
+                                key={`${crop.url}-${ridx}`}
+                                url={crop.url}
+                                alt={label}
+                                caption={caption}
+                                onPreview={onPreviewImage}
+                              />
+                            );
+                          }
+                          if (crop.previewUrl) {
+                            return (
+                              <button
+                                key={`crop-item-preview-${ridx}-${cropIdx}`}
+                                type="button"
+                                onClick={() => onPreviewImage(crop.previewUrl as string, caption)}
+                                title={`点击放大查看 ${label} 局部裁图`}
+                                className="flex flex-col items-center gap-1 p-1 border border-[#FDE68A] rounded-md bg-[#FFFBEB] hover:border-[#D97706] transition-colors cursor-pointer"
+                              >
+                                <div className="w-[74px] h-[54px] rounded overflow-hidden bg-white flex items-center justify-center">
+                                  <img
+                                    src={crop.previewUrl}
+                                    alt={caption}
+                                    className="w-full h-full object-contain"
+                                  />
+                                </div>
+                                <span className="text-[10px] font-medium text-[#92400E]">
+                                  {label}
+                                </span>
+                              </button>
+                            );
+                          }
+                          return null;
+                        })}
+                      </div>
+                    ) : (
+                      (msg.region_crops?.focus || msg.region_crops?.context) && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['focus', 'context'] as const).map((slotKey) => {
+                            const crop = msg.region_crops?.[slotKey];
+                            if (!crop) return null;
+                            const label = slotKey === 'focus' ? '局部选区' : '整图参考';
+                            const caption = crop.name || label;
+                            if (crop.url) {
+                              return (
+                                <AuthCropImage
+                                  key={`${crop.url}-${slotKey}`}
+                                  url={crop.url}
+                                  alt={label}
+                                  caption={caption}
+                                  onPreview={onPreviewImage}
+                                />
+                              );
+                            }
+                            if (crop.previewUrl) {
+                              return (
+                                <button
+                                  key={`crop-preview-${slotKey}`}
+                                  type="button"
+                                  onClick={() => onPreviewImage(crop.previewUrl as string, caption)}
+                                  title="点击放大查看局部裁图"
+                                  className="flex flex-col items-center gap-1 p-1 border border-[#FDE68A] rounded-md bg-[#FFFBEB] hover:border-[#D97706] transition-colors cursor-pointer"
+                                >
+                                  <div className="w-[74px] h-[54px] rounded overflow-hidden bg-white flex items-center justify-center">
+                                    <img
+                                      src={crop.previewUrl}
+                                      alt={caption}
+                                      className="w-full h-full object-contain"
+                                    />
+                                  </div>
+                                  <span className="text-[10px] font-medium text-[#92400E]">
+                                    {label}
+                                  </span>
+                                </button>
+                              );
+                            }
+                            return null;
+                          })}
+                        </div>
+                      )
+                    )}
                   {userImages.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {userImages.map((img, imgIdx) => {
@@ -1703,8 +1783,8 @@ export function RightChatPanel({
 
       {/* Unified Composer */}
       <div className="p-3 bg-white border-t border-[#E6E4DD] shrink-0 space-y-2">
-        {/* Compact quick chips when a region is newly selected while chat already has messages */}
-        {pendingRegion && messages.length > 0 && !busy && !aiLocked && (
+        {/* Compact quick chips when regions are selected while chat already has messages */}
+        {pendingRegions.length > 0 && messages.length > 0 && !busy && !aiLocked && (
           <div className="flex flex-wrap gap-1.5">
             {REGION_QUICK_PROMPTS.map((prompt) => (
               <button
@@ -1716,6 +1796,22 @@ export function RightChatPanel({
                 {prompt}
               </button>
             ))}
+          </div>
+        )}
+
+        {regionNotice && (
+          <div className="px-2.5 py-1.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] text-[11.5px] flex items-center justify-between gap-2">
+            <span>{regionNotice}</span>
+            {onClearRegionNotice && (
+              <button
+                type="button"
+                onClick={onClearRegionNotice}
+                className="p-0.5 rounded hover:bg-[#FEF3C7] cursor-pointer shrink-0"
+                aria-label="关闭选区提示"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         )}
 
@@ -1743,31 +1839,31 @@ export function RightChatPanel({
               : 'border-[#D1D5DB]'
           }`}
         >
-          {pendingRegion && (
+          {pendingRegions.length === 1 && (
             <div className="px-3 py-1.5 bg-[#FEF3C7] border-b border-[#FDE68A] text-[#92400E] text-[11.5px] flex items-center justify-between gap-2">
-              {pendingRegion.crop_focus && (
+              {pendingRegions[0].crop_focus && (
                 <div className="relative shrink-0">
                   <button
                     type="button"
                     onClick={() =>
                       onPreviewImage(
-                        pendingRegion.crop_focus!.dataUrl,
-                        `第 ${pendingRegion.pdf_page} 页局部裁图`
+                        pendingRegions[0].crop_focus!.dataUrl,
+                        `第 ${pendingRegions[0].pdf_page} 页局部裁图`
                       )
                     }
                     title="点击放大预览将发送的局部高清裁图"
                     className="block w-12 h-10 rounded-md overflow-hidden border border-[#F59E0B]/50 bg-white cursor-pointer"
                   >
                     <img
-                      src={pendingRegion.crop_focus.dataUrl}
-                      alt={pendingRegion.crop_focus.name}
+                      src={pendingRegions[0].crop_focus.dataUrl}
+                      alt={pendingRegions[0].crop_focus.name}
                       className="w-full h-full object-contain"
                     />
                   </button>
                   {onClearPendingRegionCrop && (
                     <button
                       type="button"
-                      onClick={onClearPendingRegionCrop}
+                      onClick={() => onClearPendingRegionCrop(0)}
                       title="仅移除局部裁图（保留纯选区坐标）"
                       aria-label="仅移除局部裁图"
                       className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#1C1917] text-white flex items-center justify-center shadow-xs hover:bg-[#DC2626] transition-colors cursor-pointer"
@@ -1777,31 +1873,133 @@ export function RightChatPanel({
                   )}
                 </div>
               )}
-              <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onJumpToRegion?.(pendingRegions[0].pdf_page, pendingRegions[0].bbox)
+                }
+                title="点击定位到 PDF 对应页选区（再次框选可自动追加）"
+                className="min-w-0 flex-1 text-left cursor-pointer"
+              >
                 <div className="font-medium font-mono tabular-nums truncate">
-                  {activeThreadId ? '追问选区 · ' : '已选'}第 {pendingRegion.pdf_page} 页 [
-                  {pendingRegion.bbox.map((v) => Math.round(v)).join(', ')}]
+                  <span className="inline-flex items-center px-1 py-0 mr-1 rounded bg-[#B45309] text-white text-[10px] font-semibold">
+                    #1
+                  </span>
+                  {activeThreadId ? '追问选区 · ' : '已选'}第 {pendingRegions[0].pdf_page} 页 [
+                  {pendingRegions[0].bbox.map((v) => Math.round(v)).join(', ')}]
                 </div>
-                {pendingRegion.crop_focus && (
+                {pendingRegions[0].crop_focus && (
                   <div className="text-[10.5px] text-[#B45309] truncate">
-                    已附局部高清裁图（点 × 可仅留坐标）
+                    已附局部高清裁图（点 × 可仅留坐标 · 再框选可追加）
                   </div>
                 )}
-                {pendingRegion.selected_text && (
+                {pendingRegions[0].selected_text && (
                   <div className="text-[11px] text-[#B45309] truncate">
-                    “{pendingRegion.selected_text}”
+                    “{pendingRegions[0].selected_text}”
                   </div>
                 )}
-              </div>
+              </button>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={onClearPendingRegion}
+                  onClick={() => onRemovePendingRegion(0)}
                   title="清除选区"
+                  aria-label="清除选区"
                   className="p-0.5 rounded hover:bg-[#FDE68A] text-[#92400E] cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
+              </div>
+            </div>
+          )}
+
+          {pendingRegions.length >= 2 && (
+            <div className="px-2.5 py-2 bg-[#FEF3C7]/90 border-b border-[#FDE68A] text-[#92400E] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-medium">
+                  已选 <span className="font-mono tabular-nums">{pendingRegions.length}/4</span> 个选区（点击芯片定位 PDF）
+                </span>
+                <button
+                  type="button"
+                  onClick={onClearAllPendingRegions}
+                  className="px-1.5 py-0.5 rounded hover:bg-[#FDE68A] text-[10.5px] font-medium text-[#92400E] cursor-pointer transition-colors"
+                >
+                  清空
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {pendingRegions.map((region, idx) => {
+                  const excerptRaw = (region.selected_text ?? '').trim();
+                  const chipLabel = excerptRaw
+                    ? excerptRaw.length > 14
+                      ? `${excerptRaw.slice(0, 14)}…`
+                      : excerptRaw
+                    : '图表/公式选区';
+                  return (
+                    <div
+                      key={region.id ?? `pr-chip-${idx}-${region.pdf_page}`}
+                      className="inline-flex items-center gap-1.5 pl-1.5 pr-1 py-1 rounded-lg bg-white/90 border border-[#F59E0B]/45 max-w-full shadow-2xs"
+                    >
+                      {region.crop_focus && (
+                        <div className="relative shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPreviewImage(
+                                region.crop_focus!.dataUrl,
+                                `选区 #${idx + 1} · 第 ${region.pdf_page} 页局部裁图`
+                              )
+                            }
+                            title="点击放大预览局部裁图"
+                            className="block w-8 h-7 rounded overflow-hidden border border-[#FDE68A] bg-white cursor-pointer"
+                          >
+                            <img
+                              src={region.crop_focus.dataUrl}
+                              alt={region.crop_focus.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </button>
+                          {onClearPendingRegionCrop && (
+                            <button
+                              type="button"
+                              onClick={() => onClearPendingRegionCrop(idx)}
+                              title="仅移除此选区的裁图（保留坐标）"
+                              aria-label={`仅移除选区 #${idx + 1} 的裁图`}
+                              className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#1C1917] text-white flex items-center justify-center hover:bg-[#DC2626] transition-colors cursor-pointer"
+                            >
+                              <X className="w-2 h-2" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onJumpToRegion?.(region.pdf_page, region.bbox)}
+                        title={`定位到第 ${region.pdf_page} 页选区 #${idx + 1}${excerptRaw ? `：${excerptRaw}` : ''}`}
+                        className="inline-flex items-center gap-1 min-w-0 text-left text-[11px] cursor-pointer"
+                      >
+                        <span className="px-1 py-0 rounded bg-[#B45309] text-white font-mono text-[9.5px] font-semibold shrink-0">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-mono tabular-nums text-[10.5px] font-medium shrink-0">
+                          p.{region.pdf_page}
+                        </span>
+                        <span className="truncate max-w-[96px] text-[#B45309]">
+                          {chipLabel}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemovePendingRegion(idx)}
+                        title={`移除选区 #${idx + 1}`}
+                        aria-label={`移除选区 #${idx + 1}`}
+                        className="p-0.5 rounded hover:bg-[#FEF3C7] text-[#92400E] cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1949,7 +2147,10 @@ export function RightChatPanel({
                   !paperId ||
                   aiLocked ||
                   compressingImages ||
-                  (!input.trim() && pendingImages.length === 0 && !pendingQuote)
+                  (!input.trim() &&
+                    pendingImages.length === 0 &&
+                    pendingRegions.length === 0 &&
+                    !pendingQuote)
                 }
                 className="ios-press h-8 px-3.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] disabled:opacity-40 text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed shrink-0 transition-colors shadow-xs"
               >

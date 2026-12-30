@@ -367,6 +367,44 @@ def _resolve_user_image_paths(raw_images: Any) -> list[Path]:
     return paths
 
 
+def _resolve_focus_crop_entries(
+    raw_list: Any,
+    raw_single: Any,
+    *,
+    max_items: int = 2,
+) -> list[tuple[int | None, Path]]:
+    """解析可选的多选区或单选区局部裁图路径列表（最多 `max_items` 张）。
+
+    多选区条目保留 1-based `region_index` 用于编号标签；旧单选区条目保持 `None` 兼容原有文案。
+    """
+    entries: list[tuple[int | None, Path]] = []
+    seen_paths: set[str] = set()
+    if isinstance(raw_list, (list, tuple)):
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            path = _resolve_single_image_path(item)
+            if path is None:
+                continue
+            key = str(path.resolve())
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            raw_idx = item.get("region_index")
+            ridx = (
+                raw_idx
+                if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 1
+                else None
+            )
+            entries.append((ridx, path))
+            if len(entries) >= max_items:
+                return entries
+    single_path = _resolve_single_image_path(raw_single)
+    if single_path is not None and not entries:
+        entries.append((None, single_path))
+    return entries
+
+
 def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
     """构造基于 OpenAI 兼容接口的默认意图路由与查询规划器。
 
@@ -381,15 +419,18 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
         """调用对话模型生成结构化路由与子查询计划。
 
         参数：
-            payload：包含 `question`、`history` 和可选 `origin_anchor` 的上下文字典。
+            payload：包含 `question`、`history` 和可选 `origin_anchor` / `origin_anchors` 的上下文字典。
         """
         paper_prefix, clean_payload = _split_prefix_payload(payload)
         raw_user_images = clean_payload.pop("user_images", None)
         # 必须先 pop 掉局部裁图路径槽位再序列化 JSON，严禁将本地路径泄漏给模型文本。
         raw_focus_crop = clean_payload.pop("region_crop_focus", None)
+        raw_focus_crop_list = clean_payload.pop("region_crop_focus_list", None)
         user_image_paths = _resolve_user_image_paths(raw_user_images)
-        focus_crop_path = _resolve_single_image_path(raw_focus_crop)
-        has_any_image = bool(user_image_paths or focus_crop_path)
+        focus_crop_entries = _resolve_focus_crop_entries(
+            raw_focus_crop_list, raw_focus_crop, max_items=2
+        )
+        has_any_image = bool(user_image_paths or focus_crop_entries)
         shared_system = _build_shared_system_prompt(paper_prefix)
         user_prompt = f"{_PLANNER_SYSTEM_PROMPT}\n\n输入载荷：\n{json.dumps(clean_payload, ensure_ascii=False)}"
         if has_any_image:
@@ -403,18 +444,18 @@ def make_vlm_planner(client: OpenAI, model: str) -> PlannerCaller:
                         "image_url": {"url": _encode_image_data_url(img_path)},
                     }
                 )
-            if focus_crop_path is not None:
-                user_content.append(
-                    {
-                        "type": "text",
-                        "text": "[当前论文选区局部裁图（仅用于读出框内术语/模块名）]",
-                    }
+            for ridx, crop_path in focus_crop_entries:
+                label = (
+                    f"[当前论文选区 #{ridx} 局部裁图（仅用于读出框内术语/模块名）]"
+                    if ridx is not None
+                    else "[当前论文选区局部裁图（仅用于读出框内术语/模块名）]"
                 )
+                user_content.append({"type": "text", "text": label})
                 user_content.append(
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": _encode_thumbnail_data_url(focus_crop_path, max_edge=512)
+                            "url": _encode_thumbnail_data_url(crop_path, max_edge=512)
                         },
                     }
                 )
@@ -477,20 +518,29 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
         paper_prefix, clean_payload = _split_prefix_payload(payload)
         # 必须先 pop 掉局部裁图路径槽位再序列化 JSON，严禁将本地路径泄漏给模型文本。
         raw_focus_crop = clean_payload.pop("region_crop_focus", None)
-        focus_crop_path = _resolve_single_image_path(raw_focus_crop)
+        raw_focus_crop_list = clean_payload.pop("region_crop_focus_list", None)
+        focus_crop_entries = _resolve_focus_crop_entries(
+            raw_focus_crop_list, raw_focus_crop, max_items=2
+        )
         shared_system = _build_shared_system_prompt(paper_prefix)
         user_prompt = f"{_REFLECTOR_SYSTEM_PROMPT}\n\n输入载荷：\n{json.dumps(clean_payload, ensure_ascii=False)}"
-        if focus_crop_path is not None:
-            user_content: str | list[dict[str, Any]] = [
-                {"type": "text", "text": user_prompt},
-                {"type": "text", "text": "[当前论文选区局部裁图（Focus）]"},
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": _encode_thumbnail_data_url(focus_crop_path, max_edge=512)
-                    },
-                },
-            ]
+        if focus_crop_entries:
+            user_content: str | list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            for ridx, crop_path in focus_crop_entries:
+                label = (
+                    f"[当前论文选区 #{ridx} 高清局部裁图（Focus）]"
+                    if ridx is not None
+                    else "[当前论文选区局部裁图（Focus）]"
+                )
+                user_content.append({"type": "text", "text": label})
+                user_content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": _encode_thumbnail_data_url(crop_path, max_edge=512)
+                        },
+                    }
+                )
         else:
             user_content = user_prompt
 
@@ -509,7 +559,7 @@ def make_vlm_reflector(client: OpenAI, model: str) -> ReflectorCaller:
             )
         except Exception as exc:
             # 附带图片遇到非视觉模型时立即快速失败，避免静默降级后 Answerer 必然再报错。
-            if focus_crop_path is not None and _is_vision_unsupported_error(exc):
+            if focus_crop_entries and _is_vision_unsupported_error(exc):
                 raise ValueError(_VISION_UNSUPPORTED_MESSAGE) from exc
             raise
         _record_openai_usage(response)

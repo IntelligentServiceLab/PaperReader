@@ -27,15 +27,19 @@ from ...llm_errors import log_llm_error
 from ...rag_answer import AnswerCaller
 from ..security import extract_user_llm_context_window, extract_user_llm_custom_headers
 from ..context import (
+    DEFAULT_REGION_QUESTION,
     DEFAULT_VISUAL_QUESTION,
+    MAX_ASK_REGIONS,
     AppContext,
     delete_thread_user_images,
     enrich_message_user_images,
     enrich_region_crops,
     enrich_sent_images,
     enrich_user_images,
+    save_multi_region_crops,
     save_region_crops,
     save_user_images,
+    validate_and_decode_multi_region_crops,
     validate_and_decode_region_crops,
     validate_and_decode_user_images,
 )
@@ -63,19 +67,44 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    def _parse_multi_regions(region_payloads: list[Any] | None) -> list[tuple[Region, str]]:
+        """校验多选区数组配额及每项 0–1000 归一化坐标，返回 `(Region, selected_text)` 列表。"""
+        items = list(region_payloads or [])
+        if not items:
+            return []
+        if len(items) > MAX_ASK_REGIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"单次提问最多同时附加 {MAX_ASK_REGIONS} 个选区。",
+            )
+        parsed: list[tuple[Region, str]] = []
+        for idx, item in enumerate(items, start=1):
+            try:
+                reg = Region(pdf_page=item.pdf_page, bbox=item.bbox)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"第 {idx} 个选区坐标非法：{exc}") from exc
+            parsed.append((reg, str(getattr(item, "selected_text", "") or "")))
+        return parsed
+
     def _remove_saved_image_files(
         saved_user_images: list[dict[str, Any]],
-        saved_region_crops: dict[str, dict[str, Any]],
+        saved_region_crops: dict[str, Any],
     ) -> None:
-        """在已有会话续聊失败时，仅精确删除本次请求新落盘的图片文件，绝不影响该会话历史图片。"""
+        """在已有会话续聊失败时，仅精确删除本次请求新落盘的图片文件（含多选区 items），绝不影响历史图片。"""
         candidates: list[str] = []
         for item in saved_user_images or []:
             if isinstance(item, dict) and item.get("abs_path"):
                 candidates.append(str(item["abs_path"]))
         if isinstance(saved_region_crops, dict):
-            for slot in saved_region_crops.values():
+            for key in ("focus", "context"):
+                slot = saved_region_crops.get(key)
                 if isinstance(slot, dict) and slot.get("abs_path"):
                     candidates.append(str(slot["abs_path"]))
+            raw_items = saved_region_crops.get("items")
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if isinstance(item, dict) and item.get("abs_path"):
+                        candidates.append(str(item["abs_path"]))
         for raw_path in candidates:
             try:
                 Path(raw_path).unlink(missing_ok=True)
@@ -102,13 +131,47 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
         """
         cleaned_question = (req.question or "").strip()
         decoded_images = validate_and_decode_user_images(req.images)
-        decoded_region_crops = validate_and_decode_region_crops(req.region_crops)
-        if not cleaned_question and not decoded_images and not decoded_region_crops:
-            raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
-        if not cleaned_question and (decoded_images or decoded_region_crops):
-            cleaned_question = DEFAULT_VISUAL_QUESTION
+        has_multi_regions = bool(req.regions)
+        multi_regions = _parse_multi_regions(req.regions) if has_multi_regions else []
+        decoded_multi_crops = (
+            validate_and_decode_multi_region_crops(req.regions) if has_multi_regions else []
+        )
+        decoded_region_crops = (
+            {} if has_multi_regions else validate_and_decode_region_crops(req.region_crops)
+        )
+        if (
+            not cleaned_question
+            and not decoded_images
+            and not decoded_region_crops
+            and not decoded_multi_crops
+            and not multi_regions
+        ):
+            raise HTTPException(status_code=400, detail="问题、图片或论文选区至少提供一项。")
+        if not cleaned_question:
+            cleaned_question = (
+                DEFAULT_VISUAL_QUESTION
+                if (decoded_images or decoded_region_crops or decoded_multi_crops)
+                else DEFAULT_REGION_QUESTION
+            )
         # 在保存图片或获取全局锁前先完成选区坐标校验，确保非法坐标立即返回 HTTP 400。
-        validated_region = _parse_optional_region(req.region)
+        validated_region = (
+            multi_regions[0][0]
+            if multi_regions
+            else _parse_optional_region(req.region)
+        )
+        effective_selected_text = (
+            multi_regions[0][1] if multi_regions else req.selected_text
+        )
+
+        def _save_request_region_crops(mineru_dir: Path, thread_id: str) -> dict[str, Any]:
+            if has_multi_regions:
+                saved_items = save_multi_region_crops(
+                    decoded_multi_crops, mineru_dir=mineru_dir, thread_id=thread_id
+                )
+                return {"items": saved_items} if saved_items else {}
+            return save_region_crops(
+                decoded_region_crops, mineru_dir=mineru_dir, thread_id=thread_id
+            )
 
         default_budget = RunBudget()
         budget = RunBudget(
@@ -154,9 +217,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=req.thread_id
                         )
-                        saved_region_crops = save_region_crops(
-                            decoded_region_crops, mineru_dir=mineru_dir, thread_id=req.thread_id
-                        )
+                        saved_region_crops = _save_request_region_crops(mineru_dir, req.thread_id)
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
                     try:
@@ -164,7 +225,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                             req.thread_id,
                             cleaned_question,
                             override_region=validated_region,
-                            override_selected_text=req.selected_text,
+                            override_selected_text=effective_selected_text,
+                            override_regions=multi_regions or None,
                             budget=budget,
                             user_images=saved_user_images or None,
                             region_crops=saved_region_crops or None,
@@ -195,9 +257,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         saved_user_images = save_user_images(
                             decoded_images, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
                         )
-                        saved_region_crops = save_region_crops(
-                            decoded_region_crops, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
-                        )
+                        saved_region_crops = _save_request_region_crops(mineru_dir, opened["thread_id"])
                     except ValueError as exc:
                         raise HTTPException(status_code=400, detail=str(exc)) from exc
                     try:
@@ -205,7 +265,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                             opened["thread_id"],
                             cleaned_question,
                             override_region=validated_region,
-                            override_selected_text=req.selected_text,
+                            override_selected_text=effective_selected_text,
+                            override_regions=multi_regions or None,
                             budget=budget,
                             user_images=saved_user_images or None,
                             region_crops=saved_region_crops or None,
@@ -228,15 +289,14 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     saved_user_images = save_user_images(
                         decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
                     )
-                    saved_region_crops = save_region_crops(
-                        decoded_region_crops, mineru_dir=mineru_dir, thread_id=new_thread_id
-                    )
+                    saved_region_crops = _save_request_region_crops(mineru_dir, new_thread_id)
                     try:
                         if req.pin_annotation:
                             result = service.ask_with_selection(
                                 cleaned_question,
                                 validated_region,
-                                selected_text=req.selected_text,
+                                selected_text=effective_selected_text,
+                                regions=multi_regions or None,
                                 note=req.note,
                                 thread_id=new_thread_id,
                                 budget=budget,
@@ -251,7 +311,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                             result = service.ask_new_thread(
                                 cleaned_question,
                                 region=validated_region,
-                                selected_text=req.selected_text,
+                                selected_text=effective_selected_text,
+                                regions=multi_regions or None,
                                 thread_id=new_thread_id,
                                 budget=budget,
                                 user_images=saved_user_images or None,
@@ -591,12 +652,17 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
             req.region_crops is not None
             and (req.region_crops.focus is not None or req.region_crops.context is not None)
         )
-        if not (req.question or "").strip() and not req.images and not has_crops:
-            raise HTTPException(status_code=400, detail="问题或图片至少提供一项。")
+        has_regions = bool(req.regions)
+        if not (req.question or "").strip() and not req.images and not has_crops and not has_regions:
+            raise HTTPException(status_code=400, detail="问题、图片或论文选区至少提供一项。")
         # 在开启 SSE 流与获取全局锁前完成图片与选区坐标校验，不合法时直接返回 400。
         validate_and_decode_user_images(req.images)
-        validate_and_decode_region_crops(req.region_crops)
-        _parse_optional_region(req.region)
+        if has_regions:
+            _parse_multi_regions(req.regions)
+            validate_and_decode_multi_region_crops(req.regions)
+        else:
+            validate_and_decode_region_crops(req.region_crops)
+            _parse_optional_region(req.region)
 
         events_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
