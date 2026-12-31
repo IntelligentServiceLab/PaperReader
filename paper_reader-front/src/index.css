@@ -856,13 +856,21 @@
   z-index: 1;
 }
 
-/* 顶部导航栏：统一 Apple Books 温润磨砂炭灰顶栏 */
+/* 顶部导航栏：全站夜间统一纯炭灰零实时重模糊，保障滚动、侧栏推挤与 PDF 缩放 60fps */
 :root[data-theme="night"] .ios-glass-bar {
-  background-color: rgba(28, 28, 30, 0.84);
-  backdrop-filter: saturate(140%) blur(18px);
-  -webkit-backdrop-filter: saturate(140%) blur(18px);
+  background-color: #1C1C1E;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   box-shadow: none;
+}
+
+:root[data-theme="night"] .edge-handle,
+:root[data-theme="night"] .split-fold-handle,
+:root[data-theme="night"] button[title="展开右侧 AI 助手 (Alt+J)"] {
+  background-color: rgba(37, 37, 40, 0.94);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* 卡片：纯净无偏色炭灰表面 + 极轻阴影 */
@@ -927,8 +935,8 @@
 :root[data-theme="night"] header .ios-modal-enter {
   background-color: #2A2A2D;
   border-color: rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
 }
 
@@ -1745,8 +1753,10 @@
 }
 
 :root[data-theme="night"] .ios-bulk-bar {
-  background-color: rgba(37, 37, 40, 0.94);
+  background-color: rgba(37, 37, 40, 0.96);
   border-color: rgba(255, 255, 255, 0.10);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.46);
 }
 
@@ -1766,6 +1776,8 @@
 :root[data-theme="night"] .ios-floating-menu {
   background-color: rgba(37, 37, 40, 0.98);
   border-color: rgba(255, 255, 255, 0.12);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
 }
 
@@ -1999,49 +2011,54 @@
   scrollbar-width: none;
 }
 
-/* 桌面端三栏推挤式侧边栏过渡：采用统一 Apple/macOS 原生曲线，与合成层 PDF 缩放同步 360ms */
+/* 桌面端三栏推挤式侧边栏：展开 0ms 瞬切零停顿，收起保留 180ms 轻快收回动画 */
 .sidebar-shell {
-  transition: width var(--dur-panel) var(--ease-smooth);
   contain: layout style;
 }
 
+.sidebar-shell[aria-hidden="true"] {
+  transition: width 180ms var(--ease-press);
+}
+
 .sidebar-inner {
-  /* 隔离内层布局/绘制，展开时内容随空间打开柔和浮现 */
+  /* 隔离内层布局/绘制，展开瞬间清晰就位 */
   contain: layout style paint;
-  transition: opacity 240ms var(--ease-smooth) 30ms;
 }
 
 .sidebar-inner-collapsed {
-  /* 收起时内容略早柔和淡出，避免像断头台一样硬切 */
+  /* 收起时内容轻柔淡出随外框收回边缘，避免断头台硬切 */
   opacity: 0;
-  transition: opacity 150ms ease-out 0ms;
+  transition: opacity 140ms ease-out;
 }
 
 .sidebar-resizer {
-  transition:
-    width var(--dur-panel) var(--ease-smooth),
-    opacity var(--dur-base) ease;
+  /* 展开瞬切就位 */
 }
 
 .sidebar-resizer-collapsed {
   width: 0 !important;
   opacity: 0;
   pointer-events: none;
+  transition: width 180ms var(--ease-press), opacity 140ms ease-out;
 }
 
 .sidebar-shell-resizing {
   transition: none !important;
 }
 
-/* 中央阅读区连续三槽弹性分栏（原文 / 中英对照 / 纯译文），与侧栏共用统一曲线 */
+/* 中央阅读区连续三槽分栏（原文 / 中英对照 / 纯译文）：与侧栏统一，展开 0ms 瞬切，收起 180ms 柔和收回 */
 .split-pane-shell {
-  transition: width var(--dur-panel) var(--ease-smooth);
   contain: layout style;
 }
 
-/* 动画进行期间暂停把手毛玻璃重采样与译文 max-width 过渡，消除起止爆帧与双重拉扯 */
+.split-pane-shell[aria-hidden="true"] {
+  transition: width 180ms var(--ease-press);
+}
+
+/* 动画进行期间暂停把手与顶栏毛玻璃重采样及译文 max-width 过渡，消除起止爆帧与双重拉扯 */
 [data-layout-animating="true"] .edge-handle,
-[data-layout-animating="true"] .split-fold-handle {
+[data-layout-animating="true"] .split-fold-handle,
+[data-layout-animating="true"] .ios-glass-bar {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -2051,25 +2068,24 @@
 }
 
 .split-pane-inner {
-  transition: opacity 200ms var(--ease-smooth) 20ms;
+  contain: layout style;
 }
 
 .split-pane-inner-collapsed {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease-out 0ms;
+  transition: opacity 140ms ease-out;
 }
 
 .split-resizer-shell {
-  transition:
-    width var(--dur-panel) var(--ease-smooth),
-    opacity var(--dur-base) ease;
+  /* 展开瞬切就位 */
 }
 
 .split-resizer-collapsed {
   width: 0 !important;
   opacity: 0;
   pointer-events: none;
+  transition: width 180ms var(--ease-press), opacity 140ms ease-out;
 }
 
 /* 贴在译文窗口左缘的竖排叠放双胶囊折叠把手：与 .edge-handle 视觉 DNA 完全一致 */

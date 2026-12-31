@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useMemo, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { Sparkles } from 'lucide-react';
 import { PaneEdgeHandle } from '../../components/PaneEdgeHandle';
@@ -320,139 +320,20 @@ export function WorkbenchCenterPane({
     return { equationBBoxesByPage: eqMap, textBBoxesByPage: txtMap, visualBBoxesByPage: visMap };
   }, [translation]);
 
-  const transSlotRef = useRef<HTMLDivElement | null>(null);
-  const transInnerRef = useRef<HTMLDivElement | null>(null);
-  const prevLayoutKeyRef = useRef<string | undefined>(layoutTransitionKey);
-  const transLockTimerRef = useRef<number | null>(null);
-  const transUnlockRafRef = useRef<number | null>(null);
-  const lastTransWidthRef = useRef<number>(expectedTransWidth ?? 0);
-
-  // 单一译文内层宽锁：覆盖侧栏与视图全部切换，动画期暂标 data-layout-animating 并对齐 transitionend 错帧释放
-  useLayoutEffect(() => {
-    const prevKey = prevLayoutKeyRef.current;
-    prevLayoutKeyRef.current = layoutTransitionKey;
-    const innerEl = transInnerRef.current;
-    const slotEl = transSlotRef.current;
-    const centerEl = centerSplitAreaRef.current;
-    if (!innerEl) return;
-
-    const clearLockNow = () => {
-      if (transLockTimerRef.current !== null) {
-        window.clearTimeout(transLockTimerRef.current);
-        transLockTimerRef.current = null;
-      }
-      if (transUnlockRafRef.current !== null) {
-        window.cancelAnimationFrame(transUnlockRafRef.current);
-        transUnlockRafRef.current = null;
-      }
-      innerEl.style.width = '';
-      innerEl.style.minWidth = '';
-      if (centerEl) {
-        delete centerEl.dataset.layoutAnimating;
-      }
-    };
-
-    if (isResizingLayout) {
-      clearLockNow();
-      return;
-    }
-
-    if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
-      if (expectedTransWidth && expectedTransWidth > 0 && translationViewMode !== 'off') {
-        lastTransWidthRef.current = expectedTransWidth;
-      }
-      return;
-    }
-
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) {
-      clearLockNow();
-      return;
-    }
-
-    clearLockNow();
-
-    const measuredW = innerEl.getBoundingClientRect().width;
-    const lockW =
-      translationViewMode === 'off'
-        ? Math.max(measuredW, lastTransWidthRef.current)
-        : expectedTransWidth && expectedTransWidth > 0
-          ? Math.max(measuredW, expectedTransWidth)
-          : Math.max(measuredW, lastTransWidthRef.current);
-
-    if (centerEl) {
-      centerEl.dataset.layoutAnimating = 'true';
-    }
-    if (lockW > 0) {
-      const px = `${Math.round(lockW)}px`;
-      innerEl.style.width = px;
-      innerEl.style.minWidth = px;
-      if (translationViewMode !== 'off' && expectedTransWidth && expectedTransWidth > 0) {
-        lastTransWidthRef.current = expectedTransWidth;
-      }
-    }
-
-    let settled = false;
-    const releaseNextFrame = () => {
-      if (settled) return;
-      settled = true;
-      slotEl?.removeEventListener('transitionend', onTransitionEnd);
-      if (transLockTimerRef.current !== null) {
-        window.clearTimeout(transLockTimerRef.current);
-        transLockTimerRef.current = null;
-      }
-      // 延后 1 帧释放译文宽锁，避开 PDF transform → targetScale 原子提交帧
-      transUnlockRafRef.current = window.requestAnimationFrame(() => {
-        transUnlockRafRef.current = null;
-        innerEl.style.width = '';
-        innerEl.style.minWidth = '';
-        if (centerEl) {
-          delete centerEl.dataset.layoutAnimating;
-        }
-      });
-    };
-
-    const onTransitionEnd = (ev: TransitionEvent) => {
-      if (ev.target === slotEl && ev.propertyName === 'width') {
-        releaseNextFrame();
-      }
-    };
-    slotEl?.addEventListener('transitionend', onTransitionEnd);
-    transLockTimerRef.current = window.setTimeout(releaseNextFrame, 290);
-
-    return () => {
-      settled = true;
-      slotEl?.removeEventListener('transitionend', onTransitionEnd);
-      if (transLockTimerRef.current !== null) {
-        window.clearTimeout(transLockTimerRef.current);
-        transLockTimerRef.current = null;
-      }
-      if (transUnlockRafRef.current !== null) {
-        window.cancelAnimationFrame(transUnlockRafRef.current);
-        transUnlockRafRef.current = null;
-      }
-      if (centerEl) {
-        delete centerEl.dataset.layoutAnimating;
-      }
-    };
-  }, [layoutTransitionKey, translationViewMode, expectedTransWidth, isResizingLayout, centerSplitAreaRef]);
-
   const isSplit = translationViewMode === 'split';
   const isOnly = translationViewMode === 'only';
   const isOff = translationViewMode === 'off';
 
-  const pdfSlotWidth = isOnly
-    ? '0%'
+  const pdfSlotStyle = isOnly
+    ? { width: '0%' }
     : isSplit
-      ? `calc(${splitLeftPct}% - 4px)`
-      : '100%';
-  const transSlotWidth = isOnly
-    ? '100%'
+      ? { width: `calc(${splitLeftPct}% - 4px)` }
+      : undefined;
+  const transSlotStyle = isOff
+    ? { width: '0%' }
     : isSplit
-      ? `calc(${100 - splitLeftPct}% - 4px)`
-      : '0%';
+      ? { width: `calc(${100 - splitLeftPct}% - 4px)` }
+      : undefined;
 
   return (
     <div
@@ -464,8 +345,8 @@ export function WorkbenchCenterPane({
       <div
         aria-hidden={isOnly}
         inert={isOnly}
-        style={{ width: pdfSlotWidth }}
-        className={`split-pane-shell relative shrink-0 min-w-0 flex min-h-0 overflow-hidden ${
+        style={pdfSlotStyle}
+        className={`split-pane-shell relative ${isOff ? 'flex-1' : 'shrink-0'} min-w-0 flex min-h-0 overflow-hidden ${
           isResizingLayout ? 'sidebar-shell-resizing' : ''
         }`}
       >
@@ -565,16 +446,14 @@ export function WorkbenchCenterPane({
       />
 
       <div
-        ref={transSlotRef}
         aria-hidden={isOff}
         inert={isOff}
-        style={{ width: transSlotWidth }}
-        className={`split-pane-shell relative shrink-0 min-w-0 flex min-h-0 overflow-hidden ${
+        style={transSlotStyle}
+        className={`split-pane-shell relative ${isOnly ? 'flex-1' : 'shrink-0'} min-w-0 flex min-h-0 overflow-hidden ${
           isResizingLayout ? 'sidebar-shell-resizing' : ''
         }`}
       >
         <div
-          ref={transInnerRef}
           className={`split-pane-inner flex-1 min-w-0 flex min-h-0 overflow-hidden ${
             isOff ? 'split-pane-inner-collapsed' : ''
           } ${isResizingLayout ? 'sidebar-shell-resizing' : ''}`}
@@ -645,7 +524,7 @@ export function WorkbenchCenterPane({
           type="button"
           onClick={onExpandRight}
           title="展开右侧 AI 助手 (Alt+J)"
-          className="ios-press ios-popover-enter absolute right-5 bottom-5 z-30 h-10 px-4 rounded-full bg-white/88 backdrop-blur-xl border border-black/10 shadow-[0_10px_28px_rgba(28,25,23,0.14)] hover:border-[#D97706]/50 text-[13px] font-medium text-[#1F2328] inline-flex items-center gap-2 cursor-pointer transition-all"
+          className="ios-press ios-popover-enter absolute right-5 bottom-5 z-30 h-10 px-4 rounded-full bg-white/95 backdrop-blur-sm border border-black/10 shadow-[0_10px_28px_rgba(28,25,23,0.14)] hover:border-[#D97706]/50 text-[13px] font-medium text-[#1F2328] inline-flex items-center gap-2 cursor-pointer transition-colors"
         >
           <Sparkles className="w-4 h-4 text-[#D97706]" />
           <span>

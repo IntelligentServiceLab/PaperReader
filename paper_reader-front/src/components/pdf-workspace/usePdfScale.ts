@@ -18,9 +18,7 @@ const ZOOM_SENSITIVITY = 0.0018;
 // 单次滚轮事件像素限幅，避免高惯性甩动产生极端跳变
 const MAX_WHEEL_DELTA_PX = 160;
 const RENDER_SCALE_DEBOUNCE_MS = 200;
-// 与 CSS .sidebar-shell / .split-pane-shell 完全一致的时长与曲线，全程走 GPU transform 零 React 重渲染
-const SIDEBAR_ANIM_DURATION_MS = 260;
-const SIDEBAR_EASING_CSS = 'cubic-bezier(0.32, 0.72, 0, 1)';
+const SIDEBAR_COLLAPSE_DURATION_MS = 180;
 
 function calcFitScaleForWidth(
   clientWidth: number,
@@ -82,30 +80,6 @@ function clearGpuZoomStyles(pagesLayer: HTMLDivElement | null | undefined, conta
   }
 }
 
-function applyGpuZoomStyles(
-  pagesLayer: HTMLDivElement,
-  container: HTMLDivElement,
-  originY: number,
-  startDx: number,
-  endDx: number,
-  ratio: number,
-  onStartRaf: (id: number | null) => void
-) {
-  // 动画期间暂隐水平滚动条，防止缩小时闪烁滚动条
-  container.style.overflowX = 'hidden';
-  pagesLayer.style.transformOrigin = `50% ${originY.toFixed(1)}px`;
-  pagesLayer.style.willChange = 'transform';
-  // 先锁定起始帧，下一帧 rAF 再挂目标 transform，彻底消除 void offsetWidth 强制同步回流
-  pagesLayer.style.transition = 'none';
-  pagesLayer.style.transform = `translateX(${startDx.toFixed(2)}px) scale(1)`;
-  const rafId = window.requestAnimationFrame(() => {
-    onStartRaf(null);
-    pagesLayer.style.transition = `transform ${SIDEBAR_ANIM_DURATION_MS}ms ${SIDEBAR_EASING_CSS}`;
-    pagesLayer.style.transform = `translateX(${endDx.toFixed(2)}px) scale(${ratio.toFixed(5)})`;
-  });
-  onStartRaf(rafId);
-}
-
 function normalizeWheelDeltaY(ev: WheelEvent): number {
   let delta = ev.deltaY;
   if (ev.deltaMode === 1) {
@@ -153,8 +127,7 @@ export function usePdfScale({
   const lastContainerWidthRef = useRef(0);
   const basePageWidthRef = useRef<number | null>(null);
   const expectedPdfWidthRef = useRef(expectedPdfWidth);
-  const fitAnimTimerRef = useRef<number | null>(null);
-  const startZoomRafRef = useRef<number | null>(null);
+  const fitCollapseTimerRef = useRef<number | null>(null);
   const isSidebarAnimatingRef = useRef(false);
   const layoutTransitionUntilRef = useRef(0);
   const pendingGpuCleanupRef = useRef(false);
@@ -244,9 +217,9 @@ export function usePdfScale({
     lastCenterAnchorRef.current = null;
     pendingDeltaYRef.current = 0;
     basePageWidthRef.current = null;
-    if (fitAnimTimerRef.current !== null) {
-      window.clearTimeout(fitAnimTimerRef.current);
-      fitAnimTimerRef.current = null;
+    if (fitCollapseTimerRef.current !== null) {
+      window.clearTimeout(fitCollapseTimerRef.current);
+      fitCollapseTimerRef.current = null;
     }
     clearGpuZoomStyles(pagesLayerRef?.current, scrollRef.current);
     pendingGpuCleanupRef.current = false;
@@ -271,154 +244,81 @@ export function usePdfScale({
     };
   }, [pdfDoc, pagesLayerRef, scrollRef]);
 
-  // 侧栏折叠/展开时，用纯 GPU CSS transform 同步缩放 PDF（动画期间 0 React 重渲染、0 Layout 抖动、锁满 60/120fps）
+  // 展开 0ms 瞬切即时适配；侧栏收起保留 180ms 收回动画，落稳后一次性按真实宽度重算适配倍率并锚定位置
   useLayoutEffect(() => {
     const prevKey = prevLayoutTransitionKeyRef.current;
     prevLayoutTransitionKeyRef.current = layoutTransitionKey;
 
+    if (fitCollapseTimerRef.current !== null) {
+      window.clearTimeout(fitCollapseTimerRef.current);
+      fitCollapseTimerRef.current = null;
+    }
+
     if (prevKey === undefined || layoutTransitionKey === undefined || prevKey === layoutTransitionKey) {
       return;
     }
-    if (!pdfDoc || !fitWidthMode || isResizingLayout || !expectedPdfWidth) {
+    if (!pdfDoc || !fitWidthMode || isResizingLayout) {
       return;
     }
 
     const baseWidth = basePageWidthRef.current;
     const container = scrollRef.current;
-    const pagesLayer = pagesLayerRef?.current;
-    if (!baseWidth || baseWidth <= 0 || !container || !pagesLayer) return;
+    if (!baseWidth || baseWidth <= 0 || !container) return;
 
-    // 无论是否走 GPU transform，都在动画窗口期内抑制 ResizeObserver 的 scheduleFit，杜绝半途测错宽度二次跳缩放
-    layoutTransitionUntilRef.current = Date.now() + SIDEBAR_ANIM_DURATION_MS + 80;
+    const applyFitNow = () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const actualClientW = el.clientWidth;
+      const targetWidth =
+        actualClientW >= 10
+          ? actualClientW
+          : expectedPdfWidth
+            ? Math.max(240, expectedPdfWidth - lastSettledOverheadRef.current)
+            : 0;
+      if (targetWidth <= 0) return;
 
-    if (fitAnimTimerRef.current !== null) {
-      window.clearTimeout(fitAnimTimerRef.current);
-      fitAnimTimerRef.current = null;
-    }
-    if (startZoomRafRef.current !== null) {
-      window.cancelAnimationFrame(startZoomRafRef.current);
-      startZoomRafRef.current = null;
-    }
-    clearGpuZoomStyles(pagesLayer, container);
+      lastContainerWidthRef.current = actualClientW;
+      layoutTransitionUntilRef.current = Date.now() + 100;
 
-    const predictedClientW = Math.max(240, expectedPdfWidth - lastSettledOverheadRef.current);
-    const targetScale = calcFitScaleForWidth(predictedClientW, baseWidth, MAX_AUTO_FIT_SCALE);
-    const startScale = scaleRef.current;
-
-    if (Math.abs(targetScale - startScale) < 0.005) {
-      return;
-    }
-
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-    // 从纯译文（PDF 宽度 0px）切回时跳过 GPU transform，直接应用目标缩放倍率以免出现空盒放大抖动
-    if (prefersReduced || container.clientWidth < 10) {
-      onAutoFitScaleRef.current?.(targetScale);
-      return;
-    }
-
-    const ratio = targetScale / Math.max(0.1, startScale);
-    const capturedAnchor = captureAnchor();
-    const host = container.parentElement;
-    const startContainerRect = container.getBoundingClientRect();
-    const startLayerRect = pagesLayer.getBoundingClientRect();
-    const startCenterX =
-      startLayerRect.width > 0
-        ? startLayerRect.left - startContainerRect.left + startLayerRect.width * 0.5
-        : container.clientWidth * 0.5;
-    const centerClientY = startContainerRect.top + container.clientHeight * 0.5;
-    const originY = Math.max(0, centerClientY - startLayerRect.top);
-
-    // 动画期间锁定 host 宽度为 max(当前宽, 目标宽)：缩小避免 min-w-full 逐帧挤压与 transform 互搏，放大避免右侧被裁剪
-    const isExpanding = expectedPdfWidth > startContainerRect.width + 1;
-    if (host) {
-      const lockPx = Math.round(isExpanding ? expectedPdfWidth : startContainerRect.width);
-      host.style.width = `${lockPx}px`;
-      host.style.minWidth = `${lockPx}px`;
-    }
-
-    const postContainerRect = container.getBoundingClientRect();
-    const postLayerRect = pagesLayer.getBoundingClientRect();
-    const naturalCenterX =
-      postLayerRect.width > 0
-        ? postLayerRect.left - postContainerRect.left + postLayerRect.width * 0.5
-        : predictedClientW * 0.5;
-    const targetCenterX = predictedClientW * 0.5;
-    const startDx = isExpanding ? startCenterX - naturalCenterX : 0;
-    const endDx = isExpanding ? targetCenterX - naturalCenterX : targetCenterX - startCenterX;
-
-    isSidebarAnimatingRef.current = true;
-    applyGpuZoomStyles(
-      pagesLayer,
-      container,
-      originY,
-      startDx,
-      endDx,
-      ratio,
-      (id) => {
-        startZoomRafRef.current = id;
-      }
-    );
-
-    let settled = false;
-    const finishAnim = () => {
-      if (settled) return;
-      settled = true;
-      pagesLayer.removeEventListener('transitionend', onTransitionEnd);
-      if (fitAnimTimerRef.current !== null) {
-        window.clearTimeout(fitAnimTimerRef.current);
-        fitAnimTimerRef.current = null;
-      }
-      isSidebarAnimatingRef.current = false;
-
-      if (Math.abs(targetScale - scaleRef.current) < 0.0005) {
-        pendingGpuCleanupRef.current = false;
-        skipAnchorRestoreRef.current = false;
-        clearGpuZoomStyles(pagesLayer, container);
+      const targetScale = calcFitScaleForWidth(targetWidth, baseWidth, MAX_AUTO_FIT_SCALE);
+      if (Math.abs(targetScale - scaleRef.current) < 0.005) {
         onFlushPendingScrollRef.current?.();
         return;
       }
 
-      // 若动画期间触发了编程式跳转（如展开右侧栏打开 AI 标签），放弃恢复旧锚点以免把滚动位置拉回原页
       if (hasPendingScrollRef.current?.()) {
         pendingAnchorRef.current = null;
         skipAnchorRestoreRef.current = true;
       } else {
-        // 延迟到 useLayoutEffect([scale]) 与真实页面尺寸变更同一帧原子清除 transform，消除 1 帧缩回抖动
-        pendingAnchorRef.current = capturedAnchor;
+        pendingAnchorRef.current = lastCenterAnchorRef.current ?? captureAnchor();
         skipAnchorRestoreRef.current = false;
       }
-      pendingGpuCleanupRef.current = true;
       onAutoFitScaleRef.current?.(targetScale);
     };
 
-    const onTransitionEnd = (ev: TransitionEvent) => {
-      if (ev.target === pagesLayer && ev.propertyName === 'transform') {
-        finishAnim();
-      }
-    };
-    pagesLayer.addEventListener('transitionend', onTransitionEnd);
-    // 兜底定时器仅在浏览器未派发 transitionend（如 tab 切后台）时接管，避免与真实完成帧错位
-    fitAnimTimerRef.current = window.setTimeout(finishAnim, SIDEBAR_ANIM_DURATION_MS + 90);
+    const [prevLeft, prevRight, prevView] = prevKey.split('-');
+    const [nextLeft, nextRight, nextView] = layoutTransitionKey.split('-');
+    const isPanelCollapsing =
+      (prevLeft === '0' && nextLeft === '1') ||
+      (prevRight === '0' && nextRight === '1') ||
+      (prevView === 'split' && nextView === 'off');
 
-    return () => {
-      settled = true;
-      pagesLayer.removeEventListener('transitionend', onTransitionEnd);
-      if (startZoomRafRef.current !== null) {
-        window.cancelAnimationFrame(startZoomRafRef.current);
-        startZoomRafRef.current = null;
-      }
-      if (fitAnimTimerRef.current !== null) {
-        window.clearTimeout(fitAnimTimerRef.current);
-        fitAnimTimerRef.current = null;
-      }
-      if (!pendingGpuCleanupRef.current) {
-        clearGpuZoomStyles(pagesLayer, container);
-      }
-      isSidebarAnimatingRef.current = false;
-    };
+    if (isPanelCollapsing) {
+      // 收起动画期间抑制 ResizeObserver 半途抖动，180ms 落稳后一次性精确适配
+      layoutTransitionUntilRef.current = Date.now() + SIDEBAR_COLLAPSE_DURATION_MS + 40;
+      fitCollapseTimerRef.current = window.setTimeout(() => {
+        fitCollapseTimerRef.current = null;
+        applyFitNow();
+      }, SIDEBAR_COLLAPSE_DURATION_MS + 15);
+      return () => {
+        if (fitCollapseTimerRef.current !== null) {
+          window.clearTimeout(fitCollapseTimerRef.current);
+          fitCollapseTimerRef.current = null;
+        }
+      };
+    }
+
+    applyFitNow();
   }, [
     layoutTransitionKey,
     pdfDoc,
@@ -426,7 +326,6 @@ export function usePdfScale({
     isResizingLayout,
     expectedPdfWidth,
     scrollRef,
-    pagesLayerRef,
     captureAnchor,
   ]);
 
