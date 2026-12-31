@@ -147,3 +147,6 @@ Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](de
 | [deploy/DEPLOY.md](deploy/DEPLOY.md) | 单机 Docker 生产部署、升级与故障排查 |
 | [deepagents_lab/README.md](deepagents_lab/README.md) | MinerU 解析、离线检索与 Python 引擎回归测试说明 |
 | [agent-eval-starter/README.md](agent-eval-starter/README.md) | Agent 评测骨架：任务、沙箱、grader、LLM judge 与指标 |
+
+### Contact
+Email: 1442609298@qq.com (刘翔)
