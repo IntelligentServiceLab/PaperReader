@@ -21,6 +21,9 @@ export function applyStoredTheme(theme: ReaderTheme): void {
   } catch {
     // ignore storage errors
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<ReaderTheme>('pr:theme-change', { detail: theme }));
+  }
 }
 
 export function nextReaderTheme(current: ReaderTheme): ReaderTheme {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   BookOpen,
@@ -26,16 +26,26 @@ import { CaptchaField } from '../components/CaptchaField';
 import { PasswordStrengthMeter } from '../components/PasswordStrengthMeter';
 import { useAuth } from '../context/AuthContext';
 import type { CaptchaResponse } from '../types/workbench';
+import { ENABLE_LANDING_PAGE } from '../config/features';
+import { sanitizeRedirectTarget } from '../utils/authRedirect';
 import { evaluatePassword, isValidEmail, isValidUsername } from '../utils/password';
+import { applyStoredTheme, readStoredTheme } from '../utils/theme';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 type ForgotStep = 'request' | 'reset';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { completeAuth } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const modeParam = searchParams.get('mode');
+  const redirectTarget = sanitizeRedirectTarget(searchParams.get('redirect'));
+
+  const [mode, setMode] = useState<AuthMode>(() =>
+    modeParam === 'register' ? 'register' : 'login'
+  );
+  const [prevModeParam, setPrevModeParam] = useState(modeParam);
   const [forgotStep, setForgotStep] = useState<ForgotStep>('request');
   const [identifier, setIdentifier] = useState('');
   const [username, setUsername] = useState('');
@@ -47,6 +57,13 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  if (modeParam !== prevModeParam) {
+    setPrevModeParam(modeParam);
+    setMode(modeParam === 'register' ? 'register' : 'login');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+  }
+
   const [captcha, setCaptcha] = useState<CaptchaResponse | null>(null);
   const [captchaCode, setCaptchaCode] = useState('');
   const [captchaLoading, setCaptchaLoading] = useState(false);
@@ -56,12 +73,17 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    applyStoredTheme(readStoredTheme());
+  }, []);
+
   const loadCaptcha = useCallback(async () => {
     setCaptchaLoading(true);
     setCaptchaError(null);
     try {
       const next = await fetchCaptchaApi();
       setCaptcha(next);
+      setCaptchaCode('');
     } catch (err) {
       setCaptchaError(formatClientError(err, '验证码加载失败，点击重试'));
     } finally {
@@ -92,6 +114,8 @@ export function LoginPage() {
     setConfirmPassword('');
     setResetCode('');
     setCaptchaCode('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     void loadCaptcha();
   };
 
@@ -247,7 +271,7 @@ export function LoginPage() {
           throw new Error('登录响应中缺少访问令牌');
         }
         completeAuth(jwt, extractUser(res, trimmedId));
-        navigate('/library', { replace: true });
+        navigate(redirectTarget, { replace: true });
       } catch (err) {
         setError(formatClientError(err, '登录失败，请稍后重试'));
         setCaptchaCode('');
@@ -290,7 +314,7 @@ export function LoginPage() {
       const jwt = extractToken(res);
       if (jwt) {
         completeAuth(jwt, extractUser(res, trimmedUser));
-        navigate('/library', { replace: true });
+        navigate(redirectTarget, { replace: true });
       } else {
         setMode('login');
         setIdentifier(trimmedUser);
@@ -313,13 +337,39 @@ export function LoginPage() {
     <div className="min-h-screen paper-dot-bg flex flex-col items-center justify-center px-6 py-10">
       <div className="ios-modal-enter w-full max-w-[540px] bg-white border border-[#E6E4DD] shadow-[0_20px_50px_rgba(28,25,23,0.08)] overflow-hidden">
         {/* Clean Brand Header */}
-        <div className="px-10 pt-8 pb-6 border-b border-[#E6E4DD] flex items-center gap-4">
-          <div className="w-11 h-11 rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0">
-            <BookOpen className="w-5.5 h-5.5" />
-          </div>
-          <h1 className="text-[22px] font-semibold tracking-tight text-[#1C1917]">
-            Paper Reader
-          </h1>
+        <div className="px-6 sm:px-10 pt-8 pb-6 border-b border-[#E6E4DD] flex items-center justify-between gap-4">
+          {ENABLE_LANDING_PAGE ? (
+            <>
+              <Link
+                to="/home"
+                title="返回首页"
+                className="flex items-center gap-3.5 group cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0 group-hover:scale-[1.03] transition-transform">
+                  <BookOpen className="w-5.5 h-5.5" />
+                </div>
+                <h1 className="text-[22px] font-semibold tracking-tight text-[#1C1917] group-hover:text-[#B45309] transition-colors">
+                  Paper Reader
+                </h1>
+              </Link>
+              <Link
+                to="/home"
+                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#78716C] hover:text-[#1C1917] whitespace-nowrap shrink-0 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>首页</span>
+              </Link>
+            </>
+          ) : (
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] flex items-center justify-center text-[#B45309] shrink-0">
+                <BookOpen className="w-5.5 h-5.5" />
+              </div>
+              <h1 className="text-[22px] font-semibold tracking-tight text-[#1C1917]">
+                Paper Reader
+              </h1>
+            </div>
+          )}
         </div>
 
         {/* Mode Switcher or Forgot Password Header */}

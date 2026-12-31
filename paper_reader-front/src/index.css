@@ -100,62 +100,62 @@
     --card-shadow-hover: 0 4px 10px rgba(68, 52, 28, 0.07), 0 14px 32px rgba(68, 52, 28, 0.08);
   }
 
-  /* 夜间主题：极深炭青黑底 + 杏花暗夜画廊背景 + 轻透烟熏玻璃面板 */
+  /* 夜间主题：Apple Books 温润炭灰书房（#1C1C1E 底 → #252528 卡片 → #2C2C2E 内嵌块） */
   :root[data-theme="night"] {
     color-scheme: dark;
-    --bg-paper: transparent;
-    --bg-canvas: transparent;
-    --bg-surface: rgba(18, 26, 27, 0.48);
-    --bg-muted: rgba(255, 255, 255, 0.08);
-    --bg-subtle: rgba(255, 255, 255, 0.055);
-    --bg-hover: rgba(242, 237, 228, 0.08);
+    --bg-paper: #1C1C1E;
+    --bg-canvas: #161618;
+    --bg-surface: #252528;
+    --bg-muted: rgba(255, 255, 255, 0.06);
+    --bg-subtle: #2C2C2E;
+    --bg-hover: rgba(255, 255, 255, 0.09);
     --badge-neutral-bg: rgba(255, 255, 255, 0.08);
-    --control-track-bg: rgba(255, 255, 255, 0.14);
-    --inverse-pill-bg: rgba(15, 20, 21, 0.72);
-    --border-subtle: rgba(216, 203, 184, 0.13);
-    --border-strong: rgba(216, 203, 184, 0.24);
-    --glass-bg: rgba(15, 20, 21, 0.45);
-    --segment-bg: rgba(255, 255, 255, 0.08);
-    --segment-active-bg: rgba(126, 200, 196, 0.16);
-    --text-main: #E4E1DC;
-    --text-sub: rgba(228, 225, 220, 0.84);
-    --text-faint: rgba(228, 225, 220, 0.64);
-    --amber-accent: #D49A6A;
-    --amber-deep: #B87746;
-    --amber-tint-bg: rgba(212, 154, 106, 0.16);
-    --amber-tint-bg-hover: rgba(212, 154, 106, 0.28);
-    --amber-tint-border: rgba(212, 154, 106, 0.36);
-    --amber-ink: #F5D6B5;
-    --success-tint-bg: rgba(126, 200, 164, 0.12);
-    --success-tint-bg-strong: rgba(126, 200, 164, 0.20);
-    --success-tint-border: rgba(126, 200, 164, 0.34);
-    --success-tint-text: #BCECDA;
-    --success-accent: #7EC8A9;
-    --danger-tint-bg: rgba(224, 139, 130, 0.12);
-    --danger-tint-bg-strong: rgba(224, 139, 130, 0.22);
-    --danger-tint-border: rgba(224, 139, 130, 0.38);
-    --danger-tint-text: #F8C7C1;
-    --danger-accent: #E08B82;
-    --info-tint-bg: rgba(126, 200, 196, 0.12);
-    --info-tint-bg-strong: rgba(126, 200, 196, 0.20);
-    --info-tint-border: rgba(126, 200, 196, 0.34);
-    --info-tint-text: #C0ECEA;
-    --info-accent: #8AD4CF;
-    --forest-green: #7EC8A9;
-    --pdf-page-bg: rgba(18, 26, 27, 0.48);
-    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
-    --card-shadow-hover: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 6px 24px rgba(0, 0, 0, 0.22);
+    --control-track-bg: rgba(255, 255, 255, 0.16);
+    --inverse-pill-bg: #3A3A3C;
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.11);
+    --glass-bg: rgba(28, 28, 30, 0.84);
+    --segment-bg: rgba(255, 255, 255, 0.07);
+    --segment-active-bg: #3A3A3C;
+    --text-main: #E0E0E4;
+    --text-sub: #A2A2AA;
+    --text-faint: #84848C;
+    --amber-accent: #DDA468;
+    --amber-deep: #C98E52;
+    --amber-tint-bg: rgba(221, 164, 104, 0.12);
+    --amber-tint-bg-hover: rgba(221, 164, 104, 0.20);
+    --amber-tint-border: rgba(221, 164, 104, 0.26);
+    --amber-ink: #EAC49B;
+    --success-tint-bg: rgba(105, 197, 131, 0.12);
+    --success-tint-bg-strong: rgba(105, 197, 131, 0.20);
+    --success-tint-border: rgba(105, 197, 131, 0.28);
+    --success-tint-text: #9EDBAC;
+    --success-accent: #69C583;
+    --danger-tint-bg: rgba(224, 122, 114, 0.12);
+    --danger-tint-bg-strong: rgba(224, 122, 114, 0.20);
+    --danger-tint-border: rgba(224, 122, 114, 0.30);
+    --danger-tint-text: #F3B7B2;
+    --danger-accent: #E07A72;
+    --info-tint-bg: rgba(255, 255, 255, 0.06);
+    --info-tint-bg-strong: rgba(255, 255, 255, 0.12);
+    --info-tint-border: rgba(255, 255, 255, 0.14);
+    --info-tint-text: #CECED4;
+    --info-accent: #A2A2AA;
+    --forest-green: #69C583;
+    --pdf-page-bg: #252528;
+    --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+    --card-shadow-hover: 0 6px 20px rgba(0, 0, 0, 0.28);
   }
 
-  /* 最底层：极深炭青黑页面底色 */
+  /* 夜间页面底色：均匀温润炭灰，零背景图噪点 */
   :root[data-theme="night"] {
-    background-color: #131718;
+    background-color: #1C1C1E;
     background-image: none;
   }
 
   :root[data-theme="night"] body,
   :root[data-theme="night"] #root {
-    background-color: transparent;
+    background-color: #1C1C1E;
   }
 
   html,
@@ -830,13 +830,13 @@
 }
 
 /* =========================================================================
-   Night theme — "Almond Blossom dark gallery"
-   1. Three-layer backdrop: #131718 base → fixed painting layer (z-index 0,
-      soft-light + radial vignette) → content layer (z-index 1, transparent shells).
-   2. Cards, inputs, popovers and side panes use smoky translucent glass
-      (warm-grey hairline borders, soft shadow, apricot-teal hover border).
-   3. Text is warm parchment white; primary CTAs are muted terracotta;
-      links / selected states / tags use apricot-teal (#7EC8C4).
+   Night theme — "Apple Books calm charcoal"
+   1. Uniform matte charcoal base (#1C1C1E) -> cards (#252528) -> inset (#2C2C2E),
+      no distracting backdrop image or green tint.
+   2. Softened off-white typography (#E0E0E4 / #A2A2AA / #84848C) with ultra-fine
+      translucent borders (6% white).
+   3. Single restrained warm-amber accent (#DDA468); primary CTAs use calm ivory
+      pills (#E4E4E8 + #1C1C1E).
    4. PDF canvas content itself is untouched in every theme.
    ========================================================================= */
 .night-backdrop {
@@ -848,21 +848,7 @@
 }
 
 :root[data-theme="night"] .night-backdrop {
-  display: block;
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-:root[data-theme="night"] .night-backdrop img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 44%;
-  opacity: 0.28;
-  filter: brightness(1.06) saturate(1.12);
+  display: none;
 }
 
 :root[data-theme="night"] .app-content-layer {
@@ -870,156 +856,127 @@
   z-index: 1;
 }
 
-/* 顶部导航栏：工作台保持烟熏磨砂防止白底 PDF 穿透；书架/小组页改用无边框渐隐顶栏，直接融入杏花画布 */
+/* 顶部导航栏：统一 Apple Books 温润磨砂炭灰顶栏 */
 :root[data-theme="night"] .ios-glass-bar {
-  background-color: rgba(15, 20, 21, 0.45);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-bottom: 1px solid rgba(216, 203, 184, 0.10);
+  background-color: rgba(28, 28, 30, 0.84);
+  backdrop-filter: saturate(140%) blur(18px);
+  -webkit-backdrop-filter: saturate(140%) blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   box-shadow: none;
 }
 
-:root[data-theme="night"] .themed-shell > header.ios-glass-bar {
-  background: none;
-  background-color: transparent;
-  background-image: none;
+/* 卡片：纯净无偏色炭灰表面 + 极轻阴影 */
+:root[data-theme="night"] .ios-card {
+  background-color: #252528;
+  border-color: rgba(255, 255, 255, 0.05);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border-bottom: none;
-  box-shadow: none;
-}
-
-/* 论文卡片：轻透烟熏玻璃（译文页卡片位于已模糊的译文容器内，避免双层叠糊） */
-:root[data-theme="night"] .ios-card {
-  backdrop-filter: blur(6px) saturate(120%);
-  -webkit-backdrop-filter: blur(6px) saturate(120%);
-}
-
-/* 侧栏/译文区内的子卡片、输入框与按钮不再重复触发内层 backdrop-filter，消除多层模糊掉帧 */
-:root[data-theme="night"] :where(#workbench-left-sidebar, #workbench-right-panel, [aria-label="全文译文阅读区"]) :where(.ios-card, .ios-input, button.bg-\[\#D97706\], button.bg-\[\#B45309\], button.glass-cta) {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-:root[data-theme="night"] .ios-card {
-  background-color: rgba(18, 26, 27, 0.48);
-  border-color: rgba(216, 203, 184, 0.13);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
 }
 
 :root[data-theme="night"] .ios-card h3 {
-  color: rgba(228, 225, 220, 0.96);
+  color: #E8E8EC;
   font-weight: 500;
 }
 
 :root[data-theme="night"] .ios-card-interactive:hover {
-  border-color: rgba(255, 255, 255, 0.46);
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.18),
-    0 0 16px rgba(255, 255, 255, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 6px 24px rgba(0, 0, 0, 0.22);
+  border-color: rgba(221, 164, 104, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
 }
 
 /* 搜索框 / 输入框 / 下拉框 */
 :root[data-theme="night"] .ios-input {
-  background-color: rgba(18, 26, 27, 0.34);
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
-  border-color: rgba(216, 203, 184, 0.13);
+  background-color: #2C2C2E;
+  border-color: rgba(255, 255, 255, 0.08);
   color: var(--text-main);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-theme="night"] .ios-input:hover:not(:focus) {
-  border-color: rgba(126, 200, 196, 0.35);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 :root[data-theme="night"] .ios-input:focus {
-  background-color: rgba(18, 26, 27, 0.48);
-  border-color: rgba(126, 200, 196, 0.48);
-  box-shadow: 0 0 0 3px rgba(126, 200, 196, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+  background-color: #303033;
+  border-color: rgba(221, 164, 104, 0.48);
+  box-shadow: 0 0 0 3px rgba(221, 164, 104, 0.14);
 }
 
 /* 下拉浮层 / 弹窗 */
 :root[data-theme="night"] .ios-modal-enter {
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
 }
 
 :root[data-theme="night"] .ios-modal-backdrop {
-  background-color: rgba(8, 11, 12, 0.50);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
+  background-color: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 :root[data-theme="night"] .ios-modal-backdrop .ios-modal-enter {
-  background-color: rgba(18, 26, 27, 0.72);
-  backdrop-filter: blur(6px) saturate(120%);
-  -webkit-backdrop-filter: blur(6px) saturate(120%);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  background-color: #252528;
+  border-color: rgba(255, 255, 255, 0.09);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.50);
 }
 
-/* 顶部工具栏下拉菜单悬浮在白底 PDF 上：夜间提高至高不透明度磨砂底，避免底层图文透出影响可读性 */
 :root[data-theme="night"] header .ios-popover-enter,
 :root[data-theme="night"] header .ios-modal-enter {
-  background-color: rgba(20, 27, 29, 0.94);
-  border-color: rgba(216, 203, 184, 0.22);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background-color: #2A2A2D;
+  border-color: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
 }
 
-/* 三栏工作台：侧栏与译文区提高不透明度，保留隐约杏花氛围同时降低阅读干扰 */
+/* 三栏工作台：均匀炭灰侧栏与译文区 */
 :root[data-theme="night"] #workbench-left-sidebar,
 :root[data-theme="night"] #workbench-right-panel {
-  background-color: rgba(18, 26, 27, 0.48);
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
-  border-color: rgba(216, 203, 184, 0.13);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 20px rgba(0, 0, 0, 0.16);
+  background-color: #232326;
+  border-color: rgba(255, 255, 255, 0.06);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 
 :root[data-theme="night"] [aria-label="全文译文阅读区"] {
-  background-color: rgba(15, 20, 21, 0.52);
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
-  border-color: rgba(216, 203, 184, 0.13);
+  background-color: #1E1E21;
+  border-color: rgba(255, 255, 255, 0.06);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-/* 译文页整体大卡片：夜间去掉外框描边颜色 */
+/* 译文页整体大卡片 */
 :root[data-theme="night"] [data-trans-page] {
   border-color: transparent;
 }
 
-/* 译文选中块：改用白色微光描边 */
+/* 译文选中块：柔和暖琥珀微光描边 */
 :root[data-theme="night"] [data-trans-block][data-trans-block-active="true"] {
-  background-color: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.60);
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.20),
-    0 0 16px rgba(255, 255, 255, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background-color: rgba(221, 164, 104, 0.08);
+  border-color: rgba(221, 164, 104, 0.45);
+  box-shadow: none;
 }
 
-/* 夜间统一：所有内容块 / 图片块 / 列表卡片的悬停与选中高亮边框都用白色微光 */
 :root[data-theme="night"] [data-trans-block]:hover:not([data-trans-block-active="true"]) {
-  border-color: rgba(255, 255, 255, 0.38);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 0 14px rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: none;
 }
 
 :root[data-theme="night"] .group\/img:hover {
-  border-color: rgba(255, 255, 255, 0.46);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 16px rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: none;
 }
 
 :root[data-theme="night"] button.border-\[\#D97706\].bg-\[\#FFFBEB\],
 :root[data-theme="night"] button.border-\[\#F59E0B\].bg-\[\#FFFBEB\],
 :root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\],
 :root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] {
-  border-color: rgba(255, 255, 255, 0.55);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 16px rgba(255, 255, 255, 0.12);
+  border-color: rgba(221, 164, 104, 0.48);
+  box-shadow: none;
 }
 
 :root[data-theme="night"] .hover\:border-\[\#D97706\]\/60:hover,
@@ -1027,146 +984,142 @@
 :root[data-theme="night"] .hover\:border-\[\#D97706\]\/40:hover,
 :root[data-theme="night"] .hover\:border-\[\#F59E0B\]\/70:hover,
 :root[data-theme="night"] .hover\:border-\[\#F59E0B\]\/50:hover {
-  border-color: rgba(255, 255, 255, 0.42);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 0 12px rgba(255, 255, 255, 0.10);
+  border-color: rgba(221, 164, 104, 0.36);
+  box-shadow: none;
 }
 
-/* 译文正文：夜间单独校准亮度（在全局亮度下调基础上略亮一档，保证长文阅读清晰） */
-:root[data-theme="night"] .translation-reading-body {
-  color: #E6E2DB;
-}
-
+/* 译文正文：柔和灰白 */
+:root[data-theme="night"] .translation-reading-body,
 :root[data-theme="night"] .translation-reading-body .markdown-body {
-  color: #E6E2DB;
+  color: #DCDCE0;
 }
 
 :root[data-theme="night"] .translation-reading-body .markdown-body h1,
 :root[data-theme="night"] .translation-reading-body .markdown-body h2,
 :root[data-theme="night"] .translation-reading-body .markdown-body h3,
 :root[data-theme="night"] .translation-reading-body .markdown-body h4 {
-  color: #EDE9E2;
+  color: #E8E8EC;
 }
 
-/* 实心琥珀元素（进度点 / 开关 / 状态标记）：低饱和陶土色 */
+/* 实心琥珀元素：低饱和暖琥珀 */
 :root[data-theme="night"] .bg-\[\#D97706\],
 :root[data-theme="night"] .bg-\[\#B45309\] {
   background-color: var(--amber-accent);
-  color: #171411;
+  color: #1C1C1E;
 }
 
 :root[data-theme="night"] .hover\:bg-\[\#B45309\]:hover,
 :root[data-theme="night"] .hover\:bg-\[\#D97706\]:hover {
   background-color: var(--amber-deep);
-  color: #171411;
+  color: #1C1C1E;
 }
 
-/* 卡片重复出现的次级主按钮（Secondary）：对标 Linear / GitHub Primer，降权为中性微透灰底 + 细描边 */
+/* 卡片次级按钮：中性炭灰微凸 */
 :root[data-theme="night"] button.bg-\[\#D97706\],
 :root[data-theme="night"] button.bg-\[\#B45309\],
 :root[data-theme="night"] button.glass-cta {
-  background-color: rgba(255, 255, 255, 0.06);
-  color: #E4E1DC;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 10px rgba(0, 0, 0, 0.14);
+  background-color: #323236;
+  color: #E4E4E8;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 
 :root[data-theme="night"] button.bg-\[\#D97706\]:hover:not(:disabled),
 :root[data-theme="night"] button.hover\:bg-\[\#B45309\]:hover:not(:disabled),
 :root[data-theme="night"] button.glass-cta:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.11);
-  color: #F4F1EC;
-  border-color: rgba(255, 255, 255, 0.24);
+  background-color: #3C3C40;
+  color: #F2F2F6;
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
-/* 顶部「上传 PDF」：全屏唯一 Primary CTA，去饱和陶土单色平涂（弃用刺眼渐变） */
-:root[data-theme="night"] button.night-solid-amber {
-  background-color: #C48A5A;
+/* 全站唯一 Primary CTA（上传 PDF / 首页开始）：Apple Books 柔象牙白胶囊 */
+:root[data-theme="night"] button.night-solid-amber,
+:root[data-theme="night"] .landing-primary-cta {
+  background-color: #E4E4E8;
   background-image: none;
-  color: #15120F;
-  border: 1px solid rgba(236, 200, 166, 0.28);
+  color: #1C1C1E;
+  border: 1px solid transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 10px rgba(0, 0, 0, 0.20);
+  box-shadow: none;
 }
 
-:root[data-theme="night"] button.night-solid-amber:hover:not(:disabled) {
-  background-color: #CE9566;
+:root[data-theme="night"] button.night-solid-amber:hover:not(:disabled),
+:root[data-theme="night"] .landing-primary-cta:hover {
+  background-color: #F0F0F3;
   background-image: none;
-  color: #15120F;
-  border-color: rgba(242, 212, 182, 0.40);
+  color: #1C1C1E;
+  border-color: transparent;
 }
 
-/* 顶栏 Logo 徽章：沉稳中性徽章，不与主按钮争视觉焦点 */
+/* 顶栏 Logo 徽章：沉稳中性 */
 :root[data-theme="night"] header div.bg-\[\#FEF3C7\].border-\[\#FDE68A\] {
   background-color: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #DDD8D0;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #DDDDE2;
 }
 
-/* 顶栏导航与右侧工具小图标：默认降权为次级灰（muted foreground），hover 或激活态提亮 */
+/* 顶栏图标：克制灰白 */
 :root[data-theme="night"] header :is(svg.text-\[\#D97706\], svg.text-\[\#B45309\], svg.text-\[\#F59E0B\]) {
-  color: rgba(228, 225, 220, 0.54);
+  color: #A2A2AA;
   transition: color var(--dur-fast) ease;
 }
 
 :root[data-theme="night"] header :is(button:hover, .ios-segment-active) :is(svg.text-\[\#D97706\], svg.text-\[\#B45309\], svg.text-\[\#F59E0B\]) {
-  color: #F0EDE7;
+  color: #E8E8EC;
 }
 
-/* 用户头像圆点：沉稳中性暗灰底 + 柔和白字（AI 配置状态语义点保留原色） */
+/* 用户头像圆点 */
 :root[data-theme="night"] header span.w-5\.5.h-5\.5.rounded-full.bg-\[\#D97706\] {
   background-color: rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-  color: #E4E1DC;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  color: #E4E4E8;
 }
 
-/* 进度条：填充青绿 → 琥珀柔和渐变 */
+/* 进度条：单一柔和暖琥珀 */
 :root[data-theme="night"] .h-full.rounded-full.bg-\[\#D97706\],
 :root[data-theme="night"] .h-full.rounded-full.bg-gradient-to-r.from-\[\#D97706\],
 :root[data-theme="night"] .h-full.bg-\[\#F59E0B\],
 :root[data-theme="night"] .h-full.bg-\[\#B45309\] {
-  background-color: transparent;
-  background-image: linear-gradient(90deg, #7EC8C4, #D49A6A);
+  background-color: #DDA468;
+  background-image: none;
 }
 
-/* 次级橙点与渐变残余：压到低饱和陶土色阶 */
 :root[data-theme="night"] .from-\[\#D97706\] {
   --tw-gradient-from: var(--amber-accent);
 }
 
 :root[data-theme="night"] .to-\[\#F59E0B\] {
-  --tw-gradient-to: #E4B78C;
+  --tw-gradient-to: #EAC49B;
 }
 
 :root[data-theme="night"] .bg-\[\#F59E0B\] {
-  background-color: #C9906A;
+  background-color: #DDA468;
 }
 
 :root[data-theme="night"] .bg-\[\#F59E0B\]\/45 {
-  background-color: rgba(212, 154, 106, 0.45);
+  background-color: rgba(221, 164, 104, 0.45);
 }
 
-/* 选中态 / 标签 / 计数徽章：杏花青玻璃 */
+/* 分段开关选中态：干净炭灰浮起 */
 :root[data-theme="night"] .ios-segment-active {
-  background-color: rgba(126, 200, 196, 0.16);
-  color: #F0FBFA;
-  box-shadow: inset 0 0 0 1px rgba(126, 200, 196, 0.24), 0 1px 3px rgba(0, 0, 0, 0.25);
+  background-color: #3A3A3C;
+  color: #E8E8EC;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
 }
 
 :root[data-theme="night"] .ios-segment-active .bg-\[\#FEF3C7\] {
-  background-color: rgba(126, 200, 196, 0.20);
+  background-color: rgba(221, 164, 104, 0.18);
 }
 
 :root[data-theme="night"] .ios-segment-active .text-\[\#B45309\],
 :root[data-theme="night"] .ios-segment-active .text-\[\#92400E\] {
-  color: #DCF5F2;
+  color: #EAC49B;
 }
 
-/* 交互型选中项 / 标签芯片（原琥珀底 + 暖色字组合）
-   注：静态的琥珀玻璃提示卡片与图标仍沿用 --amber-tint-* 陶土色，
-   仅按钮、role=button 选中项与徽章标签改为杏花青玻璃 */
+/* 交互型选中项 / 标签芯片：统一柔和暖琥珀 */
 :root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\],
 :root[data-theme="night"] button.bg-\[\#FEF3C7\].text-\[\#92400E\],
 :root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#B45309\],
@@ -1176,9 +1129,9 @@
 :root[data-theme="night"] span.bg-\[\#FFFBEB\].text-\[\#B45309\],
 :root[data-theme="night"] span.bg-\[\#FEF3C7\].text-\[\#92400E\],
 :root[data-theme="night"] span.bg-\[\#FEF3C7\].text-\[\#B45309\] {
-  background-color: rgba(126, 200, 196, 0.14);
-  border-color: rgba(126, 200, 196, 0.35);
-  color: #DCF5F2;
+  background-color: rgba(221, 164, 104, 0.14);
+  border-color: rgba(221, 164, 104, 0.28);
+  color: #EAC49B;
 }
 
 :root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\] .text-\[\#B45309\],
@@ -1188,58 +1141,58 @@
 :root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\],
 :root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .text-\[\#B45309\],
 :root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .text-\[\#92400E\] {
-  color: #DCF5F2;
+  color: #EAC49B;
 }
 
 :root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\],
 :root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] .bg-\[\#FEF3C7\] {
-  background-color: rgba(126, 200, 196, 0.18);
+  background-color: rgba(221, 164, 104, 0.20);
 }
 
 :root[data-theme="night"] [role="button"].border-\[\#F59E0B\].bg-\[\#FFFBEB\] > .bg-\[\#D97706\],
 :root[data-theme="night"] [role="button"].border-\[\#D97706\].bg-\[\#FFFBEB\] > .bg-\[\#D97706\],
 :root[data-theme="night"] button.bg-\[\#FFFBEB\].text-\[\#92400E\] .bg-\[\#D97706\] {
-  background-color: #7EC8C4;
+  background-color: #DDA468;
 }
 
 /* 链接与文本强调 */
 :root[data-theme="night"] .hover\:underline.text-\[\#D97706\],
 :root[data-theme="night"] .hover\:underline.text-\[\#B45309\],
 :root[data-theme="night"] .markdown-body a {
-  color: var(--info-accent);
+  color: #EAC49B;
 }
 
-/* Markdown 代码块 / 表格 / 引用：烟熏玻璃 */
+/* Markdown 代码块 / 表格 / 引用 */
 :root[data-theme="night"] .markdown-body pre {
-  background-color: rgba(15, 19, 20, 0.42);
-  border-color: rgba(216, 203, 184, 0.12);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background-color: #1A1A1D;
+  border-color: rgba(255, 255, 255, 0.08);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 :root[data-theme="night"] .markdown-body code {
-  background-color: rgba(216, 203, 184, 0.10);
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 :root[data-theme="night"] .markdown-body th {
-  background-color: rgba(216, 203, 184, 0.06);
+  background-color: rgba(255, 255, 255, 0.05);
 }
 
 :root[data-theme="night"] .markdown-body blockquote {
-  background-color: rgba(216, 203, 184, 0.055);
+  background-color: rgba(255, 255, 255, 0.04);
 }
 
 /* 滚动条 */
 :root[data-theme="night"] * {
-  scrollbar-color: rgba(216, 203, 184, 0.26) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
 :root[data-theme="night"] *::-webkit-scrollbar-thumb {
-  background-color: rgba(216, 203, 184, 0.24);
+  background-color: rgba(255, 255, 255, 0.18);
 }
 
 :root[data-theme="night"] *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(216, 203, 184, 0.40);
+  background-color: rgba(255, 255, 255, 0.30);
 }
 
 .pdf-highlight-group {
@@ -1266,7 +1219,7 @@
 
 :root[data-theme="night"] .paper-dot-bg {
   background-image: none;
-  background-color: transparent;
+  background-color: #1C1C1E;
 }
 
 /* Refined thin scrollbars across all three panes */
@@ -1460,19 +1413,19 @@
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system {
-  color: #BDEBE7;
+  color: #9EDBAC;
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system h1,
 :root[data-theme="night"] .markdown-body.markdown-body-system h2,
 :root[data-theme="night"] .markdown-body.markdown-body-system h3,
 :root[data-theme="night"] .markdown-body.markdown-body-system h4 {
-  color: #D8F4F1;
+  color: #C7EBD0;
 }
 
 :root[data-theme="night"] .markdown-body.markdown-body-system code {
-  background-color: rgba(126, 200, 196, 0.12);
-  color: #D8F4F1;
+  background-color: rgba(105, 197, 131, 0.14);
+  color: #C7EBD0;
 }
 
 .markdown-body > *:first-child {
@@ -1577,6 +1530,53 @@
 .markdown-body.markdown-note-preview {
   font-size: 14px;
   line-height: 1.72;
+}
+
+/* 使用指南弹窗卡片内紧凑排版，自动适配三套主题语义变量 */
+.markdown-body.markdown-body-guide {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-sub);
+}
+
+.markdown-body.markdown-body-guide p {
+  margin: 4px 0;
+}
+
+.markdown-body.markdown-body-guide ul,
+.markdown-body.markdown-body-guide ol {
+  margin: 4px 0;
+  padding-left: 17px;
+}
+
+.markdown-body.markdown-body-guide li {
+  margin: 3px 0;
+}
+
+.markdown-body.markdown-body-guide strong {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.markdown-body.markdown-body-guide code {
+  font-size: 11.5px;
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  background-color: var(--bg-muted);
+  color: var(--text-main);
+}
+
+.markdown-body.markdown-body-guide a {
+  color: var(--info-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.markdown-body.markdown-body-guide blockquote {
+  margin: 6px 0;
+  padding: 5px 10px;
+  font-size: 12px;
 }
 
 .markdown-body.markdown-note-preview h1 {
@@ -1695,9 +1695,9 @@
 }
 
 :root[data-theme="night"] .cite-chip {
-  background-color: rgba(126, 200, 196, 0.14);
-  border-color: rgba(126, 200, 196, 0.35);
-  color: #D6F1EE;
+  background-color: rgba(221, 164, 104, 0.12);
+  border-color: rgba(221, 164, 104, 0.26);
+  color: #EAC49B;
 }
 
 .cite-chip:hover {
@@ -1706,9 +1706,9 @@
 }
 
 :root[data-theme="night"] .cite-chip:hover {
-  background-color: rgba(126, 200, 196, 0.24);
-  border-color: rgba(126, 200, 196, 0.55);
-  color: #F0FBFA;
+  background-color: rgba(221, 164, 104, 0.22);
+  border-color: rgba(221, 164, 104, 0.44);
+  color: #F6DFC5;
 }
 
 .cite-chip:active {
@@ -1745,9 +1745,9 @@
 }
 
 :root[data-theme="night"] .ios-bulk-bar {
-  background-color: rgba(20, 28, 30, 0.90);
-  border-color: rgba(216, 203, 184, 0.22);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background-color: rgba(37, 37, 40, 0.94);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.46);
 }
 
 /* 卡片/列表直接弹出的标签、合集与右键菜单浮层（三套主题高可读性） */
@@ -1764,9 +1764,9 @@
 }
 
 :root[data-theme="night"] .ios-floating-menu {
-  background-color: rgba(20, 28, 30, 0.96);
-  border-color: rgba(216, 203, 184, 0.24);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background-color: rgba(37, 37, 40, 0.98);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.52);
 }
 
 /* 论文库左侧导航栏（同层滑入动画，不挤压主区 3 列卡片） */
@@ -1776,8 +1776,8 @@
 }
 
 :root[data-theme="night"] .library-sidebar-surface {
-  background-color: #161B1D;
-  border-color: rgba(216, 203, 184, 0.14);
+  background-color: #212124;
+  border-color: rgba(255, 255, 255, 0.06);
 }
 
 /* 论文库 6 色柔和标签胶囊（浅色 / 护眼 / 夜间自适应） */
@@ -1844,34 +1844,34 @@
 }
 
 :root[data-theme="night"] .tag-pill-amber {
-  background-color: rgba(217, 154, 106, 0.16);
-  border-color: rgba(217, 154, 106, 0.36);
-  color: #F5D6B5;
+  background-color: rgba(221, 164, 104, 0.12);
+  border-color: transparent;
+  color: #EAC49B;
 }
 :root[data-theme="night"] .tag-pill-blue {
-  background-color: rgba(96, 165, 250, 0.15);
-  border-color: rgba(96, 165, 250, 0.35);
-  color: #BFDBFE;
+  background-color: rgba(142, 180, 224, 0.12);
+  border-color: transparent;
+  color: #C2D8F2;
 }
 :root[data-theme="night"] .tag-pill-green {
-  background-color: rgba(110, 231, 183, 0.14);
-  border-color: rgba(110, 231, 183, 0.32);
-  color: #A7F3D0;
+  background-color: rgba(105, 197, 131, 0.12);
+  border-color: transparent;
+  color: #9EDBAC;
 }
 :root[data-theme="night"] .tag-pill-purple {
-  background-color: rgba(196, 181, 253, 0.15);
-  border-color: rgba(196, 181, 253, 0.34);
-  color: #DDD6FE;
+  background-color: rgba(186, 170, 226, 0.12);
+  border-color: transparent;
+  color: #D5C9F0;
 }
 :root[data-theme="night"] .tag-pill-rose {
-  background-color: rgba(251, 113, 133, 0.15);
-  border-color: rgba(251, 113, 133, 0.34);
-  color: #FECDD3;
+  background-color: rgba(224, 146, 158, 0.12);
+  border-color: transparent;
+  color: #F0C6CD;
 }
 :root[data-theme="night"] .tag-pill-slate {
-  background-color: rgba(148, 163, 184, 0.16);
-  border-color: rgba(148, 163, 184, 0.34);
-  color: #CBD5E1;
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: transparent;
+  color: #A2A2AA;
 }
 
 /* Translated HTML tables rendered via DOMPurify inside PaperTranslationPane */
@@ -2221,4 +2221,22 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
+}
+
+:root[data-theme="night"] .landing-page-root footer {
+  background-color: #212124;
+  border-top-color: rgba(255, 255, 255, 0.06);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 登录页夜间收口：Logo 徽章对齐中性玻璃，纯白底验证码轻度降亮防刺眼 */
+:root[data-theme="night"] .paper-dot-bg a div.bg-\[\#FEF3C7\].border-\[\#FDE68A\] {
+  background-color: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #DDDDE2;
+}
+
+:root[data-theme="night"] .paper-dot-bg img[alt="图形验证码"] {
+  filter: brightness(0.88) contrast(1.04);
 }
