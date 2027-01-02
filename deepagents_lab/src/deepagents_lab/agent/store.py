@@ -550,7 +550,8 @@ class AgentStore:
 
     def close(self) -> None:
         """关闭底层 SQLite 连接，释放文件句柄。"""
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> "AgentStore":
         """进入上下文管理器并返回当前存储实例。"""
@@ -566,9 +567,10 @@ class AgentStore:
         参数：
             thread_id：目标会话 ID。
         """
-        row = self._conn.execute(
-            "SELECT * FROM threads WHERE thread_id = ?", (thread_id,)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM threads WHERE thread_id = ?", (thread_id,)
+            ).fetchone()
         if row is None:
             raise KeyError(f"未找到会话：{thread_id}")
         return row
@@ -617,42 +619,43 @@ class AgentStore:
             else (selected_text.strip()[:40] or f"第 {region.pdf_page} 页选区")
         )
 
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO threads (thread_id, paper_id, annotation_id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (thr_id, paper_id, ann_id, resolved_title, now, now),
-            )
-            self._conn.execute(
-                """
-                INSERT INTO annotations (
-                    annotation_id, paper_id, thread_id, pdf_page, bbox_json,
-                    coord_space, selected_text, anchor_block_ids_json, note, created_at
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO threads (thread_id, paper_id, annotation_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (thr_id, paper_id, ann_id, resolved_title, now, now),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    ann_id,
-                    paper_id,
-                    thr_id,
-                    region.pdf_page,
-                    _dump_json(list(region.bbox)),
-                    region.coord_space,
-                    selected_text,
-                    _dump_json(block_ids),
-                    note,
-                    now,
-                ),
-            )
+                self._conn.execute(
+                    """
+                    INSERT INTO annotations (
+                        annotation_id, paper_id, thread_id, pdf_page, bbox_json,
+                        coord_space, selected_text, anchor_block_ids_json, note, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ann_id,
+                        paper_id,
+                        thr_id,
+                        region.pdf_page,
+                        _dump_json(list(region.bbox)),
+                        region.coord_space,
+                        selected_text,
+                        _dump_json(block_ids),
+                        note,
+                        now,
+                    ),
+                )
 
-        ann_row = self._conn.execute(
-            "SELECT * FROM annotations WHERE annotation_id = ?", (ann_id,)
-        ).fetchone()
-        thr_row = self._conn.execute(
-            "SELECT * FROM threads WHERE thread_id = ?", (thr_id,)
-        ).fetchone()
+            ann_row = self._conn.execute(
+                "SELECT * FROM annotations WHERE annotation_id = ?", (ann_id,)
+            ).fetchone()
+            thr_row = self._conn.execute(
+                "SELECT * FROM threads WHERE thread_id = ?", (thr_id,)
+            ).fetchone()
         return {
             "annotation_id": ann_id,
             "thread_id": thr_id,
@@ -682,17 +685,18 @@ class AgentStore:
         thr_id = thread_id or _new_id("thr")
         now = _utc_now()
         resolved_title = title.strip() if isinstance(title, str) else ""
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO threads (thread_id, paper_id, annotation_id, title, created_at, updated_at)
-                VALUES (?, ?, NULL, ?, ?, ?)
-                """,
-                (thr_id, paper_id, resolved_title, now, now),
-            )
-        row = self._conn.execute(
-            "SELECT * FROM threads WHERE thread_id = ?", (thr_id,)
-        ).fetchone()
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO threads (thread_id, paper_id, annotation_id, title, created_at, updated_at)
+                    VALUES (?, ?, NULL, ?, ?, ?)
+                    """,
+                    (thr_id, paper_id, resolved_title, now, now),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM threads WHERE thread_id = ?", (thr_id,)
+            ).fetchone()
         return _row_to_thread(row)
 
     def list_annotations(self, paper_id: str) -> list[dict[str, Any]]:
@@ -701,14 +705,15 @@ class AgentStore:
         参数：
             paper_id：论文标识。
         """
-        rows = self._conn.execute(
-            """
-            SELECT * FROM annotations
-            WHERE paper_id = ?
-            ORDER BY pdf_page ASC, created_at ASC, rowid ASC
-            """,
-            (paper_id,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM annotations
+                WHERE paper_id = ?
+                ORDER BY pdf_page ASC, created_at ASC, rowid ASC
+                """,
+                (paper_id,),
+            ).fetchall()
         return [_row_to_annotation(row) for row in rows]
 
     def open_annotation(self, annotation_id: str) -> dict[str, Any]:
@@ -722,16 +727,17 @@ class AgentStore:
         返回：
             包含 `annotation`、`thread_id`、`thread`、`messages` 和 `latest_run` 的字典。
         """
-        ann_row = self._conn.execute(
-            "SELECT * FROM annotations WHERE annotation_id = ?", (annotation_id,)
-        ).fetchone()
-        if ann_row is None:
-            raise KeyError(f"未找到标签：{annotation_id}")
-        annotation = _row_to_annotation(ann_row)
-        thr_id = annotation["thread_id"]
-        thr_row = self._require_thread(thr_id)
-        messages = self.get_thread_history(thr_id)
-        latest_run = self.get_latest_run(thr_id)
+        with self._lock:
+            ann_row = self._conn.execute(
+                "SELECT * FROM annotations WHERE annotation_id = ?", (annotation_id,)
+            ).fetchone()
+            if ann_row is None:
+                raise KeyError(f"未找到标签：{annotation_id}")
+            annotation = _row_to_annotation(ann_row)
+            thr_id = annotation["thread_id"]
+            thr_row = self._require_thread(thr_id)
+            messages = self.get_thread_history(thr_id)
+            latest_run = self.get_latest_run(thr_id)
         return {
             "annotation": annotation,
             "thread_id": thr_id,
@@ -749,17 +755,18 @@ class AgentStore:
         返回：
             包含 `deleted`、`annotation_id`、`thread_id` 与 `paper_id` 的确认字典。
         """
-        ann_row = self._conn.execute(
-            "SELECT annotation_id, thread_id, paper_id FROM annotations WHERE annotation_id = ?",
-            (annotation_id,),
-        ).fetchone()
-        if ann_row is None:
-            raise KeyError(f"未找到标签：{annotation_id}")
-        thr_id = str(ann_row["thread_id"])
-        paper_id = str(ann_row["paper_id"])
-        with self._conn:
-            # threads 删除会通过 ON DELETE CASCADE 级联清理 annotations / messages / runs / thread_epochs。
-            self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thr_id,))
+        with self._lock:
+            ann_row = self._conn.execute(
+                "SELECT annotation_id, thread_id, paper_id FROM annotations WHERE annotation_id = ?",
+                (annotation_id,),
+            ).fetchone()
+            if ann_row is None:
+                raise KeyError(f"未找到标签：{annotation_id}")
+            thr_id = str(ann_row["thread_id"])
+            paper_id = str(ann_row["paper_id"])
+            with self._conn:
+                # threads 删除会通过 ON DELETE CASCADE 级联清理 annotations / messages / runs / thread_epochs。
+                self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thr_id,))
         return {
             "deleted": True,
             "annotation_id": annotation_id,
@@ -774,17 +781,18 @@ class AgentStore:
             thread_id：目标会话 ID。
             title：新会话标题。
         """
-        self._require_thread(thread_id)
         cleaned = (title or "").strip()[:120]
         if not cleaned:
             raise ValueError("会话标题不能为空。")
         now = _utc_now()
-        with self._conn:
-            self._conn.execute(
-                "UPDATE threads SET title = ?, updated_at = ? WHERE thread_id = ?",
-                (cleaned, now, thread_id),
-            )
-        row = self._require_thread(thread_id)
+        with self._lock:
+            self._require_thread(thread_id)
+            with self._conn:
+                self._conn.execute(
+                    "UPDATE threads SET title = ?, updated_at = ? WHERE thread_id = ?",
+                    (cleaned, now, thread_id),
+                )
+            row = self._require_thread(thread_id)
         return _row_to_thread(row)
 
     def delete_thread(self, thread_id: str) -> dict[str, Any]:
@@ -796,11 +804,12 @@ class AgentStore:
         返回：
             包含 `deleted`、`thread_id`、`paper_id` 与 `annotation_id` 的确认字典。
         """
-        row = self._require_thread(thread_id)
-        paper_id = str(row["paper_id"])
-        ann_id = row["annotation_id"]
-        with self._conn:
-            self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thread_id,))
+        with self._lock:
+            row = self._require_thread(thread_id)
+            paper_id = str(row["paper_id"])
+            ann_id = row["annotation_id"]
+            with self._conn:
+                self._conn.execute("DELETE FROM threads WHERE thread_id = ?", (thread_id,))
         return {
             "deleted": True,
             "thread_id": thread_id,
@@ -814,19 +823,20 @@ class AgentStore:
         参数：
             paper_id：可选论文标识；为 None 时返回库内全部会话。
         """
-        if paper_id is None:
-            rows = self._conn.execute(
-                "SELECT * FROM threads ORDER BY updated_at DESC, rowid DESC"
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                """
-                SELECT * FROM threads
-                WHERE paper_id = ?
-                ORDER BY updated_at DESC, rowid DESC
-                """,
-                (paper_id,),
-            ).fetchall()
+        with self._lock:
+            if paper_id is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM threads ORDER BY updated_at DESC, rowid DESC"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM threads
+                    WHERE paper_id = ?
+                    ORDER BY updated_at DESC, rowid DESC
+                    """,
+                    (paper_id,),
+                ).fetchall()
         return [_row_to_thread(row) for row in rows]
 
     def get_thread_history(self, thread_id: str) -> list[dict[str, Any]]:
@@ -835,15 +845,16 @@ class AgentStore:
         参数：
             thread_id：目标会话 ID。
         """
-        self._require_thread(thread_id)
-        rows = self._conn.execute(
-            """
-            SELECT * FROM messages
-            WHERE thread_id = ?
-            ORDER BY rowid ASC
-            """,
-            (thread_id,),
-        ).fetchall()
+        with self._lock:
+            self._require_thread(thread_id)
+            rows = self._conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE thread_id = ?
+                ORDER BY rowid ASC
+                """,
+                (thread_id,),
+            ).fetchall()
         return [_row_to_message(row) for row in rows]
 
     def append_message(
@@ -926,35 +937,37 @@ class AgentStore:
             persisted_region_json = parsed_regions[0]
         else:
             persisted_region_json = {}
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO messages (
-                    message_id, thread_id, run_id, role, content,
-                    citation_targets_json, user_images_json, region_crops_json, region_json, created_at
+        with self._lock:
+            self._require_thread(thread_id)
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO messages (
+                        message_id, thread_id, run_id, role, content,
+                        citation_targets_json, user_images_json, region_crops_json, region_json, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        msg_id,
+                        thread_id,
+                        run_id,
+                        role,
+                        content,
+                        _dump_json(targets),
+                        _dump_json(safe_user_images),
+                        _dump_json(safe_region_crops),
+                        _dump_json(persisted_region_json),
+                        now,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    msg_id,
-                    thread_id,
-                    run_id,
-                    role,
-                    content,
-                    _dump_json(targets),
-                    _dump_json(safe_user_images),
-                    _dump_json(safe_region_crops),
-                    _dump_json(persisted_region_json),
-                    now,
-                ),
-            )
-            self._conn.execute(
-                "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
-                (now, thread_id),
-            )
-        row = self._conn.execute(
-            "SELECT * FROM messages WHERE message_id = ?", (msg_id,)
-        ).fetchone()
+                self._conn.execute(
+                    "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
+                    (now, thread_id),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM messages WHERE message_id = ?", (msg_id,)
+            ).fetchone()
         return _row_to_message(row)
 
     def start_run(
@@ -976,27 +989,28 @@ class AgentStore:
         返回：
             新创建的运行记录字典。
         """
-        self._require_thread(thread_id)
         rid = run_id or _new_id("run")
         now = _utc_now()
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO runs (
-                    run_id, thread_id, status, question, resolved_question,
-                    trace_json, sent_images_json, usage_json, error, created_at, finished_at
+        with self._lock:
+            self._require_thread(thread_id)
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO runs (
+                        run_id, thread_id, status, question, resolved_question,
+                        trace_json, sent_images_json, usage_json, error, created_at, finished_at
+                    )
+                    VALUES (?, ?, 'running', ?, ?, '[]', '[]', '{}', NULL, ?, NULL)
+                    """,
+                    (rid, thread_id, question, resolved_question, now),
                 )
-                VALUES (?, ?, 'running', ?, ?, '[]', '[]', '{}', NULL, ?, NULL)
-                """,
-                (rid, thread_id, question, resolved_question, now),
-            )
-            self._conn.execute(
-                "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
-                (now, thread_id),
-            )
-        row = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (rid,)
-        ).fetchone()
+                self._conn.execute(
+                    "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
+                    (now, thread_id),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (rid,)
+            ).fetchone()
         return _row_to_run(row)
 
     def finish_run(
@@ -1026,51 +1040,52 @@ class AgentStore:
         """
         if status not in ("completed", "failed"):
             raise ValueError(f"finish_run 仅支持 'completed' 或 'failed' 状态：{status!r}")
-        existing = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        if existing is None:
-            raise KeyError(f"未找到运行记录：{run_id}")
-        if existing["status"] != "running":
-            raise ValueError(
-                f"运行记录 {run_id} 当前状态为 {existing['status']!r}，无法再执行 finish_run。"
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if existing is None:
+                raise KeyError(f"未找到运行记录：{run_id}")
+            if existing["status"] != "running":
+                raise ValueError(
+                    f"运行记录 {run_id} 当前状态为 {existing['status']!r}，无法再执行 finish_run。"
+                )
+            now = _utc_now()
+            new_resolved = (
+                resolved_question if resolved_question is not None else existing["resolved_question"]
             )
-        now = _utc_now()
-        new_resolved = (
-            resolved_question if resolved_question is not None else existing["resolved_question"]
-        )
-        new_trace_json = _dump_json(trace) if trace is not None else existing["trace_json"]
-        new_images_json = (
-            _dump_json(sent_images) if sent_images is not None else existing["sent_images_json"]
-        )
-        existing_usage = existing["usage_json"] if "usage_json" in existing.keys() else "{}"
-        new_usage_json = _dump_json(usage) if usage is not None else existing_usage
-        with self._conn:
-            self._conn.execute(
-                """
-                UPDATE runs
-                SET status = ?, resolved_question = ?, trace_json = ?,
-                    sent_images_json = ?, usage_json = ?, error = ?, finished_at = ?
-                WHERE run_id = ?
-                """,
-                (
-                    status,
-                    new_resolved,
-                    new_trace_json,
-                    new_images_json,
-                    new_usage_json,
-                    error,
-                    now,
-                    run_id,
-                ),
+            new_trace_json = _dump_json(trace) if trace is not None else existing["trace_json"]
+            new_images_json = (
+                _dump_json(sent_images) if sent_images is not None else existing["sent_images_json"]
             )
-            self._conn.execute(
-                "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
-                (now, existing["thread_id"]),
-            )
-        row = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
+            existing_usage = existing["usage_json"] if "usage_json" in existing.keys() else "{}"
+            new_usage_json = _dump_json(usage) if usage is not None else existing_usage
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = ?, resolved_question = ?, trace_json = ?,
+                        sent_images_json = ?, usage_json = ?, error = ?, finished_at = ?
+                    WHERE run_id = ?
+                    """,
+                    (
+                        status,
+                        new_resolved,
+                        new_trace_json,
+                        new_images_json,
+                        new_usage_json,
+                        error,
+                        now,
+                        run_id,
+                    ),
+                )
+                self._conn.execute(
+                    "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
+                    (now, existing["thread_id"]),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
         return _row_to_run(row)
 
     def interrupt_run(self, run_id: str, *, error: str | None = None) -> dict[str, Any]:
@@ -1083,33 +1098,34 @@ class AgentStore:
         返回：
             更新后的运行记录字典。
         """
-        existing = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        if existing is None:
-            raise KeyError(f"未找到运行记录：{run_id}")
-        if existing["status"] != "running":
-            raise ValueError(
-                f"仅处于 'running' 状态的轮次可标记为 'interrupted'，当前状态：{existing['status']!r}"
-            )
-        now = _utc_now()
-        reason = error if error is not None else "run interrupted"
-        with self._conn:
-            self._conn.execute(
-                """
-                UPDATE runs
-                SET status = 'interrupted', error = ?, finished_at = ?
-                WHERE run_id = ?
-                """,
-                (reason, now, run_id),
-            )
-            self._conn.execute(
-                "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
-                (now, existing["thread_id"]),
-            )
-        row = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if existing is None:
+                raise KeyError(f"未找到运行记录：{run_id}")
+            if existing["status"] != "running":
+                raise ValueError(
+                    f"仅处于 'running' 状态的轮次可标记为 'interrupted'，当前状态：{existing['status']!r}"
+                )
+            now = _utc_now()
+            reason = error if error is not None else "run interrupted"
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE runs
+                    SET status = 'interrupted', error = ?, finished_at = ?
+                    WHERE run_id = ?
+                    """,
+                    (reason, now, run_id),
+                )
+                self._conn.execute(
+                    "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
+                    (now, existing["thread_id"]),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
         return _row_to_run(row)
 
     def get_run(self, run_id: str) -> dict[str, Any]:
@@ -1118,9 +1134,10 @@ class AgentStore:
         参数：
             run_id：目标运行 ID。
         """
-        row = self._conn.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
         if row is None:
             raise KeyError(f"未找到运行记录：{run_id}")
         return _row_to_run(row)
@@ -1131,16 +1148,17 @@ class AgentStore:
         参数：
             thread_id：目标会话 ID。
         """
-        self._require_thread(thread_id)
-        row = self._conn.execute(
-            """
-            SELECT * FROM runs
-            WHERE thread_id = ?
-            ORDER BY rowid DESC
-            LIMIT 1
-            """,
-            (thread_id,),
-        ).fetchone()
+        with self._lock:
+            self._require_thread(thread_id)
+            row = self._conn.execute(
+                """
+                SELECT * FROM runs
+                WHERE thread_id = ?
+                ORDER BY rowid DESC
+                LIMIT 1
+                """,
+                (thread_id,),
+            ).fetchone()
         return _row_to_run(row) if row is not None else None
 
     def get_thread_epoch(self, thread_id: str) -> dict[str, Any] | None:
@@ -1149,11 +1167,12 @@ class AgentStore:
         参数：
             thread_id：目标会话 ID。
         """
-        self._require_thread(thread_id)
-        row = self._conn.execute(
-            "SELECT epoch_index, state_json, updated_at FROM thread_epochs WHERE thread_id = ?",
-            (thread_id,),
-        ).fetchone()
+        with self._lock:
+            self._require_thread(thread_id)
+            row = self._conn.execute(
+                "SELECT epoch_index, state_json, updated_at FROM thread_epochs WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchone()
         if row is None:
             return None
         parsed = json.loads(row["state_json"] or "{}")
@@ -1180,23 +1199,24 @@ class AgentStore:
         返回：
             已写入并补充 `updated_at` 的纪元状态副本。
         """
-        self._require_thread(thread_id)
         idx = int(epoch_index if epoch_index is not None else state.get("epoch_index", 1))
         now = _utc_now()
         payload = dict(state)
         payload["epoch_index"] = idx
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO thread_epochs (thread_id, epoch_index, state_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(thread_id) DO UPDATE SET
-                    epoch_index = excluded.epoch_index,
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
-                """,
-                (thread_id, idx, _dump_json(payload), now),
-            )
+        with self._lock:
+            self._require_thread(thread_id)
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO thread_epochs (thread_id, epoch_index, state_json, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(thread_id) DO UPDATE SET
+                        epoch_index = excluded.epoch_index,
+                        state_json = excluded.state_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (thread_id, idx, _dump_json(payload), now),
+                )
         payload["updated_at"] = now
         return payload
 
@@ -1206,9 +1226,10 @@ class AgentStore:
         参数：
             thread_id：目标会话 ID。
         """
-        self._require_thread(thread_id)
-        with self._conn:
-            self._conn.execute("DELETE FROM thread_epochs WHERE thread_id = ?", (thread_id,))
+        with self._lock:
+            self._require_thread(thread_id)
+            with self._conn:
+                self._conn.execute("DELETE FROM thread_epochs WHERE thread_id = ?", (thread_id,))
 
     # ------------------------------------------------------------------
     # 异步 PDF 解析入库任务表（持久化，服务重启后可追踪与自愈）
@@ -1261,7 +1282,7 @@ class AgentStore:
             pending_enrich_count：可选尚未增强的视觉对象数量。
         """
         now = _utc_now()
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO ingest_jobs (
@@ -1322,7 +1343,7 @@ class AgentStore:
         set_clauses = [f"{col} = ?" for col in updates]
         set_clauses.append("updated_at = ?")
         params = list(updates.values()) + [now, job_id]
-        with self._conn:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 f"UPDATE ingest_jobs SET {', '.join(set_clauses)} WHERE job_id = ?",
                 params,
@@ -1333,10 +1354,11 @@ class AgentStore:
 
     def get_ingest_job(self, job_id: str) -> dict[str, Any] | None:
         """按 `job_id` 查询持久化解析任务，不存在时返回 None。"""
-        row = self._conn.execute(
-            "SELECT * FROM ingest_jobs WHERE job_id = ?",
-            (job_id,),
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM ingest_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
         return self._row_to_ingest_job(row) if row is not None else None
 
     def fail_interrupted_ingest_jobs(
@@ -1352,7 +1374,7 @@ class AgentStore:
             本次被标记为失败的中断任务数量。
         """
         now = _utc_now()
-        with self._conn:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 """
                 UPDATE ingest_jobs

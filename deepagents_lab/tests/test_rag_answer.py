@@ -22,7 +22,10 @@ class RagAnswerTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
         (self.path / "images").mkdir()
-        (self.path / "images" / "fig1.jpg").write_bytes(b"fake-jpg-bytes")
+        # 最小合法 JPEG 字节（可通过 detect_image_mime 文件头魔数校验）。
+        (self.path / "images" / "fig1.jpg").write_bytes(
+            b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+        )
         blocks = [
             {"type": "title", "content": {"title_content": [{"type": "text", "content": "1 架构设计"}], "level": 1}},
             {"type": "paragraph", "content": {"paragraph_content": [

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, Sequence
 
 from langchain_core.documents import Document
@@ -105,13 +106,16 @@ class PaperKnowledgeBase:
             db_file.parent.mkdir(parents=True, exist_ok=True)
             self.meta_db_path = str(db_file)
 
+        self._db_lock = threading.RLock()
         self._conn = sqlite3.connect(self.meta_db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        if self.meta_db_path != ":memory:":
-            self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.executescript(_SCHEMA_SQL)
-        self._conn.commit()
+        with self._db_lock:
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA busy_timeout = 5000")
+            if self.meta_db_path != ":memory:":
+                self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.executescript(_SCHEMA_SQL)
+            self._conn.commit()
 
     def close(self) -> None:
         """关闭 SQLite 连接与底层 Zilliz/Milvus 客户端。"""
@@ -119,7 +123,8 @@ class PaperKnowledgeBase:
             return
         self._closed = True
         try:
-            self._conn.close()
+            with self._db_lock:
+                self._conn.close()
         finally:
             if hasattr(self._client, "close"):
                 self._client.close()
@@ -294,10 +299,11 @@ class PaperKnowledgeBase:
         vector_dim: int | None = None
         has_vectors = False
         if preserve_on_upsert_error and vectors is not None and documents:
-            old_rows = self._conn.execute(
-                "SELECT child_id FROM chunks WHERE paper_id = ?",
-                (paper_id,),
-            ).fetchall()
+            with self._db_lock:
+                old_rows = self._conn.execute(
+                    "SELECT child_id FROM chunks WHERE paper_id = ?",
+                    (paper_id,),
+                ).fetchall()
             old_child_ids = {str(row["child_id"]) for row in old_rows}
 
             # 安全热更新：先按同主键原地 upsert 覆盖；若此处抛错，旧向量与 SQLite 均完好无损。
@@ -320,67 +326,68 @@ class PaperKnowledgeBase:
                 has_vectors = True
 
         updated_at = _utc_now()
-        with self._conn:
-            self._conn.execute("DELETE FROM papers WHERE paper_id = ?", (paper_id,))
-            self._conn.execute(
-                """
-                INSERT INTO papers (
-                    paper_id, mineru_dir, chunk_count, parent_count,
-                    object_count, has_vectors, vector_dim, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    paper_id,
-                    str(mineru_dir.resolve()),
-                    len(documents),
-                    len(parents_map),
-                    len(entries),
-                    1 if has_vectors else 0,
-                    vector_dim,
-                    updated_at,
-                ),
-            )
-            self._conn.executemany(
-                """
-                INSERT INTO chunks (child_id, paper_id, kind, page_content, metadata_json)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
+        with self._db_lock:
+            with self._conn:
+                self._conn.execute("DELETE FROM papers WHERE paper_id = ?", (paper_id,))
+                self._conn.execute(
+                    """
+                    INSERT INTO papers (
+                        paper_id, mineru_dir, chunk_count, parent_count,
+                        object_count, has_vectors, vector_dim, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
-                        doc.metadata["child_id"],
                         paper_id,
-                        str(doc.metadata.get("kind", "text")),
-                        doc.page_content,
-                        _dump_json(doc.metadata),
-                    )
-                    for doc in documents
-                ],
-            )
-            self._conn.executemany(
-                """
-                INSERT INTO parents (parent_id, paper_id, page_content, metadata_json)
-                VALUES (?, ?, ?, ?)
-                """,
-                [
-                    (
-                        pid,
-                        paper_id,
-                        pdoc.page_content,
-                        _dump_json(pdoc.metadata),
-                    )
-                    for pid, pdoc in parents_map.items()
-                ],
-            )
-            self._conn.executemany(
-                """
-                INSERT INTO entries (object_id, paper_id, record_json)
-                VALUES (?, ?, ?)
-                """,
-                [
-                    (oid, paper_id, _dump_json(record))
-                    for oid, record in entries.items()
-                ],
-            )
+                        str(mineru_dir.resolve()),
+                        len(documents),
+                        len(parents_map),
+                        len(entries),
+                        1 if has_vectors else 0,
+                        vector_dim,
+                        updated_at,
+                    ),
+                )
+                self._conn.executemany(
+                    """
+                    INSERT INTO chunks (child_id, paper_id, kind, page_content, metadata_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            doc.metadata["child_id"],
+                            paper_id,
+                            str(doc.metadata.get("kind", "text")),
+                            doc.page_content,
+                            _dump_json(doc.metadata),
+                        )
+                        for doc in documents
+                    ],
+                )
+                self._conn.executemany(
+                    """
+                    INSERT INTO parents (parent_id, paper_id, page_content, metadata_json)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            pid,
+                            paper_id,
+                            pdoc.page_content,
+                            _dump_json(pdoc.metadata),
+                        )
+                        for pid, pdoc in parents_map.items()
+                    ],
+                )
+                self._conn.executemany(
+                    """
+                    INSERT INTO entries (object_id, paper_id, record_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    [
+                        (oid, paper_id, _dump_json(record))
+                        for oid, record in entries.items()
+                    ],
+                )
 
         return self.get_paper(paper_id)
 
@@ -563,12 +570,19 @@ class PaperKnowledgeBase:
             该论文原先存在于知识库中时返回 True，否则返回 False。
         """
         self._delete_zilliz_paper_points(paper_id)
-        with self._conn:
-            cursor = self._conn.execute(
-                "DELETE FROM papers WHERE paper_id = ?",
-                (paper_id,),
-            )
+        with self._db_lock:
+            with self._conn:
+                cursor = self._conn.execute(
+                    "DELETE FROM papers WHERE paper_id = ?",
+                    (paper_id,),
+                )
         return cursor.rowcount > 0
+
+    def count_papers(self) -> int:
+        """轻量统计知识库中已入库论文数量，避免健康检查读取全表并构造字典。"""
+        with self._db_lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM papers").fetchone()
+        return int(row[0]) if row is not None else 0
 
     def get_paper(self, paper_id: str) -> dict[str, Any]:
         """获取单篇已入库论文的统计信息；不存在时抛出 KeyError。
@@ -576,19 +590,21 @@ class PaperKnowledgeBase:
         参数：
             paper_id：目标论文标识。
         """
-        row = self._conn.execute(
-            "SELECT * FROM papers WHERE paper_id = ?",
-            (paper_id,),
-        ).fetchone()
+        with self._db_lock:
+            row = self._conn.execute(
+                "SELECT * FROM papers WHERE paper_id = ?",
+                (paper_id,),
+            ).fetchone()
         if row is None:
             raise KeyError(f"知识库中未找到论文：{paper_id}")
         return _row_to_paper_info(row)
 
     def list_papers(self) -> list[dict[str, Any]]:
         """列出知识库中已入库的全部论文及其块数、向量维度与更新时间。"""
-        rows = self._conn.execute(
-            "SELECT * FROM papers ORDER BY paper_id ASC"
-        ).fetchall()
+        with self._db_lock:
+            rows = self._conn.execute(
+                "SELECT * FROM papers ORDER BY paper_id ASC"
+            ).fetchall()
         return [_row_to_paper_info(row) for row in rows]
 
     def _load_chunks(
@@ -623,7 +639,8 @@ class PaperKnowledgeBase:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY rowid ASC"
-        rows = self._conn.execute(sql, params).fetchall()
+        with self._db_lock:
+            rows = self._conn.execute(sql, params).fetchall()
         return [
             Document(
                 page_content=row["page_content"],
@@ -650,10 +667,15 @@ class PaperKnowledgeBase:
         mineru_doc = document if document is not None else MinerUDocument(Path(paper["mineru_dir"]))
         documents = self._load_chunks(paper_ids=[paper_id])
 
-        parent_rows = self._conn.execute(
-            "SELECT parent_id, page_content, metadata_json FROM parents WHERE paper_id = ? ORDER BY rowid ASC",
-            (paper_id,),
-        ).fetchall()
+        with self._db_lock:
+            parent_rows = self._conn.execute(
+                "SELECT parent_id, page_content, metadata_json FROM parents WHERE paper_id = ? ORDER BY rowid ASC",
+                (paper_id,),
+            ).fetchall()
+            entry_rows = self._conn.execute(
+                "SELECT object_id, record_json FROM entries WHERE paper_id = ? ORDER BY rowid ASC",
+                (paper_id,),
+            ).fetchall()
         parents_store: InMemoryStore | None = None
         if parent_rows:
             parents_store = InMemoryStore()
@@ -670,10 +692,6 @@ class PaperKnowledgeBase:
                 ]
             )
 
-        entry_rows = self._conn.execute(
-            "SELECT object_id, record_json FROM entries WHERE paper_id = ? ORDER BY rowid ASC",
-            (paper_id,),
-        ).fetchall()
         entries = {row["object_id"]: json.loads(row["record_json"]) for row in entry_rows}
 
         filtered_vectors: VectorStore | None = None

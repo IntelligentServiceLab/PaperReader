@@ -9,7 +9,8 @@ import json
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -41,16 +42,209 @@ _SYSTEM_PROMPT = (
 
 _CITATION_PATTERN = re.compile(r"\[([ER][1-9][0-9]*)\]")
 
+# 数字回源核对正则（纯确定性、零 LLM 延迟）：先剥离引用、章节、页码、公式编号等结构性数字。
+_SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_STRUCTURAL_NOISE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[[ER]\d+(?:\s*[,，\-–]\s*[ER]?\d+)*\]"),
+    re.compile(r"https?://\S+", re.IGNORECASE),
+    re.compile(r"第\s*\d+(?:\s*[-–~至,，]\s*\d+)*\s*页"),
+    re.compile(r"\b(?:pages?|pp?\.?)\s*\d+(?:\s*[-–~]\s*\d+)?\b", re.IGNORECASE),
+    re.compile(r"\b(?:section|sec\.?|chapter)\s*\d+(?:\.\d+)*\b", re.IGNORECASE),
+    re.compile(r"第\s*\d+(?:\.\d+)*\s*[节章]"),
+    re.compile(r"(?:公式|式|\bEq\.?|\bEquation)\s*\(?\s*\d+(?:\.\d+)*\s*\)?", re.IGNORECASE),
+    re.compile(r"(?<![\w.])\d+(?:\.\d+){2,}(?![\w.])"),
+    re.compile(r"\(\s*\d{1,3}\s*\)"),
+)
+_HTML_SUP_RE = re.compile(r"<\s*sup\s*>\s*([^<]+?)\s*<\s*/\s*sup\s*>", re.IGNORECASE)
+_SCI_MUL_RE = re.compile(
+    r"(?<![\w.])(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:×|\\times|\*|x)\s*10\s*(?:\^\s*\{?\s*([+-]?\d+)\s*\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+))",
+    re.IGNORECASE,
+)
+_SCI_POW10_RE = re.compile(
+    r"(?<![\w.\d])10\s*(?:\^\s*\{?\s*([+-]?\d+)\s*\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+))"
+)
+_SCI_ENOT_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?[eE][+-]?\d+)(?!\.\d|\w)")
+_PERCENT_RE = re.compile(r"[+-]?(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*%")
+_DECIMAL_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})*\.\d+|\d+\.\d+)(?!\.\d|\w)")
+_INT_RE = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(?!\.\d|\w)")
+
 # AnswerCaller 接收完整 messages 列表并返回模型生成的纯文本回答。
 AnswerCaller = Callable[[list[dict]], str]
 
 
-def verify_citations(answer: str, allowed_ids: list[str]) -> CitationCheck:
-    """提取回答中的引用标记并核对是否全部落在允许集合内。
+def _normalize_numeric_token(raw: str) -> str:
+    """归一化普通数值（去千分位逗号与小数尾零，如 `41.0` -> `41`、`1,024` -> `1024`）。"""
+    cleaned = raw.replace(",", "").strip()
+    if not cleaned:
+        return ""
+    try:
+        dec = Decimal(cleaned)
+    except InvalidOperation:
+        return cleaned.lower()
+    if dec == 0:
+        return "0"
+    normalized = format(dec.normalize(), "f")
+    if "." in normalized:
+        normalized = normalized.rstrip("0").rstrip(".")
+    return normalized
+
+
+def _normalize_sci_token(coeff_str: str, exp_str: str) -> str:
+    """将科学计数法/乘幂表达式归一化为 `coeffeexp` 形式（如 `3.3e18`、`1e20`）。"""
+    coeff_norm = _normalize_numeric_token(coeff_str) or "1"
+    exp_clean = exp_str.translate(_SUPERSCRIPT_MAP).strip()
+    if exp_clean.startswith("+"):
+        exp_clean = exp_clean[1:]
+    try:
+        exp_val = int(exp_clean)
+    except ValueError:
+        return ""
+    return f"{coeff_norm}e{exp_val}"
+
+
+def _extract_source_number_set(texts: Sequence[str]) -> set[str]:
+    """从证据正文、题注、HTML/LaTeX、选区与计算器输出中提取归一化数值集合。"""
+    found: set[str] = set()
+    for raw_text in texts:
+        if not raw_text:
+            continue
+        text = _HTML_SUP_RE.sub(lambda m: f"^{{{m.group(1)}}}", str(raw_text))
+        text = re.sub(r"\[[ER]\d+(?:\s*[,，\-–]\s*[ER]?\d+)*\]", " ", text)
+        for m in _SCI_MUL_RE.finditer(text):
+            exp_raw = m.group(2) if m.group(2) is not None else m.group(3)
+            norm = _normalize_sci_token(m.group(1), exp_raw or "")
+            if norm:
+                found.add(norm)
+        for m in _SCI_POW10_RE.finditer(text):
+            exp_raw = m.group(1) if m.group(1) is not None else m.group(2)
+            norm = _normalize_sci_token("1", exp_raw or "")
+            if norm:
+                found.add(norm)
+        for m in _SCI_ENOT_RE.finditer(text):
+            parts = re.split(r"[eE]", m.group(1), maxsplit=1)
+            if len(parts) == 2:
+                norm = _normalize_sci_token(parts[0], parts[1])
+                if norm:
+                    found.add(norm)
+        for m in _PERCENT_RE.finditer(text):
+            norm = _normalize_numeric_token(m.group(1))
+            if norm:
+                found.add(norm)
+        for m in _DECIMAL_RE.finditer(text):
+            norm = _normalize_numeric_token(m.group(1))
+            if norm:
+                found.add(norm)
+        for m in _INT_RE.finditer(text):
+            norm = _normalize_numeric_token(m.group(1))
+            if norm:
+                found.add(norm)
+    return found
+
+
+def verify_answer_numbers(
+    answer: str,
+    source_texts: Sequence[str],
+    *,
+    calc_outputs: Sequence[str] | None = None,
+) -> list[str]:
+    """确定性检查回答中的高风险实验数值是否能回溯到证据文本或计算器输出。
+
+    会自动跳过引用编号（`[E1]`）、章节号（`3.2.2`/`Section 3.2`）、页码（`第 8 页`/`p.4`）、
+    公式编号（`(1)`/`Eq. 2`）以及合理年份（`1900..2099`），返回按出现顺序去重的孤立数值列表。
+
+    参数：
+        answer：模型生成的原始回答文本。
+        source_texts：本轮检索证据、展开父块、选区原文与历史摘要等文本序列。
+        calc_outputs：可选的确定性计算器输出文本序列。
+    """
+    if not answer or not answer.strip():
+        return []
+    combined_sources: list[str] = [str(s) for s in source_texts if s]
+    if calc_outputs:
+        combined_sources.extend(str(s) for s in calc_outputs if s)
+    source_nums = _extract_source_number_set(combined_sources)
+
+    cleaned = _HTML_SUP_RE.sub(lambda m: f"^{{{m.group(1)}}}", answer)
+    for pattern in _STRUCTURAL_NOISE_PATTERNS:
+        cleaned = pattern.sub(" ", cleaned)
+
+    ungrounded: list[str] = []
+    seen_display: set[str] = set()
+
+    def _record_if_missing(display: str, norm: str) -> None:
+        if not norm or norm in source_nums or display in seen_display:
+            return
+        seen_display.add(display)
+        ungrounded.append(display)
+
+    def _consume_sci_mul(match: re.Match[str]) -> str:
+        exp_raw = match.group(2) if match.group(2) is not None else match.group(3)
+        norm = _normalize_sci_token(match.group(1), exp_raw or "")
+        _record_if_missing(match.group(0).strip(), norm)
+        return " "
+
+    def _consume_sci_pow10(match: re.Match[str]) -> str:
+        exp_raw = match.group(1) if match.group(1) is not None else match.group(2)
+        norm = _normalize_sci_token("1", exp_raw or "")
+        _record_if_missing(match.group(0).strip(), norm)
+        return " "
+
+    def _consume_sci_enot(match: re.Match[str]) -> str:
+        parts = re.split(r"[eE]", match.group(1), maxsplit=1)
+        if len(parts) == 2:
+            norm = _normalize_sci_token(parts[0], parts[1])
+            _record_if_missing(match.group(1).strip(), norm)
+        return " "
+
+    def _consume_percent(match: re.Match[str]) -> str:
+        raw_num = match.group(1)
+        norm = _normalize_numeric_token(raw_num)
+        _record_if_missing(f"{raw_num}%", norm)
+        return " "
+
+    def _consume_decimal(match: re.Match[str]) -> str:
+        raw_num = match.group(1)
+        norm = _normalize_numeric_token(raw_num)
+        _record_if_missing(raw_num, norm)
+        return " "
+
+    cleaned = _SCI_MUL_RE.sub(_consume_sci_mul, cleaned)
+    cleaned = _SCI_POW10_RE.sub(_consume_sci_pow10, cleaned)
+    cleaned = _SCI_ENOT_RE.sub(_consume_sci_enot, cleaned)
+    cleaned = _PERCENT_RE.sub(_consume_percent, cleaned)
+    cleaned = _DECIMAL_RE.sub(_consume_decimal, cleaned)
+
+    for match in _INT_RE.finditer(cleaned):
+        raw_num = match.group(1)
+        has_comma = "," in raw_num
+        digits_only = raw_num.replace(",", "")
+        if len(digits_only) < 3:
+            continue
+        if not has_comma and len(digits_only) == 4:
+            val = int(digits_only)
+            if 1900 <= val <= 2099:
+                continue
+        norm = _normalize_numeric_token(raw_num)
+        _record_if_missing(raw_num, norm)
+
+    return ungrounded
+
+
+def verify_citations(
+    answer: str,
+    allowed_ids: list[str],
+    *,
+    source_texts: Sequence[str] | None = None,
+    calc_outputs: Sequence[str] | None = None,
+) -> CitationCheck:
+    """提取回答中的引用标记并核对是否全部落在允许集合内；可选执行确定性数字回源核对。
 
     参数：
         answer：模型生成的原始回答文本。
         allowed_ids：本轮证据包中允许引用的合法编号列表（如 E1、R1）。
+        source_texts：可选证据原文序列；传入时计算 `ungrounded_numbers` 诊断列表，
+            但不改变 `ok`（仅代表引用编号合法性，避免多模态看图读数被误标失败）。
+        calc_outputs：可选计算器输出序列，与 `source_texts` 联合构成合法数值来源。
     """
     allowed_set = set(allowed_ids)
     seen: set[str] = set()
@@ -65,11 +259,17 @@ def verify_citations(answer: str, allowed_ids: list[str]) -> CitationCheck:
             valid.append(cid)
         else:
             invalid.append(cid)
+    ungrounded = (
+        verify_answer_numbers(answer, source_texts, calc_outputs=calc_outputs)
+        if source_texts is not None
+        else []
+    )
     return CitationCheck(
         valid=valid,
         invalid=invalid,
         allowed=list(allowed_ids),
         ok=not invalid,
+        ungrounded_numbers=ungrounded,
     )
 
 

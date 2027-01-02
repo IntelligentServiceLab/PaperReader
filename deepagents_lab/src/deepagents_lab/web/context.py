@@ -576,8 +576,9 @@ class AppContext:
     ppt_reconciler: ReconcilerCaller | None = None
     ppt_consolidator: ConsolidatorCaller | None = None
 
-    # 运行期缓存与互斥锁
+    # 运行期缓存与互斥锁（ctx.lock 仅保护共享内存字典/懒初始化，会话慢 I/O 走 thread_locks）
     lock: threading.RLock = field(default_factory=threading.RLock)
+    thread_locks: dict[str, threading.RLock] = field(default_factory=dict)
     documents: dict[str, MinerUDocument] = field(default_factory=dict)
     views: dict[str, Any] = field(default_factory=dict)
     active_paper_jobs: dict[str, str] = field(default_factory=dict)
@@ -685,6 +686,32 @@ class AppContext:
             field_name：接口字段名（`mineru_dir` 或 `pdf_path`）。
         """
         return assert_allowed_ingest_path(target, field_name, self.ingest_allowed_roots)
+
+    def get_thread_lock(self, thread_id: str) -> threading.RLock:
+        """获取或创建指定会话的细粒度互斥锁（仅短持全局锁查表）。
+
+        参数：
+            thread_id：目标会话标识。
+        """
+        key = str(thread_id or "").strip()
+        with self.lock:
+            thread_lock = self.thread_locks.get(key)
+            if thread_lock is None:
+                thread_lock = threading.RLock()
+                self.thread_locks[key] = thread_lock
+            return thread_lock
+
+    def release_thread_lock(self, thread_id: str) -> None:
+        """在删除会话或标签时移除对应的细粒度锁引用，防止锁表长期增长。
+
+        参数：
+            thread_id：已删除的会话标识。
+        """
+        key = str(thread_id or "").strip()
+        if not key:
+            return
+        with self.lock:
+            self.thread_locks.pop(key, None)
 
     def close_translation_resources(self) -> None:
         """释放已打开的论文翻译调度器与 SQLite 缓存连接。"""

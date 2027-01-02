@@ -90,8 +90,12 @@ def _create_mineru_fixture(
     directory.mkdir(parents=True, exist_ok=True)
     images_dir = directory / "images"
     images_dir.mkdir(exist_ok=True)
-    (images_dir / "fig1.jpg").write_bytes(b"fake-figure-bytes")
-    (images_dir / "tab1.jpg").write_bytes(b"fake-table-bytes")
+    # 最小合法 JPEG 字节（可通过 detect_image_mime 文件头魔数校验）。
+    minimal_jpeg = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    )
+    (images_dir / "fig1.jpg").write_bytes(minimal_jpeg)
+    (images_dir / "tab1.jpg").write_bytes(minimal_jpeg)
 
     page1 = [
         {

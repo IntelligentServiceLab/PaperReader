@@ -195,6 +195,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                 req_stack.enter_context(req_client)
                 return p_ovr, r_ovr, a_ovr
 
+            # 阶段 1：短持全局 ctx.lock 仅做毫秒级元信息校验、服务装配与取会话级细粒度锁，随后立即释放。
             with ctx.lock:
                 store_inst = ctx.get_store()
                 if req.thread_id:
@@ -206,37 +207,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         raise HTTPException(status_code=404, detail=f"未找到会话：{req.thread_id}")
                     if thread_record["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="会话与当前论文不匹配。")
-                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(req.thread_id)
-                    service, mineru_dir = ctx.get_service(
-                        paper_id,
-                        planner_override=p_ovr,
-                        reflector_override=r_ovr,
-                        answerer_override=a_ovr,
-                    )
-                    try:
-                        saved_user_images = save_user_images(
-                            decoded_images, mineru_dir=mineru_dir, thread_id=req.thread_id
-                        )
-                        saved_region_crops = _save_request_region_crops(mineru_dir, req.thread_id)
-                    except ValueError as exc:
-                        raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    try:
-                        result = service.ask_in_thread(
-                            req.thread_id,
-                            cleaned_question,
-                            override_region=validated_region,
-                            override_selected_text=effective_selected_text,
-                            override_regions=multi_regions or None,
-                            budget=budget,
-                            user_images=saved_user_images or None,
-                            region_crops=saved_region_crops or None,
-                            context_window_tokens=context_window_tokens,
-                            context_window_source=context_window_source,
-                            error_usage_out=error_usage_out,
-                        )
-                    except Exception:
-                        _remove_saved_image_files(saved_user_images, saved_region_crops)
-                        raise
+                    target_thread_id = req.thread_id
+                    ask_mode = "existing_thread"
                 elif req.annotation_id:
                     try:
                         opened = store_inst.open_annotation(req.annotation_id)
@@ -246,23 +218,44 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         ) from exc
                     if opened["annotation"]["paper_id"] != paper_id:
                         raise HTTPException(status_code=400, detail="标签与当前论文不匹配。")
-                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(opened["thread_id"])
-                    service, mineru_dir = ctx.get_service(
-                        paper_id,
-                        planner_override=p_ovr,
-                        reflector_override=r_ovr,
-                        answerer_override=a_ovr,
+                    target_thread_id = opened["thread_id"]
+                    ask_mode = "existing_thread"
+                elif validated_region is not None:
+                    target_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    ask_mode = "region_new"
+                else:
+                    target_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
+                    ask_mode = "plain_new"
+
+                p_ovr, r_ovr, a_ovr = _open_callers_for_session(target_thread_id)
+                service, mineru_dir = ctx.get_service(
+                    paper_id,
+                    planner_override=p_ovr,
+                    reflector_override=r_ovr,
+                    answerer_override=a_ovr,
+                )
+                thread_lock = ctx.get_thread_lock(target_thread_id)
+
+            # 阶段 2：仅持有当前会话的 thread_lock 执行落盘与慢速 LLM/VLM/检索 I/O（全局 ctx.lock 完全空闲）。
+            with thread_lock:
+                try:
+                    saved_user_images = save_user_images(
+                        decoded_images, mineru_dir=mineru_dir, thread_id=target_thread_id
                     )
-                    try:
-                        saved_user_images = save_user_images(
-                            decoded_images, mineru_dir=mineru_dir, thread_id=opened["thread_id"]
+                    saved_region_crops = (
+                        _save_request_region_crops(mineru_dir, target_thread_id)
+                        if ask_mode in ("existing_thread", "region_new")
+                        else save_region_crops(
+                            decoded_region_crops, mineru_dir=mineru_dir, thread_id=target_thread_id
                         )
-                        saved_region_crops = _save_request_region_crops(mineru_dir, opened["thread_id"])
-                    except ValueError as exc:
-                        raise HTTPException(status_code=400, detail=str(exc)) from exc
-                    try:
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+                try:
+                    if ask_mode == "existing_thread":
                         result = service.ask_in_thread(
-                            opened["thread_id"],
+                            target_thread_id,
                             cleaned_question,
                             override_region=validated_region,
                             override_selected_text=effective_selected_text,
@@ -274,23 +267,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                             context_window_source=context_window_source,
                             error_usage_out=error_usage_out,
                         )
-                    except Exception:
-                        _remove_saved_image_files(saved_user_images, saved_region_crops)
-                        raise
-                elif validated_region is not None:
-                    new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
-                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(new_thread_id)
-                    service, mineru_dir = ctx.get_service(
-                        paper_id,
-                        planner_override=p_ovr,
-                        reflector_override=r_ovr,
-                        answerer_override=a_ovr,
-                    )
-                    saved_user_images = save_user_images(
-                        decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
-                    )
-                    saved_region_crops = _save_request_region_crops(mineru_dir, new_thread_id)
-                    try:
+                    elif ask_mode == "region_new":
                         if req.pin_annotation:
                             result = service.ask_with_selection(
                                 cleaned_question,
@@ -298,7 +275,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                                 selected_text=effective_selected_text,
                                 regions=multi_regions or None,
                                 note=req.note,
-                                thread_id=new_thread_id,
+                                thread_id=target_thread_id,
                                 budget=budget,
                                 user_images=saved_user_images or None,
                                 region_crops=saved_region_crops or None,
@@ -313,7 +290,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                                 region=validated_region,
                                 selected_text=effective_selected_text,
                                 regions=multi_regions or None,
-                                thread_id=new_thread_id,
+                                thread_id=target_thread_id,
                                 budget=budget,
                                 user_images=saved_user_images or None,
                                 region_crops=saved_region_crops or None,
@@ -321,29 +298,10 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                                 context_window_source=context_window_source,
                                 error_usage_out=error_usage_out,
                             )
-                    except Exception:
-                        if saved_user_images or saved_region_crops:
-                            delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
-                        raise
-                else:
-                    new_thread_id = f"thr_{uuid.uuid4().hex[:12]}"
-                    p_ovr, r_ovr, a_ovr = _open_callers_for_session(new_thread_id)
-                    service, mineru_dir = ctx.get_service(
-                        paper_id,
-                        planner_override=p_ovr,
-                        reflector_override=r_ovr,
-                        answerer_override=a_ovr,
-                    )
-                    saved_user_images = save_user_images(
-                        decoded_images, mineru_dir=mineru_dir, thread_id=new_thread_id
-                    )
-                    saved_region_crops = save_region_crops(
-                        decoded_region_crops, mineru_dir=mineru_dir, thread_id=new_thread_id
-                    )
-                    try:
+                    else:
                         result = service.ask_new_thread(
                             cleaned_question,
-                            thread_id=new_thread_id,
+                            thread_id=target_thread_id,
                             budget=budget,
                             user_images=saved_user_images or None,
                             region_crops=saved_region_crops or None,
@@ -351,10 +309,12 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                             context_window_source=context_window_source,
                             error_usage_out=error_usage_out,
                         )
-                    except Exception:
-                        if saved_user_images or saved_region_crops:
-                            delete_thread_user_images(mineru_dir=mineru_dir, thread_id=new_thread_id)
-                        raise
+                except Exception:
+                    if ask_mode == "existing_thread":
+                        _remove_saved_image_files(saved_user_images, saved_region_crops)
+                    elif saved_user_images or saved_region_crops:
+                        delete_thread_user_images(mineru_dir=mineru_dir, thread_id=target_thread_id)
+                    raise
 
                 result = dict(result)
                 result["sent_images"] = enrich_sent_images(
@@ -445,6 +405,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     )
                 except HTTPException:
                     pass
+            if tid:
+                ctx.release_thread_lock(tid)
             return deleted
 
     @router.get("/api/papers/{paper_id}/threads")
@@ -535,6 +497,7 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                     )
                 except HTTPException:
                     pass
+            ctx.release_thread_lock(thread_id)
             return deleted
 
     @router.post("/api/papers/{paper_id}/ask")
@@ -613,6 +576,8 @@ def build_qa_router(ctx: AppContext) -> APIRouter:
                         reflector_override=r_ovr,
                         answerer_override=a_ovr,
                     )
+                    thread_lock = ctx.get_thread_lock(thread_id)
+                with thread_lock:
                     return service.compact_thread(
                         thread_id,
                         context_window_tokens=eff_window,

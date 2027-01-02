@@ -2,7 +2,7 @@
 
 > 面向科研论文 PDF 精读场景的**多模态智能阅读、全文翻译与科研小组协同平台**。
 
-📖 [用户使用指南](docs/USER_GUIDE.md) ｜ 📋 [用户反馈与优化进度](docs/PROGRESS.md) ｜ 🚀 [Docker 部署指南](deploy/DEPLOY.md)
+📖 [用户使用指南](paper_reader-front/src/content/USER_GUIDE.md) ｜ 📋 [用户反馈与优化进度](docs/PROGRESS.md) ｜ 🚀 [Docker 部署指南](deploy/DEPLOY.md)
 
 ---
 
@@ -123,16 +123,17 @@ Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](de
 
 ## 最新进展
 
-> 截至 2026-12-25：体验与稳定性问题 **A1–A19 全部完成**，产品演进 **B1、B9 已完成**；完整清单与逐项说明见 [docs/PROGRESS.md](docs/PROGRESS.md) 与台账 `docs/ISSUE_RESOLUTION_LOG.md`。
+> 截至 2027-01-02：体验与稳定性问题及架构演进持续收口中；完整清单与逐项说明见 [docs/PROGRESS.md](docs/PROGRESS.md) 与台账 `docs/ISSUE_RESOLUTION_LOG.md`。
 
 | 方向 | 近期已落地内容 |
 |---|---|
-| 论文库与书架 | 在读书架（9 篇上限 LRU）/ 论文库双层架构、合集（≤3 层）与标签归类、批量整理筛选（B1） |
-| 阅读交互 | 光标锚定 60fps PDF 缩放（A7/A8）、三态侧栏平滑开合与防卡顿动效（A18）、目录精准定位联动（A2）、无笔记纯净阅读（A6）、夜间模式与顶栏响应式修复（A1/A16/A17） |
-| 批注与标签 | 多行高亮防重叠、5 色高亮 / 下划线切换、公式自动跳过（A3）、AI 标签框事件穿透与二次划词 / 框选（A5） |
-| 全文翻译 | 跨栏跨页双框对齐（A12）、表格单元格保真（A13）、Algorithm 伪代码块翻译（A15）、译文划词问 AI / 复制（A14）、纯译文连续单卷排版（B9） |
-| 上传与提问 | 多篇 PDF 批量队列上传与失败重试（A10）、LLM Key 与 MinerU 额度拆分及模型拉取（A9）、AI 对话框粘贴 / 上传截图多模态提问（A11） |
-| 入库稳定性 | 主入库秒进 READY、视觉增强改为后台单线程无感渐进增强与 `enrich_status` 状态机、Thinking 模型温和提示与重启自愈（A19） |
+| 官网与入口 | 温润纸感官网介绍首页、可交互微缩画框、三主题自适应与 `?redirect=` 安全回跳（A51） |
+| 论文库与书架 | 在读书架（9 篇上限 LRU）/ 论文库双层架构、合集（≤3 层）与 6 色标签归类、批量整理筛选（B1） |
+| 阅读与目录 | PDF 原生书签优先 + MinerU 对齐双轨目录（A2/A34/A43）、50%–1000% 局部高清缩放与抓手平移（A7/A8/A22/A23）、跨行连字符断词搜索（A36）、无笔记纯净阅读与精简顶栏（A6/A24） |
+| 批注与精读笔记 | 批注与精读笔记双域分离、Zotero 式双色 PDF 图钉（琥珀笔记 / 青绿对话）与显式取下（B13/B14）、Markdown 分屏编辑与 AI 梳理预览撤销（A38/B13）、勾选式导出（A32） |
+| 全文与临时翻译 | 跨栏跨页双框对齐、表格保真、Algorithm 块翻译与 KaTeX 块级公式独立横滚（A12/A13/A15/A52）、自由拖动与小绿鲸式连翻「临时翻译」（A14/A44）、翻译 429 退避与错误归一化（A20/A31） |
+| 多模态 AI 问答 | 最多 4 选区 / 3 裁图联合提问与防重复发图（A28/A29/A42/A45）、统一对话生命周期与实时上下文圆环仪表盘（A30/B12）、三层并发锁解耦与防胡说数字回源护栏（A46） |
+| AI 配置与入库 | 多供应商档案列表、自定义请求头与余额查询（A9/A35/A39/A40）、主入库秒进 READY 与后台渐进视觉增强（A10/A19） |
 | 科研小组 | 支持多选与一键全选批量共享论文至小组库（A4） |
 
 ---
@@ -141,8 +142,7 @@ Python 侧 MinerU 解析与离线检索命令见 **[deepagents_lab/README.md](de
 
 | 文档 | 说明 |
 |---|---|
-| [docs/tech/README.md](docs/tech/README.md) | **技术文档总入口**：总体架构、Java 后端、Python AI 引擎、前端、数据库、API、安全、部署运维、本地开发、设计决策（ADR） |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 完整功能使用指南、快捷键、常见问题与 QQ 反馈群 |
+| [paper_reader-front/src/content/USER_GUIDE.md](paper_reader-front/src/content/USER_GUIDE.md) | 完整功能使用指南、快捷键、常见问题与 QQ 反馈群（单一事实源） |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | 用户反馈与优化进度总表 |
 | [deploy/DEPLOY.md](deploy/DEPLOY.md) | 单机 Docker 生产部署、升级与故障排查 |
 | [deepagents_lab/README.md](deepagents_lab/README.md) | MinerU 解析、离线检索与 Python 引擎回归测试说明 |

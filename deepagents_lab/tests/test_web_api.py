@@ -503,6 +503,7 @@ class GuardrailAndWebApiTests(unittest.TestCase):
                 parse_pdf=fake_parse,
                 enrich_paper=fake_enrich,
                 ingest_output_dir=tmp_path / "out",
+                allowed_ingest_dirs=[tmp_path],
             )
 
             with TestClient(app) as client:
@@ -595,6 +596,7 @@ class GuardrailAndWebApiTests(unittest.TestCase):
                 enrich_paper=lambda _doc, _cache: {"p1-b2": "双流融合网络架构图摘要"},
                 env_file=env_path,
                 ingest_output_dir=out_dir,
+                allowed_ingest_dirs=[tmp_path],
             )
 
             with (
@@ -724,6 +726,7 @@ class GuardrailAndWebApiTests(unittest.TestCase):
                 answerer=lambda _m: "ok",
                 env_file=env_path,
                 ingest_output_dir=out_dir,
+                allowed_ingest_dirs=[tmp_path],
             )
             routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "path")}
 

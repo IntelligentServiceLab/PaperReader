@@ -170,14 +170,19 @@ def compute_compact_threshold(
 ) -> int:
     """按窗口上限比例计算自动压缩软水位（保留 15% 输出与检索缓冲区）。"""
     window = normalize_context_window(context_window_tokens) or DEFAULT_CONTEXT_WINDOW_TOKENS
-    raw = int(round(window * ratio))
-    return max(MIN_COMPACT_THRESHOLD_TOKENS, min(window, raw))
+    effective_ratio = min(0.95, max(0.5, float(ratio)))
+    raw = int(round(window * effective_ratio))
+    # 小窗口场景严禁让下限超过窗口自身，保留缓冲区且严格小于 window。
+    floor = min(MIN_COMPACT_THRESHOLD_TOKENS, max(1, int(window * 0.75)))
+    return max(floor, min(window - 1, raw))
 
 
 def is_context_overflow_error(exc: Exception) -> bool:
     """判断异常是否属于上游模型上下文窗口超限错误。"""
     text = str(exc or "").lower()
-    return any(keyword in text for keyword in _CONTEXT_OVERFLOW_KEYWORDS)
+    if any(keyword in text for keyword in _CONTEXT_OVERFLOW_KEYWORDS):
+        return True
+    return extract_context_limit_from_error(exc) is not None
 
 
 def extract_context_limit_from_error(exc: Exception) -> int | None:

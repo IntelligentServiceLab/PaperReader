@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from functools import partial
+import logging
 from pathlib import Path
 import re
 import time
@@ -102,6 +103,7 @@ from .store import AgentStore
 from .tools import PaperToolchain
 
 _VALID_ROUTES = {"chitchat", "clarify", "paper_qa", "visual_direct"}
+_logger = logging.getLogger(__name__)
 _DEFAULT_VISUAL_QUESTION = "请结合图片内容进行详细解析。"
 _GENERIC_TITLES_RE = re.compile(
     r"^(?:第\s*\d+\s*页选区|选区对话|新对话|未命名对话|图片提问|解释这段|解释一下|这是什么)$"
@@ -1303,7 +1305,27 @@ def verify_and_persist_node(state: GraphState, deps: AgentDependencies) -> dict[
 
     if route == "paper_qa":
         allowed_ids = list(state.get("allowed_citation_ids") or [])
-        citations = verify_citations(answer, allowed_ids)
+        source_texts = _collect_grounding_source_texts(state)
+        calc_outputs = _collect_calc_outputs(state, tool_traces)
+        citations = verify_citations(
+            answer,
+            allowed_ids,
+            source_texts=source_texts,
+            calc_outputs=calc_outputs,
+        )
+        has_visual_inputs = (
+            bool(sent_images)
+            or _has_region_crops(state.get("region_crops"))
+            or bool(state.get("user_images"))
+        )
+        if citations.ungrounded_numbers and not has_visual_inputs:
+            _logger.warning(
+                "answer_ungrounded_numbers paper_id=%s thread_id=%s run_id=%s numbers=%s",
+                state.get("paper_id") or "",
+                state.get("thread_id") or "",
+                state.get("run_id") or "",
+                citations.ungrounded_numbers,
+            )
         epoch_targets = state.get("epoch_citation_targets") or {}
         if epoch_targets:
             citation_targets = {
@@ -1356,6 +1378,48 @@ def verify_and_persist_node(state: GraphState, deps: AgentDependencies) -> dict[
         "citation_targets": citation_targets,
         "tool_traces": tool_traces,
     }
+
+
+def _collect_grounding_source_texts(state: GraphState) -> list[str]:
+    """收集本轮回答数字回源核对所用的证据正文、题注、父块、选区与历史摘要。"""
+    texts: list[str] = []
+    for item in state.get("evidence") or []:
+        for val in (item.text, item.caption_text, item.html, item.latex):
+            if val:
+                texts.append(str(val))
+        for fn in item.footnotes or []:
+            if fn:
+                texts.append(str(fn))
+    for parent in state.get("parent_contexts") or []:
+        if parent.text:
+            texts.append(str(parent.text))
+        for obj in parent.related_objects or []:
+            for val in (obj.text, obj.caption_text, obj.html, obj.latex):
+                if val:
+                    texts.append(str(val))
+    for anchor in _extract_region_anchors(state):
+        sel_text = anchor.get("selected_text")
+        if sel_text:
+            texts.append(str(sel_text))
+    epoch_state = state.get("epoch_state")
+    if isinstance(epoch_state, dict):
+        summary = epoch_state.get("summary")
+        if summary:
+            texts.append(str(summary))
+    return texts
+
+
+def _collect_calc_outputs(state: GraphState, tool_traces: list[ToolTrace]) -> list[str]:
+    """提取本轮确定性计算器产生的合法数值输出文本。"""
+    outputs: list[str] = []
+    for rec in state.get("calculations") or []:
+        if rec.ok and rec.result is not None:
+            outputs.append(f"{rec.result:g}")
+            outputs.append(f"{round(rec.result, 6):g}")
+    for trace in tool_traces:
+        if trace.ok and "calculate" in str(trace.tool_name or "").lower() and trace.summary:
+            outputs.append(str(trace.summary))
+    return outputs
 
 
 def _route_after_plan(state: GraphState) -> str:

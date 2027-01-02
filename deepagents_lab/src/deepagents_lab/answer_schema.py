@@ -470,34 +470,37 @@ class SentImage:
 
 @dataclass
 class CitationCheck:
-    """回答引用编号的硬校验结果。"""
+    """回答引用编号的硬校验结果（含可选的无出处数字诊断告警列表）。"""
 
     valid: list[str] = field(default_factory=list)
     invalid: list[str] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
     ok: bool = True
+    ungrounded_numbers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        """序列化为历史兼容的引用校验字典。"""
+        """序列化为向后兼容的引用校验字典。"""
         return {
             "valid": list(self.valid),
             "invalid": list(self.invalid),
             "allowed": list(self.allowed),
             "ok": self.ok,
+            "ungrounded_numbers": list(self.ungrounded_numbers),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CitationCheck":
-        """从引用校验字典反序列化。
+        """从引用校验字典反序列化；旧数据缺失 `ungrounded_numbers` 时默认空列表。
 
         参数：
-            data：包含 `valid`、`invalid`、`allowed`、`ok` 的字典。
+            data：包含 `valid`、`invalid`、`allowed`、`ok`，可选 `ungrounded_numbers` 的字典。
         """
         return cls(
             valid=list(data.get("valid") or []),
             invalid=list(data.get("invalid") or []),
             allowed=list(data.get("allowed") or []),
             ok=bool(data.get("ok", True)),
+            ungrounded_numbers=list(data.get("ungrounded_numbers") or []),
         )
 
 

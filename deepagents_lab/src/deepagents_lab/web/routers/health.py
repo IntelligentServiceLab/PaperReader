@@ -41,8 +41,11 @@ def build_health_router(ctx: AppContext) -> APIRouter:
                     "kb_error": ctx.kb_error,
                 },
             )
-        with ctx.lock:
-            papers = kb_instance.list_papers()
-        return JSONResponse(content={"status": "ok", "paper_count": len(papers)})
+        # 不持有全局 ctx.lock，直接走轻量 SQLite 计数探针；兼容未实现 count_papers 的测试替身。
+        if hasattr(kb_instance, "count_papers"):
+            paper_count = int(kb_instance.count_papers())
+        else:
+            paper_count = len(kb_instance.list_papers())
+        return JSONResponse(content={"status": "ok", "paper_count": paper_count})
 
     return router
