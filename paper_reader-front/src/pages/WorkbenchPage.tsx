@@ -114,6 +114,7 @@ export function WorkbenchPage() {
 
   const notes = usePaperNotes({
     activePaperId: library.activePaperId,
+    activePaperIdRef: library.activePaperIdRef,
     activePaper: library.activePaper,
     pdfRef,
     setPapers: library.setPapers,
@@ -126,7 +127,7 @@ export function WorkbenchPage() {
     isIngesting: library.isIngesting,
     setPaperIngestStatus: library.setPaperIngestStatus,
     setPapers: library.setPapers,
-    setToc: notes.setToc,
+    refreshToc: notes.refreshToc,
   });
 
   const viewer = usePdfViewerState({
@@ -672,7 +673,13 @@ export function WorkbenchPage() {
               scrollIntentVersion={scrollIntentVersion}
               annotations={notes.annotations}
               noteTags={notes.noteTags}
+              noteTagsLoading={notes.noteTagsLoading}
+              noteTagsError={notes.noteTagsError}
+              onReloadNoteTags={() => void notes.reloadNoteTags()}
               highlights={notes.highlights}
+              highlightsLoading={notes.highlightsLoading}
+              highlightsError={notes.highlightsError}
+              onReloadHighlights={() => void notes.reloadHighlights()}
               threads={notes.threads}
               activeAnnotationId={notes.activeAnnotationId}
               activeNoteTagId={notes.activeNoteTagId}

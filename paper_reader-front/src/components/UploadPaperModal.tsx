@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { formatClientError } from '../api/client';
 import { uploadPaperApi } from '../api/papers';
+import { computeSampledFileFingerprint } from '../utils/fileFingerprint';
 
 const MAX_BATCH_FILES = 20;
 
@@ -61,12 +62,16 @@ interface UploadPaperModalProps {
   onBatchComplete?: (summary: BatchUploadSummary) => Promise<void> | void;
 }
 
-function getFileId(file: File): string {
-  return `${file.name}-${file.size}-${file.lastModified}`;
-}
-
 function isPdfFile(file: File): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+}
+
+function createFallbackFileId(): string {
+  const randomPart =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `fallback:${randomPart}`;
 }
 
 function formatFileSizeMb(bytes: number): string {
@@ -129,6 +134,8 @@ export function UploadPaperModal({
 }: UploadPaperModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const itemsRef = useRef<UploadQueueItem[]>([]);
+  const appendSessionSeqRef = useRef(0);
 
   const [items, setItems] = useState<UploadQueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -148,10 +155,17 @@ export function UploadPaperModal({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      appendSessionSeqRef.current += 1;
     };
   }, []);
 
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
   const resetQueueState = () => {
+    appendSessionSeqRef.current += 1;
+    itemsRef.current = [];
     setItems([]);
     setDragging(false);
     setBatchFinished(false);
@@ -208,35 +222,60 @@ export function UploadPaperModal({
   if (processingCount > 0) breakdownParts.push(`${processingCount} 篇后台解析中`);
   if (localOnlyCount > 0) breakdownParts.push(`${localOnlyCount} 篇仅本地阅读`);
 
-  const appendFiles = (fileList: FileList | File[]) => {
+  const appendFiles = async (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList);
     if (incoming.length === 0) return;
 
-    const existingIds = new Set(items.map((it) => it.id));
-    const additions: UploadQueueItem[] = [];
+    const sessionSeq = appendSessionSeqRef.current;
+    const pdfFiles: File[] = [];
     let skippedNonPdf = 0;
-    let skippedDup = 0;
-    let skippedLimit = 0;
 
     for (const file of incoming) {
       if (!isPdfFile(file)) {
         skippedNonPdf += 1;
         continue;
       }
-      const id = getFileId(file);
-      if (existingIds.has(id)) {
+      pdfFiles.push(file);
+    }
+
+    // 异步计算内容采样指纹（兼容 HTTP 非安全上下文，自动降级纯 TS SHA-256），
+    // 单文件读取异常时降级生成随机唯一 ID 放行交给后端全量 SHA-256 精确去重。
+    const fingerprinted = await Promise.all(
+      pdfFiles.map(async (file) => {
+        try {
+          const fingerprint = await computeSampledFileFingerprint(file);
+          return { file, id: fingerprint, isFallback: false };
+        } catch {
+          return { file, id: createFallbackFileId(), isFallback: true };
+        }
+      })
+    );
+
+    if (!mountedRef.current || sessionSeq !== appendSessionSeqRef.current) {
+      return;
+    }
+
+    const existingIds = new Set(itemsRef.current.map((it) => it.id));
+    const additions: UploadQueueItem[] = [];
+    let skippedDup = 0;
+    let skippedLimit = 0;
+
+    for (const entry of fingerprinted) {
+      if (!entry.isFallback && existingIds.has(entry.id)) {
         skippedDup += 1;
         continue;
       }
-      if (items.length + additions.length >= MAX_BATCH_FILES) {
+      if (itemsRef.current.length + additions.length >= MAX_BATCH_FILES) {
         skippedLimit += 1;
         continue;
       }
-      existingIds.add(id);
+      if (!entry.isFallback) {
+        existingIds.add(entry.id);
+      }
       additions.push({
-        id,
-        file,
-        title: file.name.replace(/\.pdf$/i, ''),
+        id: entry.id,
+        file: entry.file,
+        title: entry.file.name.replace(/\.pdf$/i, ''),
         status: 'pending',
       });
     }
@@ -255,8 +294,11 @@ export function UploadPaperModal({
     setError(null);
     setInstantMessage(null);
     if (additions.length > 0) {
+      // 同步更新 itemsRef，确保并发拖入的两批指纹在 React commit 前也彼此可见
+      const nextItems = [...itemsRef.current, ...additions];
+      itemsRef.current = nextItems;
       setBatchFinished(false);
-      setItems((prev) => [...prev, ...additions]);
+      setItems(nextItems);
     }
     if (notices.length > 0) {
       setWarning(notices.join('；'));
@@ -267,7 +309,7 @@ export function UploadPaperModal({
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
-      appendFiles(e.target.files);
+      void appendFiles(e.target.files);
     }
     // 重置 input 值，允许删除后重新选择同一文件
     e.target.value = '';
@@ -278,13 +320,15 @@ export function UploadPaperModal({
     setDragging(false);
     if (uploading || batchFinished) return;
     if (e.dataTransfer.files?.length) {
-      appendFiles(e.dataTransfer.files);
+      void appendFiles(e.dataTransfer.files);
     }
   };
 
   const handleRemoveItem = (id: string) => {
     if (uploading) return;
-    setItems((prev) => prev.filter((it) => it.id !== id));
+    const nextItems = itemsRef.current.filter((it) => it.id !== id);
+    itemsRef.current = nextItems;
+    setItems(nextItems);
     setError(null);
     setWarning(null);
   };
@@ -688,6 +732,7 @@ export function UploadPaperModal({
                     <button
                       type="button"
                       onClick={() => {
+                        itemsRef.current = [];
                         setItems([]);
                         setWarning(null);
                         setError(null);

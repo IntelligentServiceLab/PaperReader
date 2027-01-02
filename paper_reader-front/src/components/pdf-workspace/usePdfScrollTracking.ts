@@ -1,6 +1,10 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { ViewportAnchor } from '../../types/workbench';
+import {
+  computeViewportReadingPosition,
+  type PageLayoutBox,
+} from '../../utils/pdfViewportPage';
 
 interface UsePdfScrollTrackingOptions {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -13,7 +17,10 @@ interface UsePdfScrollTrackingOptions {
   onSaveProgress: (paperId: string, page: number) => void;
 }
 
-/** 通过滚动位置计算当前页与视口锚点，节流上报并防抖保存阅读进度。 */
+/**
+ * 通过单一事实源阅读基线计算当前页与视口锚点（恒保证 currentPage === anchor.page），
+ * 节流上报并防抖保存阅读进度。
+ */
 export function usePdfScrollTracking({
   scrollRef,
   pdfDoc,
@@ -32,6 +39,7 @@ export function usePdfScrollTracking({
 
   useEffect(() => {
     lastSavedPageRef.current = initialPage;
+    lastReportedPageRef.current = initialPage;
     lastReportedAnchorRef.current = null;
     // Match the original load lifecycle: only reset the saved-page baseline when paperId changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -60,66 +68,43 @@ export function usePdfScrollTracking({
       const container = scrollRef.current;
       if (!container || !pdfDoc || !paperId) return;
 
+      const containerRect = container.getBoundingClientRect();
       const viewTop = container.scrollTop;
-      const viewBottom = viewTop + container.clientHeight;
-      let current = 1;
-      let bestVisible = -1;
+      // 使用与 usePdfPages.scrollToHighlight 完全一致的视口相对坐标系，
+      // 避免无 relative 的滚动容器下 offsetTop 混入工具栏/搜索栏高度。
+      const pages: PageLayoutBox[] = [];
+      for (const [pageNum, wrap] of pageNodesRef.current.entries()) {
+        const rect = wrap.getBoundingClientRect();
+        pages.push({
+          page: pageNum,
+          top: viewTop + (rect.top - containerRect.top),
+          height: rect.height,
+        });
+      }
 
-      const sortedPages = Array.from(pageNodesRef.current.entries()).sort((a, b) => a[0] - b[0]);
-      for (const [pageNum, wrap] of sortedPages) {
-        const top = wrap.offsetTop;
-        const bottom = top + wrap.offsetHeight;
-        const overlap = Math.min(viewBottom, bottom) - Math.max(viewTop, top);
-        if (overlap > bestVisible) {
-          bestVisible = overlap;
-          current = pageNum;
-        }
-      }
-      if (bestVisible <= 0) {
-        const probe = viewTop + 72;
-        for (const [pageNum, wrap] of sortedPages) {
-          if (wrap.offsetTop <= probe) {
-            current = pageNum;
-          }
-        }
-      }
+      const readingPos = computeViewportReadingPosition({
+        viewTop,
+        clientHeight: container.clientHeight,
+        scrollHeight: container.scrollHeight,
+        pages,
+      });
+      if (!readingPos) return;
+
+      const { currentPage: current, anchor: nextAnchor } = readingPos;
 
       if (current !== lastReportedPageRef.current) {
         lastReportedPageRef.current = current;
         onCurrentPageChange(current);
       }
 
-      if (sortedPages.length > 0) {
-        const probeY = viewTop + container.clientHeight * 0.18;
-        let anchorPage = sortedPages[0][0];
-        let anchorWrap = sortedPages[0][1];
-        for (const [pageNum, wrap] of sortedPages) {
-          if (wrap.offsetTop <= probeY) {
-            anchorPage = pageNum;
-            anchorWrap = wrap;
-          } else {
-            break;
-          }
-        }
-        const yNorm = Math.round(
-          Math.min(
-            1000,
-            Math.max(
-              0,
-              ((probeY - anchorWrap.offsetTop) / Math.max(1, anchorWrap.offsetHeight)) * 1000
-            )
-          )
-        );
-        const lastAnchor = lastReportedAnchorRef.current;
-        if (
-          !lastAnchor ||
-          lastAnchor.page !== anchorPage ||
-          Math.abs(lastAnchor.yNorm - yNorm) >= 15
-        ) {
-          const nextAnchor: ViewportAnchor = { page: anchorPage, yNorm };
-          lastReportedAnchorRef.current = nextAnchor;
-          onViewportAnchorChange?.(nextAnchor);
-        }
+      const lastAnchor = lastReportedAnchorRef.current;
+      if (
+        !lastAnchor ||
+        lastAnchor.page !== nextAnchor.page ||
+        Math.abs(lastAnchor.yNorm - nextAnchor.yNorm) >= 15
+      ) {
+        lastReportedAnchorRef.current = nextAnchor;
+        onViewportAnchorChange?.(nextAnchor);
       }
 
       if (current !== lastSavedPageRef.current) {

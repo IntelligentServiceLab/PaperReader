@@ -87,6 +87,18 @@ export function sanitizeErrorMessage(raw: string, status?: number): string {
   return text || '请求失败，请稍后重试。';
 }
 
+/** 判断异常是否为主动取消请求（AbortController.abort()）。 */
+export function isAbortError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    return err.name === 'AbortError';
+  }
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { name?: unknown }).name === 'AbortError'
+  );
+}
+
 /** 将任意捕获的异常归一化为面向用户的直观中文提示（翻译网络/超时/中止/HTML 响应）。 */
 export function formatClientError(err: unknown, fallback = '操作失败，请稍后重试。'): string {
   if (err instanceof ApiError) {

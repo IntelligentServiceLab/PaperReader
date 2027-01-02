@@ -87,7 +87,13 @@ export function LeftSidebar({
   viewportAnchor = null,
   scrollIntentVersion = 0,
   noteTags,
+  noteTagsLoading = false,
+  noteTagsError = null,
+  onReloadNoteTags,
   highlights,
+  highlightsLoading = false,
+  highlightsError = null,
+  onReloadHighlights,
   threads,
   activeNoteTagId,
   activeHighlightId = null,
@@ -417,7 +423,13 @@ export function LeftSidebar({
             <AnnotationsPanel
               notesSubTab={notesSubTab}
               noteTags={noteTags}
+              noteTagsLoading={noteTagsLoading}
+              noteTagsError={noteTagsError}
+              onReloadNoteTags={onReloadNoteTags}
               highlights={highlights}
+              highlightsLoading={highlightsLoading}
+              highlightsError={highlightsError}
+              onReloadHighlights={onReloadHighlights}
               threads={threads}
               plainHighlightsCount={counts.plainHighlights}
               activeNoteTagId={activeNoteTagId}

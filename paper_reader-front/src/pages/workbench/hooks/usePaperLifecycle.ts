@@ -1,5 +1,6 @@
-import { useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
+import { isAbortError } from '../../../api/client';
 import { listPapersApi, removePaperApi } from '../../../api/papers';
 import type { PaperItem, PaperStatusResponse, ThreadItem } from '../../../types/workbench';
 import { readLastThreadForPaper } from '../storage';
@@ -58,12 +59,42 @@ export function usePaperLifecycle({
   signOut,
   signOutAll,
 }: UsePaperLifecycleOptions) {
+  const papersReqSeqRef = useRef(0);
+  const papersAbortRef = useRef<AbortController | null>(null);
+
+  const fetchLatestPapers = useCallback(async (): Promise<PaperItem[] | null> => {
+    papersAbortRef.current?.abort();
+    const controller = new AbortController();
+    papersAbortRef.current = controller;
+    const seq = ++papersReqSeqRef.current;
+
+    try {
+      const list = await listPapersApi(controller.signal);
+      if (seq !== papersReqSeqRef.current) {
+        return null;
+      }
+      setPapers(list);
+      return list;
+    } catch (err) {
+      if (isAbortError(err)) {
+        return null;
+      }
+      throw err;
+    } finally {
+      if (papersAbortRef.current === controller) {
+        papersAbortRef.current = null;
+      }
+    }
+  }, [setPapers]);
+
   const selectPaper = useCallback(
     async (paperId: string, syncUrl = true) => {
       abortChatStream();
       abortTranslationStreams();
       setBannerError(null);
       setPaperIngestStatus(null);
+      // 同步写入 ref，确保紧随其后的 loadPaperNotes / 0ms 响应校验不会读到上一篇旧 ID
+      activePaperIdRef.current = paperId;
       setActivePaperId(paperId);
       resetPaperNotes();
       resetConversation();
@@ -108,10 +139,9 @@ export function usePaperLifecycle({
 
   useEffect(() => {
     let cancelled = false;
-    listPapersApi()
+    fetchLatestPapers()
       .then((list) => {
-        if (cancelled) return;
-        setPapers(list);
+        if (cancelled || list === null) return;
 
         if (routePaperId) {
           const exists = list.some((p) => p.paper_id === routePaperId);
@@ -133,13 +163,16 @@ export function usePaperLifecycle({
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !isAbortError(err)) {
           setBannerError(err instanceof Error ? err.message : '加载论文列表失败');
         }
       });
 
     return () => {
       cancelled = true;
+      papersReqSeqRef.current += 1;
+      papersAbortRef.current?.abort();
+      papersAbortRef.current = null;
       abortChatStream();
       abortTranslationStreams();
     };
@@ -168,8 +201,8 @@ export function usePaperLifecycle({
     setBannerError(null);
     try {
       await removePaperApi(paperId);
-      const updated = await listPapersApi();
-      setPapers(updated);
+      const updated = await fetchLatestPapers();
+      if (updated === null) return;
 
       if (updated.length > 0) {
         await selectPaper(updated[0].paper_id, true);
@@ -185,15 +218,14 @@ export function usePaperLifecycle({
   };
 
   const handlePaperUploadedReady = async (paperId: string) => {
-    const updated = await listPapersApi();
-    setPapers(updated);
+    const updated = await fetchLatestPapers();
+    if (updated === null) return;
     await selectPaper(paperId, true);
   };
 
   const handleRefreshPapers = useCallback(async () => {
-    const updated = await listPapersApi();
-    setPapers(updated);
-  }, [setPapers]);
+    await fetchLatestPapers();
+  }, [fetchLatestPapers]);
 
   const handleLogout = async () => {
     if (loggingOut) return;

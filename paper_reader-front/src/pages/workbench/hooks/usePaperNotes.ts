@@ -7,7 +7,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import { formatClientError } from '../../../api/client';
+import { formatClientError, isAbortError } from '../../../api/client';
 import {
   appendNoteTagApi,
   createNoteTagApi,
@@ -66,6 +66,7 @@ export interface SaveAssistantNoteResult {
 
 interface UsePaperNotesOptions {
   activePaperId: string | null;
+  activePaperIdRef: RefObject<string | null>;
   activePaper: PaperItem | null;
   pdfRef: RefObject<PdfWorkspaceHandle | null>;
   setPapers: Dispatch<SetStateAction<PaperItem[]>>;
@@ -87,6 +88,7 @@ function sortNoteTagsList(items: NoteTagItem[]): NoteTagItem[] {
 /** 论文元数据与批注数据：目录/精读笔记(MySQL)/高亮/会话列表、CRUD、AI 梳理预览、撤销与笔记导出。 */
 export function usePaperNotes({
   activePaperId,
+  activePaperIdRef,
   activePaper,
   pdfRef,
   setPapers,
@@ -97,6 +99,21 @@ export function usePaperNotes({
   const [noteTags, setNoteTags] = useState<NoteTagItem[]>([]);
   const [highlights, setHighlights] = useState<PdfHighlightItem[]>([]);
   const [threads, setThreads] = useState<ThreadItem[]>([]);
+
+  const [highlightsLoading, setHighlightsLoading] = useState(false);
+  const [highlightsError, setHighlightsError] = useState<string | null>(null);
+  const [noteTagsLoading, setNoteTagsLoading] = useState(false);
+  const [noteTagsError, setNoteTagsError] = useState<string | null>(null);
+
+  // 分域单调请求序号 + AbortController，防范切论文/慢响应覆盖新状态
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const tocSeqRef = useRef(0);
+  const tocAbortRef = useRef<AbortController | null>(null);
+  const highlightsSeqRef = useRef(0);
+  const highlightsAbortRef = useRef<AbortController | null>(null);
+  const noteTagsSeqRef = useRef(0);
+  const noteTagsAbortRef = useRef<AbortController | null>(null);
 
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [activeNoteTagId, setActiveNoteTagId] = useState<number | null>(null);
@@ -136,13 +153,30 @@ export function usePaperNotes({
     }, 8000);
   }, []);
 
+  const abortAllPaperRequests = useCallback(() => {
+    loadSeqRef.current += 1;
+    tocSeqRef.current += 1;
+    highlightsSeqRef.current += 1;
+    noteTagsSeqRef.current += 1;
+
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    tocAbortRef.current?.abort();
+    tocAbortRef.current = null;
+    highlightsAbortRef.current?.abort();
+    highlightsAbortRef.current = null;
+    noteTagsAbortRef.current?.abort();
+    noteTagsAbortRef.current = null;
+  }, []);
+
   useEffect(() => {
     return () => {
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
+      abortAllPaperRequests();
     };
-  }, []);
+  }, [abortAllPaperRequests]);
 
   const clearCitationHighlight = useCallback(() => {
     setActiveHighlights([]);
@@ -150,23 +184,248 @@ export function usePaperNotes({
     setActiveTransBlockId(null);
   }, []);
 
-  const loadPaperNotes = useCallback(async (paperId: string): Promise<ThreadItem[]> => {
-    const [tocRes, annRes, noteTagRes, thrRes, hlRes] = await Promise.all([
-      fetchPaperTocApi(paperId).catch(() => [] as TocItem[]),
-      fetchAnnotationsApi(paperId).catch(() => [] as AnnotationItem[]),
-      fetchNoteTagsApi(paperId).catch(() => [] as NoteTagItem[]),
-      fetchThreadsApi(paperId).catch(() => [] as ThreadItem[]),
-      fetchHighlightsApi(paperId).catch(() => [] as PdfHighlightItem[]),
-    ]);
-    setToc(tocRes);
-    setAnnotations(annRes);
-    setNoteTags(sortNoteTagsList(noteTagRes));
-    setThreads(thrRes);
-    setHighlights(hlRes);
-    return thrRes;
-  }, []);
+  /**
+   * 独立刷新目录（供解析 READY 轮询回调使用）。
+   * 生命周期绑定在当前论文与工作台卸载，不受 isIngesting 翻转 cleanup 影响。
+   */
+  const refreshToc = useCallback(
+    async (paperId: string): Promise<void> => {
+      if (!paperId) return;
+      tocAbortRef.current?.abort();
+      const controller = new AbortController();
+      tocAbortRef.current = controller;
+      const tocSeq = ++tocSeqRef.current;
+
+      try {
+        const tocRes = await fetchPaperTocApi(paperId, controller.signal);
+        if (
+          tocSeq !== tocSeqRef.current ||
+          activePaperIdRef.current !== paperId
+        ) {
+          return;
+        }
+        setToc(tocRes);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        // 静默忽略后台目录刷新失败，保留现有目录
+      } finally {
+        if (tocAbortRef.current === controller) {
+          tocAbortRef.current = null;
+        }
+      }
+    },
+    [activePaperIdRef]
+  );
+
+  /** 独立重拉 PDF 批注（供侧栏 503/网络错误告警卡片「重新加载」按钮调用）。 */
+  const reloadHighlights = useCallback(async (): Promise<void> => {
+    const paperId = activePaperIdRef.current;
+    if (!paperId) return;
+    highlightsAbortRef.current?.abort();
+    const controller = new AbortController();
+    highlightsAbortRef.current = controller;
+    const hlSeq = ++highlightsSeqRef.current;
+    setHighlightsLoading(true);
+    setHighlightsError(null);
+
+    try {
+      const hlRes = await fetchHighlightsApi(paperId, controller.signal);
+      if (
+        hlSeq !== highlightsSeqRef.current ||
+        activePaperIdRef.current !== paperId
+      ) {
+        return;
+      }
+      setHighlights(hlRes);
+      setHighlightsError(null);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (
+        hlSeq !== highlightsSeqRef.current ||
+        activePaperIdRef.current !== paperId
+      ) {
+        return;
+      }
+      setHighlightsError(formatClientError(err, '加载 PDF 批注失败，请重试'));
+    } finally {
+      if (highlightsAbortRef.current === controller) {
+        highlightsAbortRef.current = null;
+      }
+      if (
+        hlSeq === highlightsSeqRef.current &&
+        activePaperIdRef.current === paperId
+      ) {
+        setHighlightsLoading(false);
+      }
+    }
+  }, [activePaperIdRef]);
+
+  /** 独立重拉精读笔记（供侧栏 503/网络错误告警卡片「重新加载」按钮调用）。 */
+  const reloadNoteTags = useCallback(async (): Promise<void> => {
+    const paperId = activePaperIdRef.current;
+    if (!paperId) return;
+    noteTagsAbortRef.current?.abort();
+    const controller = new AbortController();
+    noteTagsAbortRef.current = controller;
+    const ntSeq = ++noteTagsSeqRef.current;
+    setNoteTagsLoading(true);
+    setNoteTagsError(null);
+
+    try {
+      const ntRes = await fetchNoteTagsApi(paperId, controller.signal);
+      if (
+        ntSeq !== noteTagsSeqRef.current ||
+        activePaperIdRef.current !== paperId
+      ) {
+        return;
+      }
+      setNoteTags(sortNoteTagsList(ntRes));
+      setNoteTagsError(null);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (
+        ntSeq !== noteTagsSeqRef.current ||
+        activePaperIdRef.current !== paperId
+      ) {
+        return;
+      }
+      setNoteTagsError(formatClientError(err, '加载精读笔记失败，请重试'));
+    } finally {
+      if (noteTagsAbortRef.current === controller) {
+        noteTagsAbortRef.current = null;
+      }
+      if (
+        ntSeq === noteTagsSeqRef.current &&
+        activePaperIdRef.current === paperId
+      ) {
+        setNoteTagsLoading(false);
+      }
+    }
+  }, [activePaperIdRef]);
+
+  const loadPaperNotes = useCallback(
+    async (paperId: string): Promise<ThreadItem[]> => {
+      abortAllPaperRequests();
+
+      const seq = loadSeqRef.current;
+      const tocSeq = tocSeqRef.current;
+      const hlSeq = highlightsSeqRef.current;
+      const ntSeq = noteTagsSeqRef.current;
+
+      const loadController = new AbortController();
+      const tocController = new AbortController();
+      const hlController = new AbortController();
+      const ntController = new AbortController();
+
+      loadAbortRef.current = loadController;
+      tocAbortRef.current = tocController;
+      highlightsAbortRef.current = hlController;
+      noteTagsAbortRef.current = ntController;
+
+      setHighlightsLoading(true);
+      setHighlightsError(null);
+      setNoteTagsLoading(true);
+      setNoteTagsError(null);
+
+      const isCurrentLoad = () =>
+        seq === loadSeqRef.current && activePaperIdRef.current === paperId;
+
+      const tocTask = fetchPaperTocApi(paperId, tocController.signal)
+        .then((res) => ({ ok: true as const, data: res }))
+        .catch((err) => ({ ok: false as const, err }));
+      const annTask = fetchAnnotationsApi(paperId, loadController.signal)
+        .then((res) => ({ ok: true as const, data: res }))
+        .catch((err) => ({ ok: false as const, err }));
+      const noteTagTask = fetchNoteTagsApi(paperId, ntController.signal)
+        .then((res) => ({ ok: true as const, data: res }))
+        .catch((err) => ({ ok: false as const, err }));
+      const thrTask = fetchThreadsApi(paperId, loadController.signal)
+        .then((res) => ({ ok: true as const, data: res }))
+        .catch((err) => ({ ok: false as const, err }));
+      const hlTask = fetchHighlightsApi(paperId, hlController.signal)
+        .then((res) => ({ ok: true as const, data: res }))
+        .catch((err) => ({ ok: false as const, err }));
+
+      try {
+        // 单独落位 highlights / noteTags / toc，避免某个慢请求拖延已就绪域或吞掉真实错误
+        const [tocOutcome, annOutcome, ntOutcome, thrOutcome, hlOutcome] =
+          await Promise.all([tocTask, annTask, noteTagTask, thrTask, hlTask]);
+
+        if (!isCurrentLoad()) {
+          return [];
+        }
+
+        if (tocSeq === tocSeqRef.current) {
+          if (tocOutcome.ok) {
+            setToc(tocOutcome.data);
+          } else if (!isAbortError(tocOutcome.err)) {
+            setToc([]);
+          }
+        }
+
+        if (annOutcome.ok) {
+          setAnnotations(annOutcome.data);
+        } else if (!isAbortError(annOutcome.err)) {
+          setAnnotations([]);
+        }
+
+        if (ntSeq === noteTagsSeqRef.current) {
+          if (ntOutcome.ok) {
+            setNoteTags(sortNoteTagsList(ntOutcome.data));
+            setNoteTagsError(null);
+          } else if (!isAbortError(ntOutcome.err)) {
+            setNoteTags([]);
+            setNoteTagsError(
+              formatClientError(ntOutcome.err, '加载精读笔记失败，请重试')
+            );
+          }
+        }
+
+        if (hlSeq === highlightsSeqRef.current) {
+          if (hlOutcome.ok) {
+            setHighlights(hlOutcome.data);
+            setHighlightsError(null);
+          } else if (!isAbortError(hlOutcome.err)) {
+            setHighlights([]);
+            setHighlightsError(
+              formatClientError(hlOutcome.err, '加载 PDF 批注失败，请重试')
+            );
+          }
+        }
+
+        if (thrOutcome.ok) {
+          setThreads(thrOutcome.data);
+          return thrOutcome.data;
+        }
+        if (!isAbortError(thrOutcome.err)) {
+          setThreads([]);
+        }
+        return [];
+      } finally {
+        if (loadAbortRef.current === loadController) loadAbortRef.current = null;
+        if (tocAbortRef.current === tocController) tocAbortRef.current = null;
+        if (highlightsAbortRef.current === hlController) highlightsAbortRef.current = null;
+        if (noteTagsAbortRef.current === ntController) noteTagsAbortRef.current = null;
+
+        if (
+          hlSeq === highlightsSeqRef.current &&
+          activePaperIdRef.current === paperId
+        ) {
+          setHighlightsLoading(false);
+        }
+        if (
+          ntSeq === noteTagsSeqRef.current &&
+          activePaperIdRef.current === paperId
+        ) {
+          setNoteTagsLoading(false);
+        }
+      }
+    },
+    [abortAllPaperRequests, activePaperIdRef]
+  );
 
   const resetPaperNotes = useCallback(() => {
+    abortAllPaperRequests();
     setActiveAnnotationId(null);
     setActiveNoteTagId(null);
     setActiveHighlightId(null);
@@ -175,9 +434,16 @@ export function usePaperNotes({
     setBindingRegionNoteTagId(null);
     clearUndoNoteBanner();
     clearCitationHighlight();
+    setToc([]);
+    setAnnotations([]);
+    setThreads([]);
     setHighlights([]);
     setNoteTags([]);
-  }, [clearCitationHighlight, clearUndoNoteBanner]);
+    setHighlightsLoading(false);
+    setHighlightsError(null);
+    setNoteTagsLoading(false);
+    setNoteTagsError(null);
+  }, [abortAllPaperRequests, clearCitationHighlight, clearUndoNoteBanner]);
 
   const syncPaperNoteCount = useCallback(
     (delta: number) => {
@@ -596,6 +862,10 @@ export function usePaperNotes({
     setNoteTags: setNoteTags as Dispatch<SetStateAction<NoteTagItem[]>>,
     highlights,
     setHighlights: setHighlights as Dispatch<SetStateAction<PdfHighlightItem[]>>,
+    highlightsLoading,
+    highlightsError,
+    noteTagsLoading,
+    noteTagsError,
     threads,
     setThreads: setThreads as Dispatch<SetStateAction<ThreadItem[]>>,
     activeAnnotation,
@@ -626,6 +896,9 @@ export function usePaperNotes({
     clearCitationHighlight,
     loadPaperNotes,
     resetPaperNotes,
+    refreshToc,
+    reloadHighlights,
+    reloadNoteTags,
     createNoteTag,
     updateNoteTag,
     moveNotePin,

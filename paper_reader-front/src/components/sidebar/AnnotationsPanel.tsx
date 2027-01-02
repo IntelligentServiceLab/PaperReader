@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowUpRight, Pencil, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Loader2,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import type {
   BBox,
   HighlightColor,
@@ -26,7 +36,13 @@ import type { AnnotationSubFilter, NotesSubTab, NoteTagSubFilter } from './types
 interface AnnotationsPanelProps {
   notesSubTab: NotesSubTab;
   noteTags: NoteTagItem[];
+  noteTagsLoading?: boolean;
+  noteTagsError?: string | null;
+  onReloadNoteTags?: () => void;
   highlights: PdfHighlightItem[];
+  highlightsLoading?: boolean;
+  highlightsError?: string | null;
+  onReloadHighlights?: () => void;
   threads: ThreadItem[];
   plainHighlightsCount: number;
   activeNoteTagId: number | null;
@@ -63,7 +79,13 @@ interface AnnotationsPanelProps {
 export function AnnotationsPanel({
   notesSubTab,
   noteTags,
+  noteTagsLoading = false,
+  noteTagsError = null,
+  onReloadNoteTags,
   highlights,
+  highlightsLoading = false,
+  highlightsError = null,
+  onReloadHighlights,
   threads,
   plainHighlightsCount,
   activeNoteTagId,
@@ -226,6 +248,51 @@ export function AnnotationsPanel({
 
   // ==================== 子视图 1：批注（高亮 / 文字框） ====================
   if (notesSubTab === 'annotations') {
+    if (highlightsLoading && highlights.length === 0) {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2"
+        >
+          <Loader2 className="w-4 h-4 text-[#D97706] animate-spin mx-auto" />
+          <div className="text-[12px] text-[#57606A]">正在加载 PDF 批注…</div>
+        </div>
+      );
+    }
+
+    if (highlightsError && highlights.length === 0) {
+      return (
+        <div
+          role="alert"
+          className="mt-4 p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-center space-y-2.5"
+        >
+          <div className="w-8 h-8 rounded-lg bg-white border border-[#FECACA] flex items-center justify-center text-[#DC2626] mx-auto">
+            <AlertCircle className="w-4 h-4" />
+          </div>
+          <div className="space-y-1">
+            <div className="text-[12.5px] font-semibold text-[#B91C1C]">
+              PDF 批注加载失败
+            </div>
+            <p className="text-[11.5px] text-[#B91C1C]/90 leading-relaxed break-words">
+              {highlightsError}
+            </p>
+          </div>
+          {onReloadHighlights && (
+            <button
+              type="button"
+              disabled={highlightsLoading}
+              onClick={onReloadHighlights}
+              className="ios-press h-7.5 px-3 rounded-xl border border-[#FECACA] bg-white hover:bg-[#FEF2F2] disabled:opacity-50 text-[11.5px] font-medium text-[#B91C1C] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RotateCcw className={`w-3 h-3 ${highlightsLoading ? 'animate-spin' : ''}`} />
+              <span>重新加载</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
     if (highlights.length === 0) {
       return (
         <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2">
@@ -238,44 +305,72 @@ export function AnnotationsPanel({
       );
     }
 
+    const highlightsErrorBanner = highlightsError ? (
+      <div
+        role="alert"
+        className="mb-1.5 px-2.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] flex items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <AlertCircle className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+          <span className="text-[11px] text-[#B91C1C] truncate" title={highlightsError}>
+            刷新失败：{highlightsError}
+          </span>
+        </div>
+        {onReloadHighlights && (
+          <button
+            type="button"
+            disabled={highlightsLoading}
+            onClick={onReloadHighlights}
+            className="ios-press shrink-0 px-2 py-0.5 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[10.5px] font-medium text-[#B91C1C] cursor-pointer"
+          >
+            重新加载
+          </button>
+        )}
+      </div>
+    ) : null;
+
     if (filteredHighlights.length === 0) {
       return (
-        <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2.5">
-          <div className="text-[12px] text-[#57606A] leading-relaxed">
-            当前筛选下暂无批注
-            {annFilter === 'commented' && plainHighlightsCount > 0 && (
-              <>
-                <br />
-                另有 {plainHighlightsCount} 条纯高亮
-              </>
-            )}
+        <>
+          {highlightsErrorBanner}
+          <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2.5">
+            <div className="text-[12px] text-[#57606A] leading-relaxed">
+              当前筛选下暂无批注
+              {annFilter === 'commented' && plainHighlightsCount > 0 && (
+                <>
+                  <br />
+                  另有 {plainHighlightsCount} 条纯高亮
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {annFilter === 'commented' && plainHighlightsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAnnFilterChange('highlight_only')}
+                  className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
+                >
+                  查看纯高亮
+                </button>
+              )}
+              {annFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => onAnnFilterChange('all')}
+                  className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+                >
+                  查看全部批注
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {annFilter === 'commented' && plainHighlightsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onAnnFilterChange('highlight_only')}
-                className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
-              >
-                查看纯高亮
-              </button>
-            )}
-            {annFilter !== 'all' && (
-              <button
-                type="button"
-                onClick={() => onAnnFilterChange('all')}
-                className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
-              >
-                查看全部批注
-              </button>
-            )}
-          </div>
-        </div>
+        </>
       );
     }
 
     return (
       <>
+        {highlightsErrorBanner}
         {filteredHighlights.map((hl) => {
           const isTextBox = isTextBoxHighlight(hl);
           const isPlain = isPlainHighlight(hl);
@@ -435,6 +530,51 @@ export function AnnotationsPanel({
   }
 
   // ==================== 子视图 2：笔记（MySQL 独立精读笔记 + 图钉） ====================
+  if (noteTagsLoading && noteTags.length === 0) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2"
+      >
+        <Loader2 className="w-4 h-4 text-[#D97706] animate-spin mx-auto" />
+        <div className="text-[12px] text-[#57606A]">正在加载精读笔记…</div>
+      </div>
+    );
+  }
+
+  if (noteTagsError && noteTags.length === 0) {
+    return (
+      <div
+        role="alert"
+        className="mt-4 p-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-center space-y-2.5"
+      >
+        <div className="w-8 h-8 rounded-lg bg-white border border-[#FECACA] flex items-center justify-center text-[#DC2626] mx-auto">
+          <AlertCircle className="w-4 h-4" />
+        </div>
+        <div className="space-y-1">
+          <div className="text-[12.5px] font-semibold text-[#B91C1C]">
+            精读笔记加载失败
+          </div>
+          <p className="text-[11.5px] text-[#B91C1C]/90 leading-relaxed break-words">
+            {noteTagsError}
+          </p>
+        </div>
+        {onReloadNoteTags && (
+          <button
+            type="button"
+            disabled={noteTagsLoading}
+            onClick={onReloadNoteTags}
+            className="ios-press h-7.5 px-3 rounded-xl border border-[#FECACA] bg-white hover:bg-[#FEF2F2] disabled:opacity-50 text-[11.5px] font-medium text-[#B91C1C] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <RotateCcw className={`w-3 h-3 ${noteTagsLoading ? 'animate-spin' : ''}`} />
+            <span>重新加载</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
   if (noteTags.length === 0) {
     return (
       <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-3">
@@ -455,34 +595,62 @@ export function AnnotationsPanel({
     );
   }
 
+  const noteTagsErrorBanner = noteTagsError ? (
+    <div
+      role="alert"
+      className="mb-1.5 px-2.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] flex items-center justify-between gap-2"
+    >
+      <div className="flex items-center gap-1.5 min-w-0">
+        <AlertCircle className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+        <span className="text-[11px] text-[#B91C1C] truncate" title={noteTagsError}>
+          刷新失败：{noteTagsError}
+        </span>
+      </div>
+      {onReloadNoteTags && (
+        <button
+          type="button"
+          disabled={noteTagsLoading}
+          onClick={onReloadNoteTags}
+          className="ios-press shrink-0 px-2 py-0.5 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[10.5px] font-medium text-[#B91C1C] cursor-pointer"
+        >
+          重新加载
+        </button>
+      )}
+    </div>
+  ) : null;
+
   if (filteredNoteTags.length === 0) {
     return (
-      <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2">
-        <div className="text-[12px] text-[#8C959F]">当前筛选下暂无匹配的精读笔记</div>
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          {noteFilter !== 'all' && (
+      <>
+        {noteTagsErrorBanner}
+        <div className="mt-4 p-4 rounded-xl border border-dashed border-[#E6E4DD] bg-[#FAF9F6] text-center space-y-2">
+          <div className="text-[12px] text-[#8C959F]">当前筛选下暂无匹配的精读笔记</div>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {noteFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => onNoteFilterChange('all')}
+                className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+              >
+                查看全部笔记
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNoteFilterChange('all')}
-              className="ios-press h-6.5 px-2.5 rounded-full border border-[#E6E4DD] bg-white hover:bg-[#F5F3EE] text-[11px] font-medium text-[#1F2328] cursor-pointer transition-colors"
+              onClick={onCreateGlobalNote}
+              className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
             >
-              查看全部笔记
+              + 新建笔记
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onCreateGlobalNote}
-            className="ios-press h-6.5 px-2.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[11px] font-medium text-[#92400E] cursor-pointer transition-colors"
-          >
-            + 新建笔记
-          </button>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
   return (
     <>
+      {noteTagsErrorBanner}
       {filteredNoteTags.map((tag) => {
         const isActive = tag.id === activeNoteTagId;
         const isConfirming = confirmDeleteTagId === tag.id;

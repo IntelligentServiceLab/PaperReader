@@ -15,6 +15,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { isAbortError } from '../api/client';
 import {
   fetchPaperStatusApi,
   listPapersApi,
@@ -252,6 +253,8 @@ export function LibraryPage() {
     onUndo?: () => void;
   } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const papersReqSeqRef = useRef(0);
+  const papersAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     applyStoredTheme(theme);
@@ -320,33 +323,59 @@ export function LibraryPage() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      papersReqSeqRef.current += 1;
+      papersAbortRef.current?.abort();
+      papersAbortRef.current = null;
     };
   }, []);
 
   const loadAll = useCallback(async (showSpinner = false) => {
+    papersAbortRef.current?.abort();
+    const controller = new AbortController();
+    papersAbortRef.current = controller;
+    const seq = ++papersReqSeqRef.current;
+
     if (showSpinner) setLoading(true);
     try {
       const [paperList, colList, tagList] = await Promise.all([
-        listPapersApi(),
+        listPapersApi(controller.signal),
         listCollectionsApi().catch(() => [] as CollectionItem[]),
         listTagsApi().catch(() => [] as PaperTagItem[]),
       ]);
+      if (seq !== papersReqSeqRef.current) return;
       setPapers(paperList);
       setCollections(colList);
       setTags(tagList);
     } catch (err) {
+      if (isAbortError(err) || seq !== papersReqSeqRef.current) return;
       setErrorBanner(err instanceof Error ? err.message : '加载论文库失败');
     } finally {
-      if (showSpinner) setLoading(false);
+      if (papersAbortRef.current === controller) {
+        papersAbortRef.current = null;
+      }
+      if (showSpinner && seq === papersReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   const reloadPapersOnly = useCallback(async () => {
+    papersAbortRef.current?.abort();
+    const controller = new AbortController();
+    papersAbortRef.current = controller;
+    const seq = ++papersReqSeqRef.current;
+
     try {
-      const list = await listPapersApi();
+      const list = await listPapersApi(controller.signal);
+      if (seq !== papersReqSeqRef.current) return;
       setPapers(list);
     } catch (err) {
+      if (isAbortError(err) || seq !== papersReqSeqRef.current) return;
       setErrorBanner(err instanceof Error ? err.message : '刷新论文列表失败');
+    } finally {
+      if (papersAbortRef.current === controller) {
+        papersAbortRef.current = null;
+      }
     }
   }, []);
 

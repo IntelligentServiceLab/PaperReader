@@ -745,6 +745,7 @@ export type TranslationBlockType =
   | 'equation'
   | 'image'
   | 'table'
+  | 'page_footnote'
   | 'ref_text'
   | (string & {});
 

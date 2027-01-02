@@ -21,8 +21,10 @@ import type {
 } from '../types/workbench';
 import { apiArrayBuffer, apiJson } from './client';
 
-export async function listPapersApi(): Promise<PaperItem[]> {
-  const res = await apiJson<PaperItem[] | { papers?: PaperItem[] }>('/api/v1/papers');
+export async function listPapersApi(signal?: AbortSignal): Promise<PaperItem[]> {
+  const res = await apiJson<PaperItem[] | { papers?: PaperItem[] }>('/api/v1/papers', {
+    signal,
+  });
   if (Array.isArray(res)) return res;
   return res.papers ?? [];
 }
@@ -66,9 +68,13 @@ export async function updatePaperReadingStatusApi(
   );
 }
 
-export async function fetchHighlightsApi(paperId: string): Promise<PdfHighlightItem[]> {
+export async function fetchHighlightsApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<PdfHighlightItem[]> {
   const res = await apiJson<PdfHighlightItem[] | { highlights?: PdfHighlightItem[] }>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/highlights`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/highlights`,
+    { signal }
   );
   if (Array.isArray(res)) return res;
   return res.highlights ?? [];
@@ -134,9 +140,13 @@ export async function uploadPaperApi(
   });
 }
 
-export async function fetchPaperStatusApi(paperId: string): Promise<PaperStatusResponse> {
+export async function fetchPaperStatusApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<PaperStatusResponse> {
   return apiJson<PaperStatusResponse>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/status`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/status`,
+    { signal }
   );
 }
 
@@ -162,9 +172,13 @@ export async function updatePaperProgressApi(
   });
 }
 
-export async function fetchPaperTocApi(paperId: string): Promise<TocItem[]> {
+export async function fetchPaperTocApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<TocItem[]> {
   const res = await apiJson<TocItem[] | { toc?: TocItem[] }>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/toc`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/toc`,
+    { signal }
   );
   if (Array.isArray(res)) return res;
   return res.toc ?? [];
@@ -177,9 +191,13 @@ export async function fetchPaperPdfBufferApi(
   return apiArrayBuffer(`/api/v1/papers/${encodeURIComponent(paperId)}/pdf`, signal);
 }
 
-export async function fetchAnnotationsApi(paperId: string): Promise<AnnotationItem[]> {
+export async function fetchAnnotationsApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<AnnotationItem[]> {
   const res = await apiJson<AnnotationItem[] | { annotations?: AnnotationItem[] }>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/annotations`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/annotations`,
+    { signal }
   );
   if (Array.isArray(res)) return res;
   return res.annotations ?? [];
@@ -210,9 +228,13 @@ export async function updateAnnotationApi(
   );
 }
 
-export async function fetchThreadsApi(paperId: string): Promise<ThreadItem[]> {
+export async function fetchThreadsApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<ThreadItem[]> {
   const res = await apiJson<ThreadItem[] | { threads?: ThreadItem[] }>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/threads`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/threads`,
+    { signal }
   );
   if (Array.isArray(res)) return res;
   return res.threads ?? [];

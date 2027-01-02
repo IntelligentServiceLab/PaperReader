@@ -39,7 +39,13 @@ export interface LeftSidebarProps {
   scrollIntentVersion?: number;
   annotations?: AnnotationItem[];
   noteTags: NoteTagItem[];
+  noteTagsLoading?: boolean;
+  noteTagsError?: string | null;
+  onReloadNoteTags?: () => void;
   highlights: PdfHighlightItem[];
+  highlightsLoading?: boolean;
+  highlightsError?: string | null;
+  onReloadHighlights?: () => void;
   threads: ThreadItem[];
   activeAnnotationId?: string | null;
   activeNoteTagId: number | null;

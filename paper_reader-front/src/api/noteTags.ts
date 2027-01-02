@@ -8,9 +8,13 @@ import type {
 } from '../types/workbench';
 import { apiJson } from './client';
 
-export async function fetchNoteTagsApi(paperId: string): Promise<NoteTagItem[]> {
+export async function fetchNoteTagsApi(
+  paperId: string,
+  signal?: AbortSignal
+): Promise<NoteTagItem[]> {
   const res = await apiJson<NoteTagItem[] | { note_tags?: NoteTagItem[] }>(
-    `/api/v1/papers/${encodeURIComponent(paperId)}/note-tags`
+    `/api/v1/papers/${encodeURIComponent(paperId)}/note-tags`,
+    { signal }
   );
   if (Array.isArray(res)) return res;
   return res.note_tags ?? [];
