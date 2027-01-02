@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -37,7 +38,81 @@ _MATH_PATTERNS = re.compile(
     r"(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?:\\.|[^$\n])+?\$)"
 )
 _CITE_PATTERN = re.compile(r"\[\s*\d+(?:\s*[-–—,，]\s*\d+)*\s*\]")
-_PLACEHOLDER_PATTERN = re.compile(r"<<(?:MATH|CITE)_\d+>>")
+_PLACEHOLDER_PATTERN = re.compile(r"<<(?:MATH|CITE|NUM)_\d+>>")
+_BROKEN_PLACEHOLDER_RE = re.compile(
+    r"(?:<{1,2}\s*(?:MATH|CITE|NUM)(?:_\d*)?\s*>?|(?:MATH|CITE|NUM)_\d+\s*>{1,2})"
+)
+_SCRIPT_TAG_RE = re.compile(r"<(sup|sub)>\s*([\s\S]*?)\s*</\1>", re.IGNORECASE)
+_EMPTY_SCRIPT_TAG_RE = re.compile(r"<(sup|sub)>\s*</\1>", re.IGNORECASE)
+_SCRIPT_OUTER_OPEN_RE = re.compile(r"<(sup|sub)(?:\s[^>]*)?>", re.IGNORECASE)
+_SCRIPT_OUTER_CLOSE_RE = re.compile(r"</(sup|sub)\s*>", re.IGNORECASE)
+_LANG_CODE_SUFFIX_PAREN_RE = re.compile(
+    r"\s*[\(\[（【]\s*(?:zh(?:-[A-Za-z]+)?|en(?:-[A-Za-z]+)?|ja|ko)\s*[\)\]）】]\s*",
+    re.IGNORECASE,
+)
+_LANG_CODE_TRAILING_RE = re.compile(
+    r"\s+(?:zh-[A-Za-z]+|en-[A-Za-z]+)$",
+    re.IGNORECASE,
+)
+_TARGET_LANG_LABELS: dict[str, str] = {
+    "zh-cn": "简体中文",
+    "zh": "简体中文",
+    "zh-hans": "简体中文",
+    "zh-tw": "繁体中文",
+    "zh-hk": "繁体中文",
+    "zh-hant": "繁体中文",
+    "en": "英文",
+    "en-us": "英文",
+    "en-gb": "英文",
+    "ja": "日文",
+    "ko": "韩文",
+}
+_AFFIL_CONNECTORS = {
+    "of", "for", "at", "and", "&", "in", "de", "del", "della", "van", "von", "der",
+    "da", "di", "la", "le", "dept", "dept.", "inc", "inc.", "co", "co.", "ltd", "ltd.",
+    "univ", "univ.", "labs", "lab",
+}
+_CONTACT_PROSE_WORDS = {
+    "the", "a", "an", "we", "our", "this", "that", "these", "those",
+    "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "do", "does", "did",
+    "can", "could", "may", "might", "will", "would", "shall", "should", "must",
+    "propose", "proposes", "show", "shows", "shown", "present", "presents",
+    "evaluate", "evaluates", "evaluated", "achieve", "achieves", "achieved",
+    "result", "results", "available", "release", "released", "download", "downloaded",
+    "find", "found", "use", "uses", "used", "using", "train", "trained", "test", "tested",
+    "report", "reported", "introduce", "introduces", "paper", "method", "model",
+    "code", "dataset", "see", "visit", "please", "note", "contact",
+    "here", "there", "where", "which", "who", "whom", "whose", "when", "while",
+    "if", "because", "although", "however", "therefore", "thus", "also", "only",
+    "both", "all", "each", "every", "more", "most", "some", "such", "than", "then",
+    "as", "so", "but", "or", "not", "no", "work", "performed", "equal", "contribution",
+}
+_CONTACT_TOKEN_RE = re.compile(r"^(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9.'’\-]*|\d+|&)$")
+_SHORT_SENTENCE_FUNCTION_WORDS = {
+    "the", "a", "an", "this", "that", "these", "those", "it", "we", "our", "they",
+    "is", "are", "was", "were", "be", "has", "have", "had", "can", "will", "would",
+    "should", "not", "no", "in", "on", "of", "to", "for", "with", "by", "from",
+    "as", "at", "and", "or", "but", "if", "when", "while", "where", "here", "there",
+    "shows", "show", "fails", "fail", "works", "work", "uses", "use", "see", "note",
+}
+_NUMERIC_ATOM_RE = re.compile(
+    r"^[~≈<>≤≥±]?\s*[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)"
+    r"(?:\s*\^\s*\{?[+-]?\d+\}?)?"
+    r"(?:(?:\s*[×x·⋅*]\s*10(?:\s*\^\s*\{?[+-]?\d+\}?|\s*[+-]?\d+)?)|(?:[eE][+-]?\d+))?"
+    r"(?:\s*%|\s*±\s*[+-]?\d+(?:\.\d+)?%?|\s*\([+-]?\d+(?:\.\d+)?%?\))?"
+    r"(?:\s*[*†‡]+)?$"
+)
+_SYMBOL_ONLY_CELL_RE = re.compile(r"^(?:[-—–−✓✗×*†‡/.,·⋅…±()\[\]]+|n/?a)$", re.IGNORECASE)
+_PLACEHOLDER_ONLY_CELL_RE = re.compile(
+    r"^(?:<<(?:MATH|CITE)_\d+>>|\s|[,;/()\[\]+—–−\-*†‡])+$"
+)
+_EXACT_METRIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])"
+    r"(?:\d{1,3}(?:,\d{3})*\.\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*|\.\d+|\d+(?:,\d{3})*%|\d+(?:\.\d+)?[eE][+-]?\d+)"
+    r"(?:\s*%)?"
+    r"(?![A-Za-z0-9_])"
+)
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\[{][\s\S]*?[\]}])\s*```")
@@ -77,7 +152,12 @@ _TABLE_TRANSLATION_INSTRUCTION = (
     "对于 `kind == \"table\"` 的表格文本：各单元格以 `\" | \"` 分隔，"
     "**必须严格保持 `\" | \"` 的数量与顺序不变**；同一单元格内部以 `<br>` 标记分隔的多条条目"
     "（如方法名列表、编号列表），**必须原样保留所有 `<br>` 标记，严禁删除或将多行合并粘连成一行**；"
-    "专有名词、方法缩写与引用编号保持清晰独立。"
+    "**必须原样保留所有 `<sup>...</sup>`、`<sub>...</sub>` 上下标标签以及所有 `<<NUM_*>>` 占位符**，"
+    "严禁拆散、剥离上标标签或改动数值占位符；专有名词、方法缩写与引用编号保持清晰独立。"
+)
+_PLACEHOLDER_SEMANTICS_RULE = (
+    "占位符说明：`<<MATH_n>>` 代表数学公式、`<<CITE_n>>` 代表文献引用、`<<NUM_n>>` 代表已锁定的表格数值片段；"
+    "必须按正确中文语序 **1:1 原样保留**，严禁删除、重复、拆散或改写编号。"
 )
 _ALGORITHM_TRANSLATION_INSTRUCTION = (
     "对于 `kind == \"algorithm\"` 的算法伪代码块：必须翻译算法标题与每一步的自然语言描述为简洁准确的科研中文；"
@@ -247,10 +327,308 @@ def _is_abnormal_latex_formula(raw_formula: str) -> bool:
     return bool(env_stack)
 
 
+def _display_target_lang(target_lang: str) -> str:
+    """将语种代码映射为自然语言名称，避免模型把 `(zh-CN)` 等代码抄入译文或术语表。"""
+    raw = (target_lang or "zh-CN").strip()
+    if not raw:
+        return "简体中文"
+    return _TARGET_LANG_LABELS.get(raw.lower(), raw)
+
+
+def _sanitize_glossary(
+    glossary: dict[str, str] | None,
+    target_lang: str = "zh-CN",  # noqa: ARG001
+) -> dict[str, str]:
+    """确定性清洗术语表译名中残留的 `(zh-CN)` / `[zh-CN]` 等语言代码后缀。"""
+    if not glossary or not isinstance(glossary, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for raw_k, raw_v in glossary.items():
+        k = str(raw_k or "").strip()
+        v = str(raw_v or "").strip()
+        if not k or not v:
+            continue
+        v = _LANG_CODE_SUFFIX_PAREN_RE.sub("", v)
+        v = _LANG_CODE_TRAILING_RE.sub("", v)
+        v = re.sub(r"\s{2,}", " ", v).strip()
+        if v:
+            cleaned[k] = v
+    return cleaned
+
+
+def _split_pipe_cells(line: str) -> list[str]:
+    """公式感知的表格竖线切分：跳过 `$...$`、`$$...$$`、`\\(...\\)`、`\\[...\\]` 内的 `|`。"""
+    if not line or "|" not in line:
+        return [line] if line is not None else []
+    cells: list[str] = []
+    start = 0
+    i = 0
+    n = len(line)
+    in_math: str | None = None
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = line[i + 1]
+            if in_math is None:
+                if nxt == "(":
+                    in_math = "\\)"
+                    i += 2
+                    continue
+                if nxt == "[":
+                    in_math = "\\]"
+                    i += 2
+                    continue
+            elif in_math == "\\)" and nxt == ")":
+                in_math = None
+                i += 2
+                continue
+            elif in_math == "\\]" and nxt == "]":
+                in_math = None
+                i += 2
+                continue
+            i += 2
+            continue
+        if ch == "$":
+            if i + 1 < n and line[i + 1] == "$":
+                if in_math == "$$":
+                    in_math = None
+                elif in_math is None:
+                    in_math = "$$"
+                i += 2
+                continue
+            if in_math == "$":
+                in_math = None
+            elif in_math is None:
+                in_math = "$"
+            i += 1
+            continue
+        if ch == "|" and in_math is None:
+            cells.append(line[start:i].strip())
+            start = i + 1
+        i += 1
+    cells.append(line[start:].strip())
+    return cells
+
+
+def _extract_script_tags(text: str) -> list[str]:
+    """提取并标准化文本中所有 `<sup>...</sup>` 与 `<sub>...</sub>` 标签序列。"""
+    if not text:
+        return []
+    out: list[str] = []
+    for match in _SCRIPT_TAG_RE.finditer(text):
+        tag = match.group(1).lower()
+        inner = re.sub(r"\s+", "", match.group(2))
+        if inner:
+            out.append(f"<{tag}>{inner}</{tag}>")
+    return out
+
+
+def _is_non_translatable_table_cell(cell: str) -> bool:
+    """保守判定单个表格单元格是否为无需翻译的纯数值、科学计数法、符号或纯占位符格。
+
+    凡包含任意英文单词（如 `Model`、`Variants`、`LLM`、`OPRO<br>LMX`、`Transformer (base)`）
+    的单元格一律返回 False，确保放行送译。
+    """
+    raw = (cell or "").strip()
+    if not raw:
+        return False
+    # 允许内部以 <br> 分隔多行数值，逐行判定
+    parts = [p.strip() for p in re.split(r"<br\s*/?>", raw, flags=re.IGNORECASE)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return False
+
+    for part in parts:
+        # 将纯数字/符号上标转换为 ^{...} / _{...} 便于科学计数法正则精确校验；含字母的标签直接判 False
+        def _convert_script(m: re.Match[str]) -> str:
+            tag = m.group(1).lower()
+            inner = re.sub(r"\s+", "", m.group(2))
+            if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)?[*†‡]?", inner):
+                return f"__BAD_SCRIPT_{inner}__"
+            op = "^" if tag == "sup" else "_"
+            return f"{op}{{{inner}}}"
+
+        candidate = _SCRIPT_TAG_RE.sub(_convert_script, part)
+        if "__BAD_SCRIPT_" in candidate:
+            return False
+        # 仍有残留 HTML 标签（非 <br>/<sup>/<sub>）时保守放行送译
+        if _HTML_TAG_RE.search(candidate):
+            return False
+
+        # 纯占位符/符号格
+        if _PLACEHOLDER_ONLY_CELL_RE.match(candidate) and _PLACEHOLDER_PATTERN.search(candidate):
+            continue
+        if _SYMBOL_ONLY_CELL_RE.match(candidate):
+            continue
+
+        # 括号包裹的纯数值（如 `(28.4)`、`(-1.2%)`）
+        unwrapped = candidate
+        if unwrapped.startswith("(") and unwrapped.endswith(")"):
+            unwrapped = unwrapped[1:-1].strip()
+        if _NUMERIC_ATOM_RE.match(unwrapped):
+            continue
+
+        # 允许以 ` / ` 或 ` - ` / ` – ` 连接的纯数值区间（如 `10 - 20`、`1.2 / 3.4`）
+        sub_nums = [s.strip() for s in re.split(r"\s*(?:/|–|—|\s-\s)\s*", unwrapped) if s.strip()]
+        if len(sub_nums) >= 2 and all(
+            _NUMERIC_ATOM_RE.match(s) or _SYMBOL_ONLY_CELL_RE.match(s) for s in sub_nums
+        ):
+            continue
+
+        return False
+
+    return True
+
+
+def _fold_table_numeric_cells(text: str, mapping: dict[str, str]) -> str:
+    """将表格体行中连续 1 个或多个纯数值/指数/符号单元格折叠为单个 `<<NUM_k>>` 占位符。"""
+    if not text or "|" not in text:
+        return text
+    num_idx = 0
+    lines = text.split("\n")
+    out_lines: list[str] = []
+    for line in lines:
+        cells = _split_pipe_cells(line)
+        if len(cells) < 2:
+            out_lines.append(line)
+            continue
+        new_parts: list[str] = []
+        run: list[str] = []
+
+        def _flush_run() -> None:
+            nonlocal num_idx
+            if not run:
+                return
+            token = f"<<NUM_{num_idx}>>"
+            num_idx += 1
+            mapping[token] = " | ".join(run)
+            new_parts.append(token)
+            run.clear()
+
+        for cell in cells:
+            if _is_non_translatable_table_cell(cell):
+                run.append(cell)
+            else:
+                _flush_run()
+                new_parts.append(cell)
+        _flush_run()
+        out_lines.append(" | ".join(new_parts))
+    return "\n".join(out_lines)
+
+
+def _normalize_metric_str(raw: str) -> str:
+    """标准化小数/百分比/科学计数法字符串，消除千分位逗号与 `%` 前空白。"""
+    return re.sub(r"\s+", "", raw.replace(",", "")).lower()
+
+
+def _extract_exact_metrics(protected_source: str) -> list[str]:
+    """提取源文本中非占位符区域的精确科学指标（小数、百分比、科学计数法），跳过普通小整数。"""
+    stripped = _PLACEHOLDER_PATTERN.sub(" ", protected_source or "")
+    stripped = _SCRIPT_TAG_RE.sub(" ", stripped)
+    seen: list[str] = []
+    for match in _EXACT_METRIC_RE.finditer(stripped):
+        val = match.group(0).strip()
+        norm = _normalize_metric_str(val)
+        if norm and norm not in seen:
+            seen.append(norm)
+    return seen
+
+
+def _metric_present_in_text(metric_norm: str, normalized_target: str) -> bool:
+    """判断标准化指标是否仍存在于标准化译文中（兼容 `.5` 与 `0.5` 等价写法）。"""
+    if metric_norm in normalized_target:
+        return True
+    if metric_norm.startswith(".") and f"0{metric_norm}" in normalized_target:
+        return True
+    if metric_norm.startswith("0.") and metric_norm[1:] in normalized_target:
+        return True
+    return False
+
+
+def _validate_translation_candidate(
+    *,
+    source_text: str,
+    protected_source: str,
+    candidate_raw: str,
+    restored_text: str,
+    target_lang: str,
+    block_type: str,
+) -> tuple[bool, str]:
+    """统一确定性译文校验器（4 道零延迟闸门），拦截任何损坏占位符、失真表格或未译短句。
+
+    返回：
+        `(is_valid, reason)`，校验通过时 `reason` 为空字符串。
+    """
+    raw = (candidate_raw or "").strip()
+    restored = (restored_text or "").strip()
+    if not raw or not restored:
+        return False, "模型返回了空译文"
+
+    # 闸门 2a：占位符多重集 1:1 严格一致
+    expected_ph = Counter(_PLACEHOLDER_PATTERN.findall(protected_source))
+    actual_ph = Counter(_PLACEHOLDER_PATTERN.findall(raw))
+    if actual_ph != expected_ph:
+        missing = expected_ph - actual_ph
+        extra = actual_ph - expected_ph
+        parts: list[str] = []
+        if missing:
+            miss_str = ", ".join(sorted(missing.elements()))
+            parts.append(f"缺失 {miss_str}")
+        if extra:
+            extra_str = ", ".join(sorted(extra.elements()))
+            parts.append(f"多余/重复/篡改 {extra_str}")
+        return False, f"公式/引用/数值占位符不一致（{'；'.join(parts)}）"
+
+    # 闸门 2b：残缺或未还原占位符碎片
+    raw_without_valid = _PLACEHOLDER_PATTERN.sub(" ", raw)
+    if _BROKEN_PLACEHOLDER_RE.search(raw_without_valid) or _BROKEN_PLACEHOLDER_RE.search(restored):
+        return False, "译文存在残缺或未还原的占位符碎片"
+
+    # 闸门 3a：<sup>/<sub> 标签守恒
+    expected_scripts = Counter(_extract_script_tags(source_text))
+    actual_scripts = Counter(_extract_script_tags(restored))
+    if actual_scripts != expected_scripts:
+        return False, "上下标标签（<sup>/<sub>）丢失或被篡改"
+
+    # 闸门 3b：表格体总单元格数对齐（公式感知切分）
+    if block_type == "table":
+        src_body_lines = [
+            _split_pipe_cells(ln) for ln in (source_text or "").split("\n")
+        ]
+        src_table_lines = [cells for cells in src_body_lines if len(cells) >= 2]
+        if src_table_lines:
+            src_total = sum(len(cells) for cells in src_table_lines)
+            dst_body_lines = [
+                _split_pipe_cells(ln) for ln in restored.split("\n")
+            ]
+            dst_table_lines = [cells for cells in dst_body_lines if len(cells) >= 2]
+            dst_total = sum(len(cells) for cells in dst_table_lines)
+            if dst_total != src_total:
+                return (
+                    False,
+                    f"表格单元格数量不一致（原文 {src_total} 格，译文 {dst_total} 格）",
+                )
+
+    # 闸门 3c：精确科学数值指标（小数/百分比/科学计数法）守恒，刻意豁免普通整数
+    exact_metrics = _extract_exact_metrics(protected_source)
+    if exact_metrics:
+        norm_dst = _normalize_metric_str(restored)
+        missing_metrics = [m for m in exact_metrics if not _metric_present_in_text(m, norm_dst)]
+        if missing_metrics:
+            return False, f"精确数值指标缺失或被篡改：{', '.join(missing_metrics[:5])}"
+
+    # 闸门 4：中文未翻译检测（含短句拦截）
+    if _is_untranslated_zh(source_text, restored, target_lang):
+        return False, "译文未翻译为中文（仍为英文原文或短句）"
+
+    return True, ""
+
+
 def protect_placeholders(
     text: str,
     *,
     keep_abnormal_math: bool = False,
+    protect_table_numerics: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """将文本中的 LaTeX 公式与文献引用标记替换为不可译占位符以防翻译破坏。
 
@@ -258,6 +636,8 @@ def protect_placeholders(
         text：待保护的原始文本。
         keep_abnormal_math：为 True 时，仅将合法公式替换为 `<<MATH_*>>`，
             疑似损坏的异常公式直接保留原文交由 LLM 顺带修正。
+        protect_table_numerics：为 True 时，额外将表格体行中连续的纯数值/科学计数法/符号单元格
+            折叠为单个 `<<NUM_*>>` 占位符，物理级防止 LLM 篡改数值与指数。
 
     返回：
         二元组 `(protected_text, placeholder_map)`，其中 `placeholder_map` 用于无损还原。
@@ -287,11 +667,13 @@ def protect_placeholders(
 
     protected = _MATH_PATTERNS.sub(_replace_math, text)
     protected = _CITE_PATTERN.sub(_replace_cite, protected)
+    if protect_table_numerics:
+        protected = _fold_table_numeric_cells(protected, mapping)
     return protected, mapping
 
 
 def restore_placeholders(text: str, placeholder_map: dict[str, str]) -> str:
-    """按占位符映射将翻译结果中的 `<<MATH_*>>` 与 `<<CITE_*>>` 无损还原为原文。
+    """按占位符映射将翻译结果中的 `<<NUM_*>>`、`<<MATH_*>>` 与 `<<CITE_*>>` 无损还原为原文。
 
     参数：
         text：模型翻译后的文本。
@@ -300,8 +682,13 @@ def restore_placeholders(text: str, placeholder_map: dict[str, str]) -> str:
     if not text or not placeholder_map:
         return text or ""
     restored = text
+    # 先展开外层折叠的 <<NUM_*>>（内部可能包含 <<MATH_*>> / <<CITE_*>>），再还原公式与引用
     for token, original in placeholder_map.items():
-        restored = restored.replace(token, original)
+        if token.startswith("<<NUM_"):
+            restored = restored.replace(token, original)
+    for token, original in placeholder_map.items():
+        if not token.startswith("<<NUM_"):
+            restored = restored.replace(token, original)
     return restored
 
 
@@ -329,13 +716,38 @@ def _is_passthrough_metadata(source_text: str) -> bool:
         return False
 
     # 1) 纯 URL / 邮箱 / DOI 元数据行（剥离这些标记与常见标签后剩余英文字母极少）
-    if _URL_RE.search(cleaned) or _EMAIL_RE.search(cleaned) or _DOI_RE.search(cleaned):
+    has_contact = bool(_URL_RE.search(cleaned) or _EMAIL_RE.search(cleaned) or _DOI_RE.search(cleaned))
+    if has_contact:
         rest = _URL_RE.sub(" ", cleaned)
         rest = _EMAIL_RE.sub(" ", rest)
         rest = _DOI_RE.sub(" ", rest)
         rest = _METADATA_LABELS_RE.sub(" ", rest)
-        if len(_ASCII_LETTER_RE.findall(rest)) < 15:
+        rest_letters = len(_ASCII_LETTER_RE.findall(rest))
+        if rest_letters < 15:
             return True
+
+        # 1b) 首页「人名 + 机构 + 邮箱/URL/DOI」复合块（严格排除含正文句式或动词的文本）
+        rest_no_marks = re.sub(r"[*†‡§¶#]+", " ", rest)
+        rest_no_marks = re.sub(r"[,;:()\[\]{}]+", " ", rest_no_marks)
+        tokens = [tok.strip() for tok in rest_no_marks.split() if tok.strip()]
+        if rest_letters <= 80 and 1 <= len(tokens) <= 14:
+            all_meta_tokens = True
+            has_proper = False
+            for tok in tokens:
+                low = tok.lower()
+                if low in _CONTACT_PROSE_WORDS:
+                    all_meta_tokens = False
+                    break
+                if low in _AFFIL_CONNECTORS:
+                    continue
+                if _CONTACT_TOKEN_RE.match(tok):
+                    if len(tok.rstrip(".")) >= 2 and not tok.isdigit() and tok != "&":
+                        has_proper = True
+                else:
+                    all_meta_tokens = False
+                    break
+            if all_meta_tokens and has_proper:
+                return True
 
     # 2) 学术论文作者名单行（如 `Lixiang Xu a,b, Hongxiang Cui a, ..., Philip S. Yu e`）
     no_affil = _AFFIL_MARKER_RE.sub(" ", cleaned)
@@ -385,32 +797,61 @@ def _is_untranslated_zh(source_text: str, translated_text: str, target_lang: str
     if _is_passthrough_metadata(source_text):
         return False
 
-    src_clean = _strip_math_and_cites(source_text)
+    src_clean = _HTML_TAG_RE.sub(" ", _strip_math_and_cites(source_text))
     src_ascii = len(_ASCII_LETTER_RE.findall(src_clean))
     src_cjk = len(_CJK_CHAR_RE.findall(src_clean))
     src_nonspace = len(re.sub(r"\s+", "", src_clean))
     src_cjk_ratio = (src_cjk / src_nonspace) if src_nonspace > 0 else 0.0
 
+    dst_clean = _HTML_TAG_RE.sub(" ", _strip_math_and_cites(translated_text))
+    dst_cjk = len(_CJK_CHAR_RE.findall(dst_clean))
+    dst_nonspace = len(re.sub(r"\s+", "", dst_clean))
+    dst_cjk_ratio = (dst_cjk / dst_nonspace) if dst_nonspace > 0 else 0.0
+
     if src_ascii >= 25 and src_cjk_ratio < 0.10:
-        dst_clean = _strip_math_and_cites(translated_text)
-        dst_cjk = len(_CJK_CHAR_RE.findall(dst_clean))
-        dst_nonspace = len(re.sub(r"\s+", "", dst_clean))
-        dst_cjk_ratio = (dst_cjk / dst_nonspace) if dst_nonspace > 0 else 0.0
         same_as_source = re.sub(r"\s+", "", translated_text) == re.sub(r"\s+", "", source_text)
         if dst_cjk < 4 or dst_cjk_ratio < 0.12 or same_as_source:
             return True
 
+    # 短句拦截（8 <= src_ascii < 25）：仅在译文无中文且近似原样抄回时判定，避免误杀专名/缩写
+    if 8 <= src_ascii < 25 and src_cjk_ratio < 0.10 and dst_cjk == 0:
+        src_norm = re.sub(r"[^a-z0-9]+", "", src_clean.lower())
+        dst_norm = re.sub(r"[^a-z0-9]+", "", dst_clean.lower())
+        if src_norm and src_norm == dst_norm:
+            words = re.findall(r"[A-Za-z]{2,}", src_clean)
+            if len(words) >= 2:
+                has_fn_word = any(w.lower() in _SHORT_SENTENCE_FUNCTION_WORDS for w in words)
+                ends_sentence = src_clean.strip().endswith((".", "?", "!"))
+                has_lower_word = any(w.islower() for w in words)
+                if has_fn_word or (ends_sentence and has_lower_word):
+                    return True
+
     return False
 
 
+def _normalize_script_markup(line: str) -> str:
+    """规范化 `<sup>`/`<sub>` 标签内部多余空白并剔除空标签。"""
+    s = _SCRIPT_OUTER_OPEN_RE.sub(lambda m: f"<{m.group(1).lower()}>", line)
+    s = _SCRIPT_OUTER_CLOSE_RE.sub(lambda m: f"</{m.group(1).lower()}>", s)
+    s = _SCRIPT_TAG_RE.sub(
+        lambda m: f"<{m.group(1).lower()}>{m.group(2).strip()}</{m.group(1).lower()}>",
+        s,
+    )
+    prev = None
+    while prev != s:
+        prev = s
+        s = _EMPTY_SCRIPT_TAG_RE.sub("", s)
+    return s
+
+
 def _normalize_cell_lines(raw_text: str) -> str:
-    """规范化单个表格单元格内的多行文本，以 `<br>` 保留显式换行边界。
+    """规范化单个表格单元格内的多行文本，以 `<br>` 保留显式换行边界并保留 `<sup>`/`<sub>`。
 
     参数：
         raw_text：单元格内部拼接后的原始文本（含 `\\n` 换行标记）。
     """
     lines = [
-        re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+        _normalize_script_markup(re.sub(r"[ \t\r\f\v]+", " ", line).strip())
         for line in (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     ]
     non_empty = [line for line in lines if line]
@@ -418,15 +859,22 @@ def _normalize_cell_lines(raw_text: str) -> str:
 
 
 class _TableTextExtractor(HTMLParser):
-    """从 MinerU 表格 HTML 中按单元格 `td`/`th` 提取文本，保留单元格内 `<br>` 换行边界。"""
+    """从 MinerU 表格 HTML 中按单元格 `td`/`th` 提取文本，保留 `<br>` 换行边界与 `<sup>`/`<sub>` 上下标。"""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.cells: list[str] = []
         self.segments: list[str] = []
         self._cell_depth = 0
+        self._script_stack: list[str] = []
         self._cell_parts: list[str] = []
         self._outside_parts: list[str] = []
+
+    def _close_open_scripts(self) -> None:
+        """闭合单元格内尚未配对的 `<sup>`/`<sub>` 标签，防止畸形 HTML 破坏结构。"""
+        while self._script_stack:
+            tag = self._script_stack.pop()
+            self._cell_parts.append(f"</{tag}>")
 
     def _flush_outside(self) -> None:
         """将单元格外部的非空兜底文本按行刷入 `segments`，防止极端 HTML 丢字。"""
@@ -435,30 +883,42 @@ class _TableTextExtractor(HTMLParser):
         raw = "".join(self._outside_parts)
         self._outside_parts = []
         for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-            cleaned = re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+            cleaned = _normalize_script_markup(re.sub(r"[ \t\r\f\v]+", " ", line).strip())
             if cleaned:
                 self.segments.append(cleaned)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """追踪单元格边界及 `<br>` 换行标签。参数：tag 为标签名，attrs 为属性列表。"""
+        """追踪单元格边界、`<br>` 换行标签及 `<sup>`/`<sub>` 上下标标签。"""
         low = tag.lower()
         if low in ("td", "th"):
             if self._cell_depth == 0:
                 self._flush_outside()
                 self._cell_parts = []
+                self._script_stack = []
             self._cell_depth += 1
         elif low == "br":
             if self._cell_depth > 0:
                 self._cell_parts.append("\n")
             else:
                 self._flush_outside()
+        elif low in ("sup", "sub") and self._cell_depth > 0:
+            self._cell_parts.append(f"<{low}>")
+            self._script_stack.append(low)
 
     def handle_endtag(self, tag: str) -> None:
-        """闭合单元格或块级子标签时保留换行与单元格分段。参数：tag 为标签名。"""
+        """闭合单元格、`<sup>`/`<sub>` 或块级子标签时保留语义结构。"""
         low = tag.lower()
-        if low in ("td", "th") and self._cell_depth > 0:
+        if low in ("sup", "sub") and self._cell_depth > 0:
+            if low in self._script_stack:
+                while self._script_stack:
+                    open_tag = self._script_stack.pop()
+                    self._cell_parts.append(f"</{open_tag}>")
+                    if open_tag == low:
+                        break
+        elif low in ("td", "th") and self._cell_depth > 0:
             self._cell_depth -= 1
             if self._cell_depth == 0:
+                self._close_open_scripts()
                 cell_text = _normalize_cell_lines("".join(self._cell_parts))
                 self._cell_parts = []
                 if cell_text:
@@ -483,6 +943,7 @@ class _TableTextExtractor(HTMLParser):
         """结束解析时冲刷任何未闭合的单元格或兜底文本。"""
         super().close()
         if self._cell_parts:
+            self._close_open_scripts()
             cell_text = _normalize_cell_lines("".join(self._cell_parts))
             self._cell_parts = []
             if cell_text:
@@ -620,12 +1081,15 @@ class TranslationStore:
             if row is not None and row["content_list_sha256"] == sha256:
                 self._backfill_source_regions(lang, document)
                 self._backfill_structured_blocks(lang, document)
+                self._backfill_footnotes(lang, document)
+                self._backfill_table_scripts(lang, document)
+                cleaned_glossary = self._sanitize_cached_glossary(lang)
                 self.repair_untranslated_blocks(lang)
                 return {
                     "target_lang": row["target_lang"],
                     "content_list_sha256": row["content_list_sha256"],
                     "source_lang": row["source_lang"],
-                    "glossary": json.loads(row["glossary_json"] or "{}"),
+                    "glossary": cleaned_glossary,
                     "model_name": row["model_name"],
                     "updated_at": row["updated_at"],
                 }
@@ -682,6 +1146,15 @@ class TranslationStore:
                     body_text = _extract_table_readable_text(table_html)
                     source_text = "\n".join(p for p in (cap, body_text, foot) if p)
                     status = "pending" if source_text else "skipped"
+                elif btype == "page_footnote":
+                    source_text = (block.get("text") or "").strip()
+                    if not source_text:
+                        status = "skipped"
+                    elif _is_passthrough_metadata(source_text):
+                        translated_text = source_text
+                        status = "skipped"
+                    else:
+                        status = "pending"
                 else:
                     source_text = (block.get("text") or "").strip()
                     translated_text = source_text
@@ -756,18 +1229,27 @@ class TranslationStore:
             }
 
     def get_meta(self, target_lang: str) -> dict[str, Any] | None:
-        """读取指定目标语种的元信息与术语表。参数：target_lang 为目标语种代码。"""
+        """读取指定目标语种的元信息与术语表（自动清洗历史污染的语言代码后缀）。"""
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM translation_meta WHERE target_lang = ?", (target_lang,)
             ).fetchone()
             if row is None:
                 return None
+            raw_glossary = json.loads(row["glossary_json"] or "{}")
+            cleaned_glossary = _sanitize_glossary(raw_glossary, target_lang)
+            if cleaned_glossary != raw_glossary:
+                now = _utc_now()
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE translation_meta SET glossary_json = ?, updated_at = ? WHERE target_lang = ?",
+                        (json.dumps(cleaned_glossary, ensure_ascii=False), now, target_lang),
+                    )
             return {
                 "target_lang": row["target_lang"],
                 "content_list_sha256": row["content_list_sha256"],
                 "source_lang": row["source_lang"],
-                "glossary": json.loads(row["glossary_json"] or "{}"),
+                "glossary": cleaned_glossary,
                 "model_name": row["model_name"],
                 "updated_at": row["updated_at"],
             }
@@ -1139,6 +1621,175 @@ class TranslationStore:
 
             return len(code_updates) + len(algo_updates)
 
+    def _sanitize_cached_glossary(self, target_lang: str) -> dict[str, str]:
+        """检测并原地清洗历史缓存 `glossary_json` 中污染的 `(zh-CN)` 后缀。"""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT glossary_json FROM translation_meta WHERE target_lang = ?",
+                (target_lang,),
+            ).fetchone()
+            if row is None:
+                return {}
+            try:
+                raw_glossary = json.loads(row["glossary_json"] or "{}")
+            except ValueError:
+                raw_glossary = {}
+            cleaned = _sanitize_glossary(raw_glossary, target_lang)
+            if cleaned != raw_glossary:
+                now = _utc_now()
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE translation_meta SET glossary_json = ?, updated_at = ? WHERE target_lang = ?",
+                        (json.dumps(cleaned, ensure_ascii=False), now, target_lang),
+                    )
+            return cleaned
+
+    def _backfill_footnotes(self, target_lang: str, document: MinerUDocument) -> int:
+        """增量回填旧缓存中缺失正文的 `page_footnote` 记录，仅重置对应页为 `idle`。"""
+        lang = (target_lang or "zh-CN").strip() or "zh-CN"
+        candidates: list[tuple[str, int, str]] = []
+        for idx, block in enumerate(document.blocks):
+            if str(block.get("type") or "") != "page_footnote":
+                continue
+            text = (block.get("text") or "").strip()
+            if not text:
+                continue
+            candidates.append((document.block_id(idx), int(block.get("page_idx", 0)) + 1, text))
+        if not candidates:
+            return 0
+
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT block_id, source_text
+                FROM translation_blocks
+                WHERE target_lang = ? AND block_type = 'page_footnote'
+                """,
+                (lang,),
+            ).fetchall()
+            existing = {str(r["block_id"]): str(r["source_text"] or "").strip() for r in rows}
+            updates_pending: list[tuple[str, int, str]] = []
+            updates_skipped: list[tuple[str, int, str]] = []
+            for bid, page, src in candidates:
+                if bid not in existing or existing[bid]:
+                    continue
+                if _is_passthrough_metadata(src):
+                    updates_skipped.append((bid, page, src))
+                else:
+                    updates_pending.append((bid, page, src))
+            if not updates_pending and not updates_skipped:
+                return 0
+            now = _utc_now()
+            with self._conn:
+                if updates_skipped:
+                    self._conn.executemany(
+                        """
+                        UPDATE translation_blocks
+                        SET source_text = ?, translated_text = ?, status = 'skipped', updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
+                        """,
+                        [(src, src, now, lang, bid) for bid, _, src in updates_skipped],
+                    )
+                if updates_pending:
+                    self._conn.executemany(
+                        """
+                        UPDATE translation_blocks
+                        SET source_text = ?, translated_text = '', status = 'pending', updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
+                        """,
+                        [(src, now, lang, bid) for bid, _, src in updates_pending],
+                    )
+                    for page in sorted({page for _, page, _ in updates_pending}):
+                        self._conn.execute(
+                            """
+                            UPDATE translation_pages
+                            SET status = 'idle', error = NULL, updated_at = ?
+                            WHERE target_lang = ? AND pdf_page = ? AND status = 'done'
+                            """,
+                            (now, lang, page),
+                        )
+            return len(updates_pending) + len(updates_skipped)
+
+    def _backfill_table_scripts(self, target_lang: str, document: MinerUDocument) -> int:
+        """增量自愈旧缓存中丢失 `<sup>`/`<sub>` 标签的表格块，仅将受影响页复位为 `idle`。"""
+        lang = (target_lang or "zh-CN").strip() or "zh-CN"
+        table_src_by_id: dict[str, tuple[int, str, str]] = {}
+        for idx, block in enumerate(document.blocks):
+            if str(block.get("type") or "") != "table":
+                continue
+            html = str(block.get("table_body") or "")
+            if not re.search(r"<(?:sup|sub)[\s>]", html, re.IGNORECASE):
+                continue
+            cap = "\n".join(block.get("table_caption") or []).strip()
+            foot = "\n".join(block.get("table_footnote") or []).strip()
+            body_text = _extract_table_readable_text(html)
+            full_src = "\n".join(p for p in (cap, body_text, foot) if p)
+            table_src_by_id[document.block_id(idx)] = (int(block.get("page_idx", 0)) + 1, html, full_src)
+        if not table_src_by_id:
+            return 0
+
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT block_id, pdf_page, source_text, translated_text, table_html, status
+                FROM translation_blocks
+                WHERE target_lang = ? AND block_type = 'table'
+                """,
+                (lang,),
+            ).fetchall()
+            re_pending_pages: set[int] = set()
+            re_pending_updates: list[tuple[str, str, str, str, str]] = []
+            src_only_updates: list[tuple[str, str, str, str, str]] = []
+            now = _utc_now()
+            for row in rows:
+                bid = str(row["block_id"])
+                if bid not in table_src_by_id:
+                    continue
+                page, html, full_src = table_src_by_id[bid]
+                cur_src = str(row["source_text"] or "")
+                cur_dst = str(row["translated_text"] or "")
+                cur_status = str(row["status"] or "")
+                src_has_script = bool(re.search(r"<(?:sup|sub)>", cur_src, re.IGNORECASE))
+                if src_has_script:
+                    continue
+                dst_has_script = bool(re.search(r"<(?:sup|sub)>", cur_dst, re.IGNORECASE))
+                if cur_status == "done" and not dst_has_script:
+                    re_pending_updates.append((full_src, html, now, lang, bid))
+                    re_pending_pages.add(page)
+                else:
+                    src_only_updates.append((full_src, html, now, lang, bid))
+            if not re_pending_updates and not src_only_updates:
+                return 0
+            with self._conn:
+                if src_only_updates:
+                    self._conn.executemany(
+                        """
+                        UPDATE translation_blocks
+                        SET source_text = ?, table_html = ?, updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
+                        """,
+                        src_only_updates,
+                    )
+                if re_pending_updates:
+                    self._conn.executemany(
+                        """
+                        UPDATE translation_blocks
+                        SET source_text = ?, table_html = ?, translated_text = '', status = 'pending', updated_at = ?
+                        WHERE target_lang = ? AND block_id = ?
+                        """,
+                        re_pending_updates,
+                    )
+                    for page in sorted(re_pending_pages):
+                        self._conn.execute(
+                            """
+                            UPDATE translation_pages
+                            SET status = 'idle', error = NULL, updated_at = ?
+                            WHERE target_lang = ? AND pdf_page = ? AND status = 'done'
+                            """,
+                            (now, lang, page),
+                        )
+            return len(re_pending_updates) + len(src_only_updates)
+
     def repair_untranslated_blocks(self, target_lang: str) -> int:
         """扫描已标为 `done` 但实际未译出中文的块并复位，同时自愈误判失败的作者/元数据块。
 
@@ -1155,14 +1806,14 @@ class TranslationStore:
             now = _utc_now()
             healed_count = 0
 
-            # 1) 自愈旧缓存中因作者名单/纯 URL/邮箱等元数据被误标为 failed/pending 的正文块
+            # 1) 自愈旧缓存中因作者名单/纯 URL/邮箱等元数据被误标为 failed/pending 的正文/脚注块
             meta_rows = self._conn.execute(
                 """
                 SELECT block_id, pdf_page, source_text
                 FROM translation_blocks
                 WHERE target_lang = ?
                   AND status IN ('failed', 'pending')
-                  AND block_type = 'text'
+                  AND block_type IN ('text', 'page_footnote')
                 """,
                 (lang,),
             ).fetchall()
@@ -1209,7 +1860,7 @@ class TranslationStore:
                 FROM translation_blocks
                 WHERE target_lang = ?
                   AND status = 'done'
-                  AND block_type IN ('title', 'text', 'image', 'table', 'algorithm')
+                  AND block_type IN ('title', 'text', 'image', 'table', 'algorithm', 'page_footnote')
                 """,
                 (lang,),
             ).fetchall()
@@ -1688,18 +2339,25 @@ def ensure_glossary(
     """
     meta = store.get_meta(target_lang)
     if meta and meta.get("glossary"):
-        return dict(meta["glossary"]), {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
+        return _sanitize_glossary(dict(meta["glossary"]), target_lang), {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "cached_tokens": 0,
+        }
 
     sample = _extract_glossary_sample(document)
     if not sample:
         return {}, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
 
+    lang_label = _display_target_lang(target_lang)
     messages = [
         {
             "role": "system",
             "content": (
                 f"你是专业学术论文术语翻译助手。请根据论文标题与摘要，提取 10~25 个核心专业术语、"
-                f"模型/方法名称与缩写，输出严格 JSON 对象 `{{\"原文术语\": \"目标语种({target_lang})标准译文\"}}`。"
+                f"模型/方法名称与缩写，输出严格 JSON 对象 `{{\"原文术语\": \"{lang_label}标准译文\"}}`。"
+                f"译文只写自然{lang_label}术语本身，严禁在译文末尾或括号中附加语言代码（如 (zh-CN)、[zh-CN]）。"
                 "不要输出多余解释。"
             ),
         },
@@ -1710,11 +2368,14 @@ def ensure_glossary(
     try:
         parsed = _parse_json_payload(raw)
         if isinstance(parsed, dict):
-            glossary = {
-                str(k).strip(): str(v).strip()
-                for k, v in parsed.items()
-                if str(k).strip() and str(v).strip()
-            }
+            glossary = _sanitize_glossary(
+                {
+                    str(k).strip(): str(v).strip()
+                    for k, v in parsed.items()
+                    if str(k).strip() and str(v).strip()
+                },
+                target_lang,
+            )
     except Exception:
         glossary = {}
 
@@ -1771,19 +2432,22 @@ def _translate_single_block_plain(
     glossary: dict[str, str] | None = None,
     math_placeholders: dict[str, str] | None = None,
     has_abnormal_math: bool = False,
+    validation_hint: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """当批量 JSON 翻译缺失或未译成目标中文时，对单个块执行纯文本兜底翻译。
+    """当批量 JSON 翻译缺失或未通过校验时，对单个块执行纯文本兜底翻译。
 
     参数：
-        block_type：结构化块类型（如 `text`、`title`、`image`、`table`）。
-        protected_text：已完成公式/引用占位符替换的源文本。
+        block_type：结构化块类型（如 `text`、`title`、`image`、`table`、`page_footnote`）。
+        protected_text：已完成公式/引用/数值占位符替换的源文本。
         target_lang：目标翻译语种。
         llm_caller：翻译模型回调。
         glossary：可选术语表映射。
         math_placeholders：可选仅在存在 `\\ufffd` 乱码时附带的公式占位符只读对照表。
         has_abnormal_math：是否包含直接保留原文待 LLM 修复的异常公式。
+        validation_hint：可选上一次未通过确定性校验的具体原因，用于定向修正。
     """
-    glossary_json = json.dumps(glossary or {}, ensure_ascii=False)
+    lang_label = _display_target_lang(target_lang)
+    glossary_json = json.dumps(_sanitize_glossary(glossary, target_lang), ensure_ascii=False)
     extra_rules = ""
     rule_idx = 5
     if "\ufffd" in protected_text:
@@ -1801,15 +2465,18 @@ def _translate_single_block_plain(
         rule_idx += 1
     if has_abnormal_math:
         extra_rules += f"\n{rule_idx}. {_ABNORMAL_MATH_REPAIR_INSTRUCTION}"
+        rule_idx += 1
+    if validation_hint:
+        extra_rules += f"\n{rule_idx}. 上一次输出未通过校验（{validation_hint}），请务必修正该问题后再输出最终译文。"
     messages = [
         {
             "role": "system",
             "content": (
-                f"你是严谨的科研论文翻译助手。请将用户给出的单段学术文本（类型：{block_type}）完整、准确地翻译为 {target_lang}。\n"
+                f"你是严谨的科研论文翻译助手。请将用户给出的单段学术文本（类型：{block_type}）完整、准确地翻译为{lang_label}。\n"
                 "严格遵守以下规则：\n"
                 "1. 仅输出该段的中文译文纯文本，不要输出 JSON、引号或多余解释；\n"
-                "2. 必须将所有英文正文翻译为自然流畅的中文，绝不能原样抄回英文原文；\n"
-                "3. 原样保留所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符，绝不修改、拆分或删除；\n"
+                f"2. 必须将所有英文正文翻译为自然流畅的{lang_label}，绝不能原样抄回英文原文；\n"
+                f"3. {_PLACEHOLDER_SEMANTICS_RULE}\n"
                 f"4. 术语参考：{glossary_json}{extra_rules}"
             ),
         },
@@ -1852,6 +2519,9 @@ def translate_single_page(
     translated_map: dict[str, str] = {}
     failed_ids: set[str] = set()
 
+    lang_label = _display_target_lang(target_lang)
+    clean_glossary = _sanitize_glossary(glossary, target_lang)
+
     for batch in _chunk_blocks(pending_blocks):
         placeholders_by_id: dict[str, dict[str, str]] = {}
         math_refs_by_id: dict[str, dict[str, str]] = {}
@@ -1870,7 +2540,11 @@ def translate_single_page(
                 has_table = True
             elif blk["block_type"] == "algorithm":
                 has_algorithm = True
-            protected, pmap = protect_placeholders(blk["source_text"], keep_abnormal_math=True)
+            protected, pmap = protect_placeholders(
+                blk["source_text"],
+                keep_abnormal_math=True,
+                protect_table_numerics=(blk["block_type"] == "table"),
+            )
             placeholders_by_id[bid] = pmap
             protected_by_id[bid] = protected
             blk_abnormal = any(
@@ -1889,8 +2563,8 @@ def translate_single_page(
             payload_items.append(item_payload)
 
         user_payload = {
-            "target_lang": target_lang,
-            "glossary": glossary or {},
+            "target_lang": lang_label,
+            "glossary": clean_glossary,
             "previous_page_context_readonly": prev_tail,
             "blocks": payload_items,
         }
@@ -1911,10 +2585,10 @@ def translate_single_page(
             {
                 "role": "system",
                 "content": (
-                    f"你是严谨的科研论文翻译助手，请将 `blocks` 中每条文本准确翻译为 {target_lang}。\n"
+                    f"你是严谨的科研论文翻译助手，请将 `blocks` 中每条文本准确翻译为{lang_label}。\n"
                     "严格遵守以下规则：\n"
-                    "1. 原样保留所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符，绝不修改、拆分或删除；\n"
-                    "2. 严格遵循 `glossary` 术语表中的译名保持全篇一致；\n"
+                    f"1. {_PLACEHOLDER_SEMANTICS_RULE}\n"
+                    "2. 严格遵循 `glossary` 术语表中的译名保持全篇一致，切勿在译文中添加 `(zh-CN)` 等语言代码；\n"
                     "3. `previous_page_context_readonly` 仅供跨页衔接与术语一致参考，切勿重复翻译、合并吞并到本页段落，或将本页独立块合并输出；\n"
                     f"4. 仅输出一个严格 JSON 对象 `{{\"<block_id>\": \"<译文>\", ...}}`，键名与输入 `id` 一一对应，不要输出多余说明。{extra_batch_rules}"
                 ),
@@ -1932,26 +2606,42 @@ def translate_single_page(
             bid = blk["block_id"]
             candidate = parsed_batch.get(bid, "")
             restored = restore_placeholders(candidate, placeholders_by_id[bid]) if candidate else ""
-            if not candidate or _is_untranslated_zh(blk["source_text"], restored, target_lang):
+            is_valid, fail_reason = _validate_translation_candidate(
+                source_text=blk["source_text"],
+                protected_source=protected_by_id[bid],
+                candidate_raw=candidate,
+                restored_text=restored,
+                target_lang=target_lang,
+                block_type=blk["block_type"],
+            )
+            if not is_valid:
                 try:
                     plain_reply, plain_usage = _translate_single_block_plain(
                         blk["block_type"],
                         protected_by_id[bid],
                         target_lang,
                         llm_caller,
-                        glossary=glossary,
+                        glossary=clean_glossary,
                         math_placeholders=math_refs_by_id.get(bid),
                         has_abnormal_math=abnormal_by_id.get(bid, False),
+                        validation_hint=fail_reason,
                     )
                     _merge_usage(usage_total, plain_usage)
                     plain_restored = restore_placeholders(plain_reply, placeholders_by_id[bid])
                 except Exception as exc:
                     if not classify_llm_error(exc).retryable:
                         raise
+                    plain_reply = ""
                     plain_restored = ""
-                if not plain_restored or _is_untranslated_zh(
-                    blk["source_text"], plain_restored, target_lang
-                ):
+                plain_ok, _plain_reason = _validate_translation_candidate(
+                    source_text=blk["source_text"],
+                    protected_source=protected_by_id[bid],
+                    candidate_raw=plain_reply,
+                    restored_text=plain_restored,
+                    target_lang=target_lang,
+                    block_type=blk["block_type"],
+                )
+                if not plain_ok:
                     failed_ids.add(bid)
                 else:
                     translated_map[bid] = plain_restored
@@ -2002,15 +2692,21 @@ def retry_single_block(
             {**blk, "error_message": reason_msg},
             {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0},
         )
-    if blk["block_type"] == "text" and _is_passthrough_metadata(source) and not force:
+    if blk["block_type"] in ("text", "page_footnote") and _is_passthrough_metadata(source) and not force:
         updated = store.save_single_block_translation(target_lang, block_id, source, status="skipped")
         updated["error_message"] = (
             "该块被识别为作者/机构/元信息，默认保持原文；再次点击重译可强制翻译"
         )
         return updated, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
 
+    lang_label = _display_target_lang(target_lang)
+    clean_glossary = _sanitize_glossary(glossary, target_lang)
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cached_tokens": 0}
-    protected, pmap = protect_placeholders(source, keep_abnormal_math=True)
+    protected, pmap = protect_placeholders(
+        source,
+        keep_abnormal_math=True,
+        protect_table_numerics=(blk["block_type"] == "table"),
+    )
     has_fffd = "\ufffd" in source
     has_abnormal_math = any(_is_abnormal_latex_formula(m.group(0)) for m in _MATH_PATTERNS.finditer(source))
     math_refs = {k: v for k, v in pmap.items() if k.startswith("<<MATH_")} if has_fffd else {}
@@ -2028,7 +2724,7 @@ def retry_single_block(
     retry_payload: dict[str, Any] = {
         "id": block_id,
         "kind": blk["block_type"],
-        "glossary": glossary or {},
+        "glossary": clean_glossary,
         "text": protected,
     }
     if math_refs:
@@ -2037,8 +2733,8 @@ def retry_single_block(
         {
             "role": "system",
             "content": (
-                f"你是严谨的科研论文翻译助手，请将给定文本准确翻译为 {target_lang}。\n"
-                "原样保留所有 `<<MATH_*>>` 与 `<<CITE_*>>` 占位符，遵循给定术语表，"
+                f"你是严谨的科研论文翻译助手，请将给定文本准确翻译为{lang_label}。\n"
+                f"{_PLACEHOLDER_SEMANTICS_RULE}遵循给定术语表（切勿在译文中添加 `(zh-CN)` 等语言代码），"
                 f"仅输出 JSON `{{\"id\": \"...\", \"text\": \"...\"}}`。{extra_retry_rules}"
             ),
         },
@@ -2056,24 +2752,41 @@ def retry_single_block(
 
     candidate = parsed.get(block_id, "")
     restored = restore_placeholders(candidate, pmap) if candidate else ""
-    if not candidate or _is_untranslated_zh(source, restored, target_lang):
+    is_valid, fail_reason = _validate_translation_candidate(
+        source_text=source,
+        protected_source=protected,
+        candidate_raw=candidate,
+        restored_text=restored,
+        target_lang=target_lang,
+        block_type=blk["block_type"],
+    )
+    if not is_valid:
         plain_reply, plain_usage = _translate_single_block_plain(
             blk["block_type"],
             protected,
             target_lang,
             llm_caller,
-            glossary=glossary,
+            glossary=clean_glossary,
             math_placeholders=math_refs or None,
             has_abnormal_math=has_abnormal_math,
+            validation_hint=fail_reason,
         )
         _merge_usage(usage_total, plain_usage)
         restored = restore_placeholders(plain_reply, pmap)
+        is_valid, fail_reason = _validate_translation_candidate(
+            source_text=source,
+            protected_source=protected,
+            candidate_raw=plain_reply,
+            restored_text=restored,
+            target_lang=target_lang,
+            block_type=blk["block_type"],
+        )
 
-    if not restored or _is_untranslated_zh(source, restored, target_lang):
+    if not is_valid:
         updated = store.save_single_block_translation(
             target_lang, block_id, "", status="failed"
         )
-        updated["error_message"] = "模型未返回有效中文译文，请重试或更换模型"
+        updated["error_message"] = f"模型未返回有效中文译文（{fail_reason}），请重试或更换模型"
         return updated, usage_total
 
     updated = store.save_single_block_translation(target_lang, block_id, restored, status="done")
@@ -2405,13 +3118,14 @@ def quick_translate_text(
     if not cleaned_text:
         raise ValueError("待翻译文本不能为空。")
     lang = (target_lang or "zh-CN").strip() or "zh-CN"
+    lang_label = _display_target_lang(lang)
     hint = (context_hint or "").strip()[:300]
 
     sys_prompt = (
-        f"你是严谨的学术论文翻译助手，请将用户给出的文本精准直译为 {lang}。\n"
+        f"你是严谨的学术论文翻译助手，请将用户给出的文本精准直译为{lang_label}。\n"
         "要求：\n"
         "1. 保留关键英文专业术语/缩写（必要时用括号标注）、数学符号与 LaTeX 公式原样不动；\n"
-        "2. 语言自然凝练、忠实原文逻辑，不增删事实；\n"
+        "2. 语言自然凝练、忠实原文逻辑，不增删事实，切勿附加 `(zh-CN)` 等语言代码；\n"
         "3. 直接输出译文正文，不要输出任何开场白、解释或多余引号。"
     )
     user_content = f"论文语境：{hint}\n\n待翻译文本：\n{cleaned_text}" if hint else cleaned_text

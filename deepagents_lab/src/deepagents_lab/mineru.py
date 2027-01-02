@@ -661,6 +661,11 @@ def _normalize_v2_block(page_idx: int, raw: dict) -> dict:
             **({"code_caption": [caption]} if caption else {}),
         }
 
+    if raw_type == "page_footnote":
+        raw_spans = content.get("page_footnote_content")
+        text = _flatten_spans(raw_spans) if isinstance(raw_spans, list) else str(raw_spans or "").strip()
+        return {**base, "type": "page_footnote", "text": text}
+
     return {**base, "type": raw_type}
 
 
