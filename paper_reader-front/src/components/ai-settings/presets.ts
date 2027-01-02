@@ -133,6 +133,121 @@ export interface CustomHeaderRow {
   value: string;
 }
 
+export interface ProviderPresetFormDraft {
+  displayName: string;
+  baseUrl: string;
+  modelName: string;
+  customHeaderRows: CustomHeaderRow[];
+}
+
+export interface ApplyProviderPresetTransitionOptions {
+  isEditing: boolean;
+  nextHeaderId: () => string;
+}
+
+const KNOWN_PRESET_LABELS = new Set(
+  PROVIDER_PRESETS.filter((p) => p.id !== 'custom').map((p) => p.label)
+);
+const KNOWN_PRESET_BASE_URLS = new Set(
+  PROVIDER_PRESETS.filter((p) => p.baseUrl).map((p) => p.baseUrl)
+);
+const KNOWN_PRESET_MODELS = new Set([
+  ...PROVIDER_PRESETS.filter((p) => p.defaultModel).map((p) => p.defaultModel),
+  ...LEGACY_PRESET_MODELS,
+]);
+
+/**
+ * 供应商预设切换纯函数状态迁移器（A49-1 / A49-2）。
+ * 区分「预设注入的默认值」与「用户手填/手改值」，避免切至自定义时残留原预设，
+ * 也避免连续切换供应商时残留上一个预设注入的专属请求头。
+ */
+export function applyProviderPresetTransition(
+  current: ProviderPresetFormDraft,
+  prevPreset: ProviderPreset,
+  nextPreset: ProviderPreset,
+  options: ApplyProviderPresetTransitionOptions
+): ProviderPresetFormDraft {
+  const trimmedDisplayName = current.displayName.trim();
+  const trimmedBaseUrl = current.baseUrl.trim();
+  const trimmedModelName = current.modelName.trim();
+
+  const isPresetDisplayName =
+    !trimmedDisplayName ||
+    (prevPreset.id !== 'custom' && trimmedDisplayName === prevPreset.label) ||
+    KNOWN_PRESET_LABELS.has(trimmedDisplayName);
+  const isPresetBaseUrl =
+    (Boolean(prevPreset.baseUrl) && trimmedBaseUrl === prevPreset.baseUrl) ||
+    KNOWN_PRESET_BASE_URLS.has(trimmedBaseUrl);
+  const isPresetModel = KNOWN_PRESET_MODELS.has(trimmedModelName);
+
+  let nextDisplayName = current.displayName;
+  let nextBaseUrl = current.baseUrl;
+  let nextModelName = current.modelName;
+
+  if (nextPreset.id === 'custom') {
+    if (!options.isEditing && isPresetDisplayName) {
+      nextDisplayName = '';
+    }
+    if (isPresetBaseUrl) {
+      nextBaseUrl = '';
+    }
+    if (isPresetModel) {
+      nextModelName = '';
+    }
+  } else {
+    nextBaseUrl = nextPreset.baseUrl;
+    if (!trimmedModelName || isPresetModel) {
+      nextModelName = nextPreset.defaultModel;
+    }
+    if (!options.isEditing && isPresetDisplayName) {
+      nextDisplayName = nextPreset.label;
+    }
+  }
+
+  // 收集所有非目标预设且与目标预设不完全相同的默认请求头（key 小写 + value trim）
+  const nextDefaultHeaders = nextPreset.defaultHeaders ?? {};
+  const nextDefaultEntries = Object.entries(nextDefaultHeaders);
+  const nextDefaultPairs = new Set(
+    nextDefaultEntries.map(([k, v]) => `${k.trim().toLowerCase()}\0${v.trim()}`)
+  );
+  const otherPresetDefaultHeaders = new Set<string>();
+  for (const preset of PROVIDER_PRESETS) {
+    if (preset.id === nextPreset.id || !preset.defaultHeaders) continue;
+    for (const [k, v] of Object.entries(preset.defaultHeaders)) {
+      const sig = `${k.trim().toLowerCase()}\0${v.trim()}`;
+      if (!nextDefaultPairs.has(sig)) {
+        otherPresetDefaultHeaders.add(sig);
+      }
+    }
+  }
+
+  // 移除其他预设注入且未被用户改动过的默认头；用户手加头或已改值头全部保留
+  const nextHeaderRows = current.customHeaderRows.filter((row) => {
+    const sig = `${row.key.trim().toLowerCase()}\0${row.value.trim()}`;
+    return !otherPresetDefaultHeaders.has(sig);
+  });
+
+  // 补充目标预设必需的默认头（同名已存在时不覆盖用户手改值，且受数量上限约束）
+  for (const [key, value] of nextDefaultEntries) {
+    const keyLower = key.trim().toLowerCase();
+    const exists = nextHeaderRows.some((r) => r.key.trim().toLowerCase() === keyLower);
+    if (!exists && nextHeaderRows.length < MAX_CUSTOM_HEADERS) {
+      nextHeaderRows.push({
+        id: options.nextHeaderId(),
+        key,
+        value,
+      });
+    }
+  }
+
+  return {
+    displayName: nextDisplayName,
+    baseUrl: nextBaseUrl,
+    modelName: nextModelName,
+    customHeaderRows: nextHeaderRows,
+  };
+}
+
 export function getPresetById(providerName?: string | null): ProviderPreset {
   return (
     PROVIDER_PRESETS.find((p) => p.id === providerName) ??

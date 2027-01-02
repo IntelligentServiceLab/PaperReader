@@ -31,10 +31,10 @@ import type {
 } from '../../types/workbench';
 import {
   type CustomHeaderRow,
-  LEGACY_PRESET_MODELS,
   MAX_CUSTOM_HEADERS,
   PROVIDER_PRESETS,
   type ProviderPreset,
+  applyProviderPresetTransition,
   formatContextWindowLabel,
   isMultimodalModel,
   isThinkingModel,
@@ -149,41 +149,26 @@ export function ProviderProfileForm({
   };
 
   const handleSelectPreset = (preset: ProviderPreset) => {
-    const prevPresetLabel = activePreset.label;
+    const nextDraft = applyProviderPresetTransition(
+      { displayName, baseUrl, modelName, customHeaderRows },
+      activePreset,
+      preset,
+      {
+        isEditing,
+        nextHeaderId: () => {
+          const id = `hdr-${headerSeqRef.current}`;
+          headerSeqRef.current += 1;
+          return id;
+        },
+      }
+    );
     setProviderId(preset.id);
+    setDisplayName(nextDraft.displayName);
+    setBaseUrl(nextDraft.baseUrl);
+    setModelName(nextDraft.modelName);
+    setCustomHeaderRows(nextDraft.customHeaderRows);
     setTestResult(null);
     clearFetchedModels();
-    if (preset.id !== 'custom') {
-      setBaseUrl(preset.baseUrl);
-      const trimmedCurrent = modelName.trim();
-      const isExistingDefault =
-        !trimmedCurrent ||
-        PROVIDER_PRESETS.some((p) => p.defaultModel === trimmedCurrent) ||
-        LEGACY_PRESET_MODELS.has(trimmedCurrent);
-      if (isExistingDefault) {
-        setModelName(preset.defaultModel);
-      }
-      if (!isEditing && (!displayName.trim() || displayName.trim() === prevPresetLabel)) {
-        setDisplayName(preset.label);
-      }
-    }
-    if (preset.defaultHeaders) {
-      setCustomHeaderRows((prev) => {
-        const next = [...prev];
-        for (const [key, value] of Object.entries(preset.defaultHeaders ?? {})) {
-          const exists = next.some((r) => r.key.trim().toLowerCase() === key.toLowerCase());
-          if (!exists && next.length < MAX_CUSTOM_HEADERS) {
-            next.push({
-              id: `hdr-${headerSeqRef.current}`,
-              key,
-              value,
-            });
-            headerSeqRef.current += 1;
-          }
-        }
-        return next;
-      });
-    }
   };
 
   const addHeaderRow = (key = '', value = '') => {

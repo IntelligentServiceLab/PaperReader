@@ -30,9 +30,9 @@ export function CaptchaField({
       >
         图形验证码
       </label>
-      <div className="flex items-stretch gap-3">
+      <div className="flex items-stretch gap-2 sm:gap-3">
         <div className="relative flex-1 min-w-0">
-          <ShieldCheck className="w-4.5 h-4.5 text-[#8C959F] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <ShieldCheck className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-[#8C959F] absolute left-2.5 sm:left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             id="captchaCode"
             type="text"
@@ -41,7 +41,7 @@ export function CaptchaField({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             placeholder="请输入验证码"
-            className={`w-full ${heightClass} pl-11 pr-3.5 text-[15px] tracking-wider bg-[#FAF9F6] border border-[#D1D5DB] rounded-xl text-[#1F2328] placeholder:text-[#8C959F] placeholder:tracking-normal focus:outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/10 transition-colors`}
+            className={`w-full ${heightClass} pl-8 sm:pl-11 pr-2.5 sm:pr-3.5 text-[14px] sm:text-[15px] tracking-wide sm:tracking-wider bg-[#FAF9F6] border border-[#D1D5DB] rounded-xl text-[#1F2328] placeholder:text-[#8C959F] placeholder:tracking-normal focus:outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/10 transition-colors`}
           />
         </div>
 
@@ -50,7 +50,7 @@ export function CaptchaField({
           onClick={onRefresh}
           disabled={loading}
           title="点击换一张"
-          className={`group relative w-[132px] ${heightClass} shrink-0 rounded-xl border border-[#D1D5DB] bg-[#FAF9F6] hover:border-[#2563EB] overflow-hidden flex items-center justify-center cursor-pointer transition-colors disabled:cursor-wait`}
+          className={`group relative w-[104px] sm:w-[132px] ${heightClass} shrink-0 rounded-xl border border-[#D1D5DB] bg-[#FAF9F6] hover:border-[#2563EB] overflow-hidden flex items-center justify-center cursor-pointer transition-colors disabled:cursor-wait`}
         >
           {loading ? (
             <Loader2 className="w-4 h-4 text-[#8C959F] animate-spin" />

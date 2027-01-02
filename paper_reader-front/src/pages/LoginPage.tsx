@@ -334,10 +334,10 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen paper-dot-bg flex flex-col items-center justify-center px-6 py-10">
+    <div className="min-h-screen paper-dot-bg flex flex-col items-center justify-center px-3 sm:px-6 py-10">
       <div className="ios-modal-enter w-full max-w-[540px] bg-white border border-[#E6E4DD] shadow-[0_20px_50px_rgba(28,25,23,0.08)] overflow-hidden">
         {/* Clean Brand Header */}
-        <div className="px-6 sm:px-10 pt-8 pb-6 border-b border-[#E6E4DD] flex items-center justify-between gap-4">
+        <div className="px-4 sm:px-10 pt-8 pb-6 border-b border-[#E6E4DD] flex items-center justify-between gap-4">
           {ENABLE_LANDING_PAGE ? (
             <>
               <Link
@@ -373,7 +373,7 @@ export function LoginPage() {
         </div>
 
         {/* Mode Switcher or Forgot Password Header */}
-        <div className="px-10 pt-6">
+        <div className="px-4 sm:px-10 pt-6">
           {mode === 'forgot' ? (
             <div className="flex items-center justify-between py-2 px-3.5 rounded-xl bg-[#FAF9F6] border border-[#E6E4DD]">
               <div className="flex items-center gap-2">
@@ -420,7 +420,7 @@ export function LoginPage() {
           )}
         </div>
 
-        <form onSubmit={handleSubmit} className="px-10 pt-6 pb-9 space-y-4">
+        <form onSubmit={handleSubmit} className="px-4 sm:px-10 pt-6 pb-9 space-y-4">
           {error && (
             <div className="px-4 py-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[13.5px]">
               {error}

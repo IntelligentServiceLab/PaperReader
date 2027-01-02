@@ -41,7 +41,7 @@ export function PdfSearchBar({
   if (!open) return null;
 
   return (
-    <div className="ios-search-enter absolute top-3 right-5 z-30 bg-white border border-[#D1D5DB] rounded-xl shadow-[0_6px_22px_rgba(31,35,40,0.12)] px-2.5 py-1.5 flex items-center gap-1.5">
+    <div className="ios-search-enter absolute top-3 left-2 right-2 sm:left-auto sm:right-5 z-30 max-w-[calc(100%-16px)] sm:max-w-[calc(100%-40px)] bg-white border border-[#D1D5DB] rounded-xl shadow-[0_6px_22px_rgba(31,35,40,0.12)] px-2 sm:px-2.5 py-1.5 flex items-center gap-1 sm:gap-1.5">
       <Search className="w-3.5 h-3.5 text-[#8C959F] shrink-0" />
       <input
         ref={inputRef}
@@ -62,31 +62,37 @@ export function PdfSearchBar({
           }
         }}
         placeholder="在当前 PDF 中搜索…"
-        className="w-48 h-7 px-1.5 text-[12.5px] bg-transparent text-[#1F2328] placeholder:text-[#8C959F] focus:outline-none"
+        className="flex-1 min-w-0 sm:flex-initial sm:w-48 h-7 px-1 sm:px-1.5 text-[12.5px] bg-transparent text-[#1F2328] placeholder:text-[#8C959F] focus:outline-none"
       />
 
-      <span className="text-[11.5px] font-mono tabular-nums text-[#57606A] px-1.5 min-w-[68px] text-center">
-        {searching ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin inline text-[#D97706]" />
-        ) : query.trim() ? (
-          totalMatches > 0 ? (
-            `第 ${currentIndex + 1} / ${totalMatches} 处`
+      {searching || query.trim() ? (
+        <span className="shrink-0 whitespace-nowrap text-[11px] sm:text-[11.5px] font-mono tabular-nums text-[#57606A] px-1 sm:px-1.5 min-w-0 sm:min-w-[68px] text-center">
+          {searching ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin inline text-[#D97706]" />
+          ) : totalMatches > 0 ? (
+            <>
+              <span className="sm:hidden">{`${currentIndex + 1}/${totalMatches}`}</span>
+              <span className="hidden sm:inline">{`第 ${currentIndex + 1} / ${totalMatches} 处`}</span>
+            </>
           ) : (
-            '0 / 0 处'
-          )
-        ) : (
-          ''
-        )}
-      </span>
+            <>
+              <span className="sm:hidden">0/0</span>
+              <span className="hidden sm:inline">0 / 0 处</span>
+            </>
+          )}
+        </span>
+      ) : (
+        <span className="hidden sm:inline-block shrink-0 min-w-[68px] px-1.5" aria-hidden="true" />
+      )}
 
-      <div className="w-px h-4 bg-[#E6E4DD]" />
+      <div className="w-px h-4 bg-[#E6E4DD] shrink-0" />
 
       <button
         type="button"
         disabled={totalMatches === 0}
         onClick={onPrev}
         title="上一处 (Shift+Enter)"
-        className="h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] disabled:opacity-35 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-default"
+        className="shrink-0 h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] disabled:opacity-35 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-default"
       >
         <ChevronUp className="w-3.5 h-3.5" />
       </button>
@@ -96,7 +102,7 @@ export function PdfSearchBar({
         disabled={totalMatches === 0}
         onClick={onNext}
         title="下一处 (Enter)"
-        className="h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] disabled:opacity-35 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-default"
+        className="shrink-0 h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] disabled:opacity-35 text-[#57606A] inline-flex items-center justify-center cursor-pointer disabled:cursor-default"
       >
         <ChevronDown className="w-3.5 h-3.5" />
       </button>
@@ -105,7 +111,7 @@ export function PdfSearchBar({
         type="button"
         onClick={onClose}
         title="关闭搜索 (Esc)"
-        className="h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] text-[#57606A] inline-flex items-center justify-center cursor-pointer"
+        className="shrink-0 h-6.5 w-6.5 rounded hover:bg-[#F5F3EE] text-[#57606A] inline-flex items-center justify-center cursor-pointer"
       >
         <X className="w-3.5 h-3.5" />
       </button>

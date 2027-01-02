@@ -573,6 +573,28 @@ export function LibraryPage() {
     sortDir,
   ]);
 
+  // 所见即所选（WYSIWYG Selection Scope）：统一以可见论文交集作为全链路唯一事实源
+  const visiblePaperIdSet = useMemo(
+    () => new Set(visiblePapers.map((p) => p.paper_id)),
+    [visiblePapers]
+  );
+
+  const effectiveSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0 || visiblePaperIdSet.size === 0) {
+      return new Set<string>();
+    }
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (visiblePaperIdSet.has(id)) next.add(id);
+    }
+    return next;
+  }, [selectedIds, visiblePaperIdSet]);
+
+  // 过滤/视图变化或删除论文导致存在隐藏选中项时，同步裁剪底层 selectedIds（零幽灵复活、无 Effect 级联）
+  if (selectedIds.size !== effectiveSelectedIds.size) {
+    setSelectedIds(effectiveSelectedIds);
+  }
+
   const handleSortHeaderClick = (col: ShelfSort) => {
     if (sortBy === col) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -583,8 +605,12 @@ export function LibraryPage() {
   };
 
   const handleToggleSelect = (paperId: string) => {
+    if (!visiblePaperIdSet.has(paperId)) return;
     setSelectedIds((prev) => {
-      const next = new Set(prev);
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visiblePaperIdSet.has(id)) next.add(id);
+      }
       if (next.has(paperId)) next.delete(paperId);
       else next.add(paperId);
       return next;
@@ -593,16 +619,9 @@ export function LibraryPage() {
 
   const handleToggleSelectAllVisible = () => {
     const visibleIds = visiblePapers.map((p) => p.paper_id);
-    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (allSelected) {
-        for (const id of visibleIds) next.delete(id);
-      } else {
-        for (const id of visibleIds) next.add(id);
-      }
-      return next;
-    });
+    const allSelected =
+      visibleIds.length > 0 && visibleIds.every((id) => effectiveSelectedIds.has(id));
+    setSelectedIds(allSelected ? new Set() : new Set(visibleIds));
   };
 
   const handleOpenReader = (paperId: string) => {
@@ -882,7 +901,9 @@ export function LibraryPage() {
   };
 
   const handleDragStartPapers = (paperId: string, e: DragEvent<HTMLElement>) => {
-    const ids = selectedIds.has(paperId) ? Array.from(selectedIds) : [paperId];
+    const ids = effectiveSelectedIds.has(paperId)
+      ? Array.from(effectiveSelectedIds)
+      : [paperId];
     draggedPaperIdsRef.current = ids;
     e.dataTransfer.effectAllowed = 'copyMove';
     e.dataTransfer.setData(DRAG_MIME_TYPE, JSON.stringify(ids));
@@ -983,7 +1004,7 @@ export function LibraryPage() {
   // ==================== Batch Organize ====================
 
   const runBatchStatus = async (status: ReadingStatus) => {
-    const ids = Array.from(selectedIds);
+    const ids = Array.from(effectiveSelectedIds);
     if (!ids.length || bulkBusy) return;
     setBulkBusy(true);
     setErrorBanner(null);
@@ -1033,7 +1054,7 @@ export function LibraryPage() {
         );
         showNotice('已更新论文分类与标签');
       } else {
-        const ids = Array.from(selectedIds);
+        const ids = Array.from(effectiveSelectedIds);
         if (!ids.length) return;
         if (classifyDialog.mode === 'batch-collections') {
           if (collectionIds.length === 0) return;
@@ -1515,7 +1536,7 @@ export function LibraryPage() {
               collectionsById={collectionsById}
               tagsById={tagsById}
               liveStatusMap={liveStatusMap}
-              selectedIds={selectedIds}
+              selectedIds={effectiveSelectedIds}
               removingPaperId={removingPaperId}
               sortBy={sortBy}
               sortDir={sortDir}
@@ -1555,8 +1576,8 @@ export function LibraryPage() {
                     tags={paperTags}
                     liveStatus={liveStatusMap[paper.paper_id]}
                     removing={removingPaperId === paper.paper_id}
-                    selected={selectedIds.has(paper.paper_id)}
-                    selectionMode={selectedIds.size > 0}
+                    selected={effectiveSelectedIds.has(paper.paper_id)}
+                    selectionMode={effectiveSelectedIds.size > 0}
                     onToggleSelect={handleToggleSelect}
                     onOpenReader={handleOpenReader}
                     onRename={setRenameTarget}
@@ -1592,7 +1613,9 @@ export function LibraryPage() {
 
       {/* Floating Bulk Action Bar */}
       {(() => {
-        const selectedPapers = papers.filter((p) => selectedIds.has(p.paper_id));
+        const selectedPapers = visiblePapers.filter((p) =>
+          effectiveSelectedIds.has(p.paper_id)
+        );
         const showMoveToReading = selectedPapers.some(
           (p) => getEffectiveReadingStatus(p) !== 'READING' || p.is_completed
         );
@@ -1604,7 +1627,7 @@ export function LibraryPage() {
         );
         return (
           <PaperBulkActionBar
-            selectedCount={selectedIds.size}
+            selectedCount={effectiveSelectedIds.size}
             busy={bulkBusy}
             showMoveToReading={showMoveToReading}
             showMoveToLibrary={showMoveToLibrary}
@@ -1658,8 +1681,8 @@ export function LibraryPage() {
             classifyDialog.mode === 'single'
               ? `分类与标签 · ${classifyDialog.paper?.title ?? ''}`
               : classifyDialog.mode === 'batch-collections'
-                ? `批量加入合集（已选 ${selectedIds.size} 篇）`
-                : `批量打标签（已选 ${selectedIds.size} 篇）`
+                ? `批量加入合集（已选 ${effectiveSelectedIds.size} 篇）`
+                : `批量打标签（已选 ${effectiveSelectedIds.size} 篇）`
           }
           collections={collections}
           tags={tags}
