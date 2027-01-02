@@ -1534,6 +1534,57 @@
   margin: 8px 0;
 }
 
+/* 带编号的块级公式：主体与 .katex-tag 独立分列，避免长公式/长编号重叠 */
+.markdown-body .katex-display.katex-has-tag,
+.translation-table-wrap .katex-display.katex-has-tag {
+  overflow-x: visible;
+  overflow-y: visible;
+}
+
+.katex-display.katex-has-tag > .katex > .katex-html {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  align-items: start;
+}
+
+.katex-display.katex-has-tag > .katex > .katex-html > .katex-body-scroll {
+  grid-row: 1;
+  grid-column: 2;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 3px 0 6px;
+  text-align: center;
+}
+
+/* 恢复 KaTeX 原本依赖 .katex-html > .katex-newline 直接子选择器实现的换行 */
+.katex-display.katex-has-tag .katex-body-scroll > .katex-newline {
+  display: block;
+}
+
+.katex-display.katex-has-tag > .katex > .katex-html > .katex-tag {
+  grid-row: 1;
+  grid-column: 3;
+  justify-self: end;
+  position: static;
+  left: auto;
+  right: auto;
+  padding-top: 3px;
+  padding-inline-start: 1em;
+  white-space: nowrap;
+}
+
+.katex-display.katex-has-tag.leqno > .katex > .katex-html {
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(0, 1fr);
+}
+
+.katex-display.katex-has-tag.leqno > .katex > .katex-html > .katex-tag {
+  grid-column: 1;
+  justify-self: start;
+  padding-inline-start: 0;
+  padding-inline-end: 1em;
+}
+
 /* 备注大弹窗预览区：放大标题层级区分，提升长笔记可读性 */
 .markdown-body.markdown-note-preview {
   font-size: 14px;

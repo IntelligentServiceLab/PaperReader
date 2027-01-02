@@ -50,7 +50,13 @@ import type {
   ViewportAnchor,
 } from '../types/workbench';
 import { copyTextToClipboard } from '../utils/clipboard';
-import { escapeHtml, renderLatexInHtmlElement } from '../utils/latex';
+import { renderLatexInHtmlElement } from '../utils/latex';
+import {
+  canRebuildTableFromSegments,
+  escapeCellWithBreaks,
+  parseCellInlineTokens,
+  splitPipeSegments,
+} from '../utils/translationTable';
 import { AuthCropImage } from './AuthCropImage';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -154,35 +160,23 @@ function isPipeTableLine(line: string): boolean {
   return trimmed.includes(' | ') || (trimmed.match(/\|/g)?.length ?? 0) >= 2;
 }
 
-function splitPipeSegments(line: string): string[] {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s
-    .split(/\s*\|\s*/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-}
-
-const CELL_LINE_BREAK_RE = /<br\s*\/?>|\r?\n/i;
-
-function escapeCellWithBreaks(cell: string): string {
-  return cell
-    .split(CELL_LINE_BREAK_RE)
-    .map((line) => escapeHtml(line))
-    .join('<br />');
-}
-
 function appendMultilineText(container: Node, doc: Document, text: string): void {
-  const lines = text.split(CELL_LINE_BREAK_RE);
-  lines.forEach((line, idx) => {
-    if (idx > 0) {
+  const tokens = parseCellInlineTokens(text);
+  for (const tok of tokens) {
+    if (tok.type === 'br') {
       container.appendChild(doc.createElement('br'));
+    } else if (tok.type === 'sup') {
+      const supEl = doc.createElement('sup');
+      supEl.textContent = tok.value;
+      container.appendChild(supEl);
+    } else if (tok.type === 'sub') {
+      const subEl = doc.createElement('sub');
+      subEl.textContent = tok.value;
+      container.appendChild(subEl);
+    } else if (tok.value.length > 0) {
+      container.appendChild(doc.createTextNode(tok.value));
     }
-    if (line.length > 0) {
-      container.appendChild(doc.createTextNode(line));
-    }
-  });
+  }
 }
 
 function buildHtmlTableFromSegments(segments: string[], colCount: number, hasHeader: boolean): string {
@@ -221,8 +215,9 @@ function injectTranslatedCellsIntoTableHtml(
     return { html: sanitized, matched: false };
   }
 
-  // 1) 优先按非空单元格（th/td）1:1 注入，将 <br> 或 \n 安全转为 DOM <br> 节点
-  const nonEmptyCells = Array.from(tableEl.querySelectorAll<HTMLElement>('th, td')).filter(
+  // 1) 优先按非空单元格（th/td）1:1 注入，将 <br>/<sup>/<sub> 安全转为白名单 DOM 节点
+  const allCells = Array.from(tableEl.querySelectorAll<HTMLElement>('th, td'));
+  const nonEmptyCells = allCells.filter(
     (cell) => (cell.textContent ?? '').trim().length > 0
   );
   if (segments.length > 0 && nonEmptyCells.length === segments.length) {
@@ -235,47 +230,32 @@ function injectTranslatedCellsIntoTableHtml(
     return { html: formatSanitizedTableHtml(clean), matched: true };
   }
 
-  // 2) 向后兼容老缓存：若分段数与裸文本节点数一致，逐节点替换并支持换行
-  const walker = doc.createTreeWalker(tableEl, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
-  let current = walker.nextNode();
-  while (current) {
-    if ((current.nodeValue ?? '').trim().length > 0) {
-      textNodes.push(current as Text);
-    }
-    current = walker.nextNode();
-  }
-
-  if (segments.length > 0 && textNodes.length === segments.length) {
-    for (let i = 0; i < textNodes.length; i += 1) {
-      const node = textNodes[i];
-      if (CELL_LINE_BREAK_RE.test(segments[i])) {
-        const frag = doc.createDocumentFragment();
-        appendMultilineText(frag, doc, segments[i]);
-        node.replaceWith(frag);
-      } else {
-        node.nodeValue = segments[i];
-      }
-    }
-    const clean = DOMPurify.sanitize(tableEl.outerHTML);
-    return { html: formatSanitizedTableHtml(clean), matched: true };
-  }
-
+  // 2) 仅当原表无合并表头（colspan/rowspan > 1）且无空单元格时，才允许按 maxCols 重建；
+  //    否则绝不毁表重排，直接回退展示完整保真的原表 HTML（避免拆列/串列）。
   if (segments.length > 0) {
     let maxCols = 0;
+    let hasColspan = false;
+    let hasRowspan = false;
+    const hasEmptyCell = nonEmptyCells.length !== allCells.length;
     const trList = Array.from(tableEl.querySelectorAll('tr'));
     for (const tr of trList) {
       let rowCols = 0;
       for (const cell of Array.from(tr.children)) {
-        const span = Number.parseInt(cell.getAttribute('colspan') ?? '1', 10);
-        rowCols += Number.isFinite(span) && span > 0 ? span : 1;
+        const cspan = Number.parseInt(cell.getAttribute('colspan') ?? '1', 10);
+        const rspan = Number.parseInt(cell.getAttribute('rowspan') ?? '1', 10);
+        if (Number.isFinite(cspan) && cspan > 1) hasColspan = true;
+        if (Number.isFinite(rspan) && rspan > 1) hasRowspan = true;
+        rowCols += Number.isFinite(cspan) && cspan > 0 ? cspan : 1;
       }
       if (rowCols > maxCols) maxCols = rowCols;
     }
     const hasHeader =
       Boolean(tableEl.querySelector('thead')) ||
       Boolean(trList[0]?.querySelector('th'));
-    if (maxCols >= 2) {
+    if (
+      maxCols >= 2 &&
+      canRebuildTableFromSegments({ hasColspan, hasRowspan, hasEmptyCell })
+    ) {
       const rebuilt = buildHtmlTableFromSegments(segments, maxCols, hasHeader);
       return { html: formatSanitizedTableHtml(rebuilt), matched: true };
     }
@@ -366,13 +346,7 @@ function buildTableRenderData(block: TranslationBlock): TableRenderData {
 
   if (originalTableHtml) {
     const injected = injectTranslatedCellsIntoTableHtml(originalTableHtml, segments);
-    if (injected.matched) {
-      safeTableHtml = injected.html;
-    } else if (segments.length >= 2) {
-      safeTableHtml = formatSanitizedTableHtml(buildHtmlTableFromSegments(segments, 2, true));
-    } else {
-      safeTableHtml = injected.html;
-    }
+    safeTableHtml = injected.html;
   } else if (segments.length >= 2) {
     safeTableHtml = formatSanitizedTableHtml(buildHtmlTableFromSegments(segments, 2, true));
   } else if (pipeLines.length > 0) {
@@ -461,13 +435,14 @@ function blockHasTranslation(block: TranslationBlock): boolean {
   return Boolean((block.translated_text || '').trim());
 }
 
-/** 后端对正文、标题、图表及算法伪代码块自动翻译；code 块默认保留原文，但提供按需「翻译」按钮由用户决定 */
+/** 后端对正文、标题、图表、脚注及算法伪代码块自动翻译；code 块默认保留原文，但提供按需「翻译」按钮由用户决定 */
 function blockCanTranslate(block: TranslationBlock): boolean {
   if (
     block.block_type !== 'title' &&
     block.block_type !== 'text' &&
     block.block_type !== 'image' &&
     block.block_type !== 'table' &&
+    block.block_type !== 'page_footnote' &&
     block.block_type !== 'algorithm' &&
     block.block_type !== 'code'
   ) {
@@ -756,7 +731,7 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
       case 'equation': {
         const eq = formatEquationMarkdown(block.translated_text || block.source_text || '');
         return eq ? (
-          <MarkdownContent content={eq} className="py-1 overflow-x-auto" />
+          <MarkdownContent content={eq} className="py-1" />
         ) : null;
       }
 
@@ -911,6 +886,25 @@ const TranslationBlockCard = memo(function TranslationBlockCard({
                 className="text-[11.5px] text-[var(--text-sub)] leading-relaxed"
               />
             )}
+          </div>
+        );
+      }
+
+      case 'page_footnote': {
+        const translatedNote = (block.translated_text || '').trim();
+        const noteText = translatedNote || (block.source_text || '').trim();
+        if (!noteText) return null;
+        return (
+          <div className="mt-1 pt-2 border-t border-[var(--border-subtle)] flex items-start gap-2">
+            <span className="mt-0.5 px-1.5 py-0.2 rounded bg-[var(--bg-muted)] border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-faint)] shrink-0 leading-4">
+              脚注
+            </span>
+            <MarkdownContent
+              content={noteText}
+              className={`min-w-0 flex-1 text-[12px] leading-[1.6] text-[var(--text-sub)] [&_p]:m-0 ${
+                translatedNote ? '' : 'opacity-80'
+              }`}
+            />
           </div>
         );
       }

@@ -492,14 +492,6 @@ export function LibrarySidebar({
               <span className="text-[11px] font-semibold tracking-wider text-[#8C959F]">
                 核心视图
               </span>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="收起侧栏"
-                className="p-1 rounded-lg text-[#8C959F] hover:text-[#1F2328] hover:bg-[#F5F3EE] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
             {renderCoreNavItem(
               'READING',

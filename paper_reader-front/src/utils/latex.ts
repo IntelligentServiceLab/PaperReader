@@ -61,6 +61,43 @@ export function sanitizeLatexExpr(expr: string): string {
   return fixed.trim();
 }
 
+/**
+ * 将 KaTeX 块级公式中的公式主体与顶层 .katex-tag 编号拆为同级容器，
+ * 配合 CSS Grid 三列布局实现短公式居中、长公式独立横滚且编号始终贴右不重叠。
+ * 兼容 \tag{...} 与 {equation}/{align}/{gather} 等自动编号环境。
+ */
+function splitDisplayEquationTag(html: string): string {
+  if (!html.includes('katex-tag') || typeof DOMParser === 'undefined') {
+    return html;
+  }
+
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const displayEls = doc.querySelectorAll<HTMLElement>('.katex-display');
+  let mutated = false;
+
+  for (const displayEl of Array.from(displayEls)) {
+    const katexHtml = displayEl.querySelector<HTMLElement>(':scope > .katex > .katex-html');
+    if (!katexHtml) continue;
+
+    const tagEl = katexHtml.querySelector<HTMLElement>(':scope > .katex-tag');
+    if (!tagEl) continue;
+
+    const bodyScroll = doc.createElement('span');
+    bodyScroll.className = 'katex-body-scroll';
+    // 搬移公式主体节点（含多个 .katex-base 与 .katex-newline），保留多行公式排版
+    for (const node of Array.from(katexHtml.childNodes)) {
+      if (node === tagEl) continue;
+      bodyScroll.appendChild(node);
+    }
+
+    katexHtml.insertBefore(bodyScroll, tagEl);
+    displayEl.classList.add('katex-has-tag');
+    mutated = true;
+  }
+
+  return mutated ? doc.body.innerHTML : html;
+}
+
 export function renderLatexMatch(rawMatch: string): string {
   let displayMode = false;
   let expr = rawMatch;
@@ -82,11 +119,12 @@ export function renderLatexMatch(rawMatch: string): string {
   const repairedExpr = sanitizeLatexExpr(balanceLatexEnvironments(expr.trim()));
 
   try {
-    return katex.renderToString(repairedExpr, {
+    const rendered = katex.renderToString(repairedExpr, {
       displayMode,
       throwOnError: false,
       strict: false,
     });
+    return displayMode ? splitDisplayEquationTag(rendered) : rendered;
   } catch {
     return `<code>${escapeHtml(rawMatch)}</code>`;
   }
